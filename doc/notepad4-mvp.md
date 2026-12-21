@@ -94,8 +94,9 @@
 - [x] P4 快速打开 `Ctrl+Alt+P`（`src/QuickOpen.cpp/.h`：工作区扫描 + 子序列模糊匹配 + 回车打开；顶部搜索框带边框与占位提示）
 - [x] 文本搜索（`src/Search.cpp/.h`：`Alt+Shift+F` / `Search > Search in Open Files...`，搜索当前文件与所有已打开标签，下方列表显示 `文件:行号  匹配行`，↑↓ 选条目、回车/双击跳转到对应标签并选中匹配文本、Esc 关闭）
 - [x] 搜索结果显示面板（`src/Results.cpp/.h`，编辑器下方停靠：`搜索结果 - (匹配N次)` / `搜索 "xxx"（M 个文件中匹配到N次，总计查找N次）` / 文件分组 / `行 N: 文本`，匹配文字红色高亮；`Ctrl+F → Find All` 与 `Alt+Shift+F` 的结果都进这个面板；单击结果跳到对应文件/行（跨标签自动切标签），↑↓ 选择、回车跳转、Esc 或标题栏 × 关闭、`View > Show Search Results` 切换；同时放通了终端/搜索弹窗里的 `Ctrl+F`、`F3`）
+- [x] 文件树右键菜单（`src/FileTree.cpp`，鼠标右键 + 键盘菜单键）：新建文件/文件夹、在资源管理器中显示、在集成终端中打开（WSL 自动转路径）、复制路径 / 复制 WSL 路径（`Helpers.h WslPathFromWinPath`：`D:\work\notepad` ↔ `/mnt/d/work/notepad`）/ 复制相对路径、重命名、删除（回收站）、刷新；新建/重命名用内置输入弹窗（回车确认、Esc 取消），根目录禁用重命名/删除
 - [x] 界面汉化：`locale\build.bat Build x64 Release nopause` 生成 `build\bin\Release\x64\locale\<lang>\Notepad4.dll`（`zh-Hans` 资源补齐了本 fork 新增的菜单/快捷键）；`uiLanguage=2052` 或默认系统语言时自动加载，面板内置文案用 `UiIsChinese()/UiText()`（`Helpers.h`）中英切换
-- [x] P5 远程 wsl / ssh（ini `[Settings] TerminalShell=`，如 `wsl.exe -d Ubuntu --cd ~` / `ssh.exe -tt user@host`）
+- [x] P5 远程 wsl / ssh（ini `[Settings] TerminalShell=`）：默认自动优先 WSL（注册表 `HKCU\...\Lxss` 有发行版时用 `wsl.exe`，否则 `cmd.exe`；ini 里可写 `cmd.exe` / `wsl.exe -d u20` / `ssh.exe -tt user@host` 覆盖）；WSL 会话自动追加 `--cd` 并做 Windows→Linux 路径转换（无工作区时 `~`，已有 `--cd` / `-e` 时不追加）；标签显示发行版名（如 `u20 #1`）；拆分窗格继承 shell 与起始目录；`View > 新建 WSL 终端标签`；进程退出/启动失败在窗格内提示，按 Enter 原地重启；`TerminalNewTabAt(dir)` 给右键“在集成终端中打开”用
 - [x] P6 多终端标签页 + 标签内拆分（顶部 tab 条 + `+` 新建，每个标签持有一棵 `PaneNode` 拆分树：`Ctrl+Shift+` ` 新建标签、`Ctrl+Shift+5` 左右拆分当前窗格、`Alt+Shift++/-` 上下拆分当前窗格、`Ctrl+Shift+Q` 关闭当前窗格（单窗格时关闭标签）、`Ctrl+Alt+L` 循环切换标签；中键关闭标签；点击标签/窗格切换，焦点窗格有蓝框）
 - [x] P8 文档标签栏（`src/Tabs.cpp/.h`：每标签一个 `SCI_CREATEDOCUMENT` 文档 + 全局状态快照；`Ctrl+PgUp/PgDn` 切换、`Ctrl+Shift+F4` 关闭、`File > Close Tab`、`View > Show Tab Bar`、ini `ShowTabs`）
 - [ ] P7 hax Agent（Copilot 风格右侧 Chat，用 §2 的预留接口 + 设计文档 §3.5）
