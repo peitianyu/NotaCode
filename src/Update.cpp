@@ -16,6 +16,7 @@
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include "config.h"
 #include "Helpers.h"
@@ -385,16 +386,71 @@ bool RunUpdateScript(HWND hwnd, const std::wstring &zipPath, const std::wstring 
 	return true;
 }
 
+struct LatestRelease {
+	std::wstring tag;
+	std::wstring zipUrl;
+};
+
+// Query the latest release: GitHub API first (no rate limit issues for
+// normal users), fall back to the releases.atom feed when the API is
+// rate-limited or unreachable behind a shared proxy.
+bool FetchLatestRelease(LatestRelease &out) noexcept {
+	std::string body;
+	if (HttpGetString(
+			L"https://api.github.com/repos/peitianyu/NotaCode/releases/latest",
+			L"User-Agent: NotaCode\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
+			body)) {
+		std::string tagJson = JsonStringField(body, "tag_name");
+		if (!tagJson.empty()) {
+			out.tag = Utf8ToWide(tagJson);
+			std::wstring fallbackUrl;
+			size_t scan = body.find("\"assets\"");
+			while (scan != std::string::npos) {
+				size_t next = 0;
+				std::string url = JsonStringField(body, "browser_download_url", scan, &next);
+				if (url.empty()) break;
+				scan = next;
+				if (url.size() >= 4 && url.compare(url.size() - 4, 4, ".zip") == 0) {
+					std::wstring wide = Utf8ToWide(url);
+					if (fallbackUrl.empty()) fallbackUrl = wide;
+					if (wide.find(L"x64") != std::wstring::npos) { out.zipUrl = wide; break; }
+				}
+			}
+			if (out.zipUrl.empty()) out.zipUrl = fallbackUrl;
+			if (!out.zipUrl.empty()) return true;
+		}
+	}
+
+	std::string atom;
+	if (HttpGetString(
+			L"https://github.com/peitianyu/NotaCode/releases.atom",
+			L"User-Agent: NotaCode\r\nAccept: application/atom+xml\r\n",
+			atom)) {
+		size_t pos = atom.find("releases/tag/");
+		if (pos != std::string::npos) {
+			pos += strlen("releases/tag/");
+			size_t end = atom.find('"', pos);
+			if (end == std::string::npos || end > pos + 100) end = atom.find('<', pos);
+			if (end != std::string::npos && end > pos) {
+				std::wstring tag = Utf8ToWide(atom.substr(pos, end - pos));
+				if (!tag.empty()) {
+					out.tag = tag;
+					out.zipUrl = L"https://github.com/peitianyu/NotaCode/releases/download/" + tag + L"/NotaCode-" + tag + L"-x64.zip";
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 void UpdateCheckForUpdates(HWND hwnd) noexcept {
 	HCURSOR hOldCursor = SetCursor(LoadCursor(nullptr, IDC_WAIT));
 
-	std::string body;
-	bool fetched = HttpGetString(
-		L"https://api.github.com/repos/peitianyu/NotaCode/releases/latest",
-		L"User-Agent: NotaCode\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
-		body);
+	LatestRelease release;
+	bool fetched = FetchLatestRelease(release);
 
 	SetCursor(hOldCursor);
 	if (!fetched) {
@@ -404,14 +460,14 @@ void UpdateCheckForUpdates(HWND hwnd) noexcept {
 		return;
 	}
 
-	std::string tagJson = JsonStringField(body, "tag_name");
-	if (tagJson.empty()) {
+	std::wstring latestTag = release.tag;
+	std::wstring zipUrl = release.zipUrl;
+	if (zipUrl.empty()) {
 		ShowMessage(hwnd, UiText(
-			L"Failed to parse the release information.",
-			L"解析版本信息失败。"), MB_OK | MB_ICONERROR);
+			L"No suitable update package was found in the latest release.",
+			L"最新发布版本中没有找到可用的更新包。"), MB_OK | MB_ICONERROR);
 		return;
 	}
-	std::wstring latestTag = Utf8ToWide(tagJson);
 
 	int remoteVer[3] = { 0, 0, 0 };
 	int localVer[3] = { VERSION_MINOR, VERSION_BUILD, VERSION_REV };
@@ -422,29 +478,6 @@ void UpdateCheckForUpdates(HWND hwnd) noexcept {
 			L"You are running the latest version (v%d.%d.%d).",
 			L"当前已是最新版本（v%d.%d.%d）。"), VERSION_MINOR, VERSION_BUILD, VERSION_REV);
 		ShowMessage(hwnd, msg, MB_OK | MB_ICONINFORMATION);
-		return;
-	}
-
-	// pick the x64 zip asset (fall back to any zip)
-	std::wstring zipUrl;
-	std::wstring fallbackUrl;
-	size_t scan = body.find("\"assets\"");
-	while (scan != std::string::npos) {
-		size_t next = 0;
-		std::string url = JsonStringField(body, "browser_download_url", scan, &next);
-		if (url.empty()) break;
-		scan = next;
-		if (url.size() >= 4 && url.compare(url.size() - 4, 4, ".zip") == 0) {
-			std::wstring wide = Utf8ToWide(url);
-			if (fallbackUrl.empty()) fallbackUrl = wide;
-			if (wide.find(L"x64") != std::wstring::npos) { zipUrl = wide; break; }
-		}
-	}
-	if (zipUrl.empty()) zipUrl = fallbackUrl;
-	if (zipUrl.empty()) {
-		ShowMessage(hwnd, UiText(
-			L"No suitable update package was found in the latest release.",
-			L"最新发布版本中没有找到可用的更新包。"), MB_OK | MB_ICONERROR);
 		return;
 	}
 
