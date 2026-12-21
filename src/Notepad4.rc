@@ -614,6 +614,8 @@ BEGIN
 			MENUITEM "Show Side&bar\tAlt+Shift+E",	IDM_VIEW_SIDEBAR
 			MENUITEM "Show Bottom &Panel\tCtrl+`",	IDM_VIEW_BOTTOMPANEL
 			MENUITEM "New &WSL Terminal Tab",	IDM_TERM_NEW_WSL
+			MENUITEM "New &Local Terminal Tab",	IDM_TERM_NEW_LOCAL
+			MENUITEM "New WSL Terminal (Choose Dist&ro)...",	IDM_TERM_NEW_WSL_DISTRO
 			MENUITEM "Show &Chat Panel\tCtrl+Alt+A",	IDM_VIEW_CHAT
 		MENUITEM "Show Tab &Bar",			IDM_VIEW_TABBAR
 		MENUITEM "Show Search &Results",	IDM_VIEW_RESULTS

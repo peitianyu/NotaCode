@@ -614,6 +614,8 @@ BEGIN
 			MENUITEM "显示侧边栏(&B)\tAlt+Shift+E",	IDM_VIEW_SIDEBAR
 			MENUITEM "显示底部面板(&P)\tCtrl+`",	IDM_VIEW_BOTTOMPANEL
 			MENUITEM "新建 &WSL 终端标签",	IDM_TERM_NEW_WSL
+			MENUITEM "新建本地终端标签(&L)",	IDM_TERM_NEW_LOCAL
+			MENUITEM "新建 WSL 终端（选择发行版）(&D)...",	IDM_TERM_NEW_WSL_DISTRO
 			MENUITEM "显示聊天面板(&C)\tCtrl+Alt+A",	IDM_VIEW_CHAT
 			MENUITEM "显示标签栏(&T)",		IDM_VIEW_TABBAR
 			MENUITEM "显示搜索结果(&R)",		IDM_VIEW_RESULTS

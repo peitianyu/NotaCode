@@ -312,6 +312,9 @@ struct CachedStatusItem {
 	LPCWSTR pszOvrMode;
 	WCHAR tchZoom[8];
 
+	LPCWSTR pszTerminal;
+	WCHAR tchTerminal[64];
+
 	WCHAR tchItemFormat[128]; // IDS_STATUSITEM_FORMAT
 	WCHAR tchLexerName[MAX_EDITLEXER_NAME_SIZE];
 };
@@ -2029,6 +2032,8 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 
 	cachedStatusItem.updateMask = ((1 << StatusItem_ItemCount) - 1) ^ (1 << StatusItem_Empty);
 	GetString(IDS_STATUSITEM_FORMAT, cachedStatusItem.tchItemFormat, COUNTOF(cachedStatusItem.tchItemFormat));
+	TerminalEnvLabel(cachedStatusItem.tchTerminal, COUNTOF(cachedStatusItem.tchTerminal));
+	cachedStatusItem.pszTerminal = cachedStatusItem.tchTerminal;
 	const DWORD dwStatusbarStyle = bShowStatusbar ? (WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE) : (WS_CHILD | WS_CLIPSIBLINGS);
 	hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
 
@@ -2258,6 +2263,11 @@ void UpdateStatusBarCache(int item) noexcept {
 
 	case StatusItem_Zoom:
 		wsprintf(cachedStatusItem.tchZoom, L"%i%%", iZoomLevel);
+		break;
+
+	case StatusItem_Terminal:
+		TerminalEnvLabel(cachedStatusItem.tchTerminal, COUNTOF(cachedStatusItem.tchTerminal));
+		cachedStatusItem.pszTerminal = cachedStatusItem.tchTerminal;
 		break;
 	}
 }
@@ -4243,7 +4253,8 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		TerminalCloseActive();
 		break;
 
-	case IDM_TERM_NEW_WSL: {
+	case IDM_TERM_NEW_WSL:
+	case IDM_TERM_NEW_LOCAL: {
 		if (!PanelIsVisible(PanelSlot_Bottom)) {
 			PanelSetVisible(PanelSlot_Bottom, true);
 			SendWMSize(hwnd);
@@ -4251,8 +4262,49 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		if (!TerminalIsCreated()) {
 			TerminalCreate(hwnd);
 		}
-		TerminalNewWslTab();
+		if (LOWORD(wParam) == IDM_TERM_NEW_LOCAL) {
+			TerminalNewLocalTab();
+		} else {
+			TerminalNewWslTab();
+		}
 		TerminalFocus();
+	}
+	break;
+
+	case IDM_TERM_NEW_WSL_DISTRO: {
+		const int count = TerminalWslDistroCount();
+		if (count <= 0) {
+			MessageBeep(MB_ICONWARNING);
+			break;
+		}
+		HMENU hMenu = CreatePopupMenu();
+		if (hMenu == nullptr) {
+			break;
+		}
+		for (int i = 0; i < count; i++) {
+			WCHAR name[128];
+			if (TerminalWslDistroName(i, name, COUNTOF(name))) {
+				AppendMenuW(hMenu, MF_STRING, static_cast<UINT>(i + 1), name);
+			}
+		}
+		POINT pt;
+		GetCursorPos(&pt);
+		const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+		DestroyMenu(hMenu);
+		if (cmd >= 1 && static_cast<int>(cmd) <= count) {
+			WCHAR name[128];
+			if (TerminalWslDistroName(static_cast<int>(cmd) - 1, name, COUNTOF(name))) {
+				if (!PanelIsVisible(PanelSlot_Bottom)) {
+					PanelSetVisible(PanelSlot_Bottom, true);
+					SendWMSize(hwnd);
+				}
+				if (!TerminalIsCreated()) {
+					TerminalCreate(hwnd);
+				}
+				TerminalNewWslTabDistro(name);
+				TerminalFocus();
+			}
+		}
 	}
 	break;
 
@@ -4828,6 +4880,83 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 // MsgNotify() - Handles WM_NOTIFY
 //
 //
+// Terminal environment switch menu: local shells (cmd / Windows PowerShell / pwsh)
+// and every installed WSL distribution. The chosen shell becomes the default for
+// newly opened terminal tabs (saved to [Settings] TerminalShell).
+static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
+	HMENU hMenu = CreatePopupMenu();
+	if (hMenu == nullptr) {
+		return;
+	}
+	if (pt.x == -1 && pt.y == -1) {
+		GetCursorPos(&pt);
+	}
+	const LPCWSTR cur = TerminalGetShell();
+	const bool bCurWsl = TerminalIsWslEnvironment();
+	const UINT cmdLocalCmd = 1;
+	const UINT cmdLocalPs = 2;
+	const UINT cmdLocalPwsh = 3;
+	const UINT cmdWslBase = 100;
+	UINT checkedId = 0;
+
+	AppendMenuW(hMenu, MF_STRING, cmdLocalCmd, UiText(L"Local: cmd.exe", L"本地终端：cmd.exe"));
+	if (_wcsicmp(cur, L"cmd.exe") == 0) checkedId = cmdLocalCmd;
+	AppendMenuW(hMenu, MF_STRING, cmdLocalPs, UiText(L"Local: Windows PowerShell", L"本地终端：Windows PowerShell"));
+	if (_wcsicmp(cur, L"powershell.exe") == 0) checkedId = cmdLocalPs;
+	WCHAR path[MAX_PATH];
+	const bool bPwsh = SearchPathW(nullptr, L"pwsh.exe", nullptr, COUNTOF(path), path, nullptr) > 0;
+	if (bPwsh) {
+		AppendMenuW(hMenu, MF_STRING, cmdLocalPwsh, UiText(L"Local: PowerShell 7 (pwsh)", L"本地终端：PowerShell 7 (pwsh)"));
+		if (_wcsicmp(cur, L"pwsh.exe") == 0) checkedId = cmdLocalPwsh;
+	}
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+
+	const int count = TerminalWslDistroCount();
+	const int curDistro = bCurWsl ? TerminalCurrentWslDistroIndex() : -1;
+	for (int i = 0; i < count; i++) {
+		WCHAR name[128];
+		if (TerminalWslDistroName(i, name, COUNTOF(name))) {
+			WCHAR label[160];
+			wsprintfW(label, L"WSL: %s", name);
+			AppendMenuW(hMenu, MF_STRING, cmdWslBase + static_cast<UINT>(i), label);
+			if (i == curDistro) {
+				checkedId = cmdWslBase + static_cast<UINT>(i);
+			}
+		}
+	}
+	if (checkedId != 0) {
+		CheckMenuRadioItem(hMenu, 1, cmdWslBase + 63, checkedId, MF_BYCOMMAND);
+	}
+
+	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+		pt.x, pt.y, 0, hwnd, nullptr);
+	DestroyMenu(hMenu);
+	if (cmd == 0) {
+		return;
+	}
+	WCHAR newShell[600];
+	newShell[0] = L'\0';
+	if (cmd == cmdLocalCmd) {
+		lstrcpynW(newShell, L"cmd.exe", COUNTOF(newShell));
+	} else if (cmd == cmdLocalPs) {
+		lstrcpynW(newShell, L"powershell.exe", COUNTOF(newShell));
+	} else if (cmd == cmdLocalPwsh && bPwsh) {
+		lstrcpynW(newShell, L"pwsh.exe", COUNTOF(newShell));
+	} else if (cmd >= cmdWslBase && cmd < cmdWslBase + static_cast<UINT>(count)) {
+		WCHAR name[128];
+		if (TerminalWslDistroName(static_cast<int>(cmd - cmdWslBase), name, COUNTOF(name))) {
+			wsprintfW(newShell, L"wsl.exe -d \"%s\"", name);
+		}
+	}
+	if (newShell[0] == L'\0' || _wcsicmp(newShell, cur) == 0) {
+		return;
+	}
+	TerminalSetShell(newShell);
+	UpdateStatusBarCache(StatusItem_Terminal);
+	UpdateStatusbar();
+	SaveSettingsNow(false, true);
+}
+
 LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 	UNREFERENCED_PARAMETER(wParam);
 
@@ -5209,6 +5338,10 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 				ZoomLevelDlg(hwnd, true);
 				return TRUE;
 
+			case StatusItem_Terminal:
+				ShowTerminalEnvMenu(hwnd, pnmm->pt);
+				return TRUE;
+
 			default:
 				return FALSE;
 			}
@@ -5525,6 +5658,7 @@ void LoadSettings() noexcept {
 	PanelSetSize(PanelSlot_Chat, clamp(section.GetInt(L"ChatWidth", 380), 160, 2000));
 	WorkspaceLoad(section.GetValue(L"WorkspaceFolder"));
 	TerminalSetShell(section.GetValue(L"TerminalShell"));
+  UpdateStatusBarCache(StatusItem_Terminal);
 
 	iValue = section.GetInt(L"FullScreenMode", FullScreenMode_Default);
 	iFullScreenMode = iValue;
@@ -5771,7 +5905,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"ChatVisible", PanelIsVisible(PanelSlot_Chat), false);
 	section.SetIntEx(L"ChatWidth", PanelGetSize(PanelSlot_Chat), 380);
 	section.SetString(L"WorkspaceFolder", WorkspaceGetFolder());
-	section.SetStringEx(L"TerminalShell", TerminalGetShell(), L"cmd.exe");
+	section.SetString(L"TerminalShell", TerminalGetShell());
 	section.SetIntEx(L"FullScreenMode", iFullScreenMode, FullScreenMode_Default);
 
 	SaveIniSection(INI_SECTION_NAME_SETTINGS, pIniSectionBuf);
@@ -6796,6 +6930,7 @@ void UpdateStatusbar() noexcept {
 	memcpy(AsVoidPointer(&items[StatusItem_Lexer]), AsVoidPointer(&cachedStatusItem.pszLexerName), (StatusItem_Zoom - StatusItem_Lexer)*sizeof(LPCWSTR));
 	items[StatusItem_Zoom] = cachedStatusItem.tchZoom;
 	items[StatusItem_DocSize] = tchDocSize;
+	items[StatusItem_Terminal] = cachedStatusItem.pszTerminal;
 
 	static int cachedWidth[StatusItem_ItemCount];
 	int aWidth[StatusItem_ItemCount];

@@ -30,3 +30,17 @@ LPCWSTR TerminalGetShell() noexcept;
 void TerminalNewTabAt(LPCWSTR lpszDir) noexcept;
 // New tab running wsl.exe explicitly (even when the default shell is cmd.exe)
 void TerminalNewWslTab() noexcept;
+// New tab running wsl.exe -d <distro> (empty distro = default distribution)
+void TerminalNewWslTabDistro(LPCWSTR lpszDistro) noexcept;
+// New tab running the local shell (cmd.exe / powershell.exe / ...), never WSL
+void TerminalNewLocalTab() noexcept;
+// Installed WSL distributions (registry), for the "choose distribution" menu
+int  TerminalWslDistroCount() noexcept;
+bool TerminalWslDistroName(int index, LPWSTR lpszName, int cchName) noexcept;
+// true when the default terminal shell is WSL (for the status bar switch button
+// and for context menu paths: WSL environment -> /mnt/... paths)
+bool TerminalIsWslEnvironment() noexcept;
+// e.g. "WSL: u20" / "本地: cmd" for the status bar switch button
+void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
+// index in the TerminalWslDistroName list used by the current default shell, or -1
+int  TerminalCurrentWslDistroIndex() noexcept;

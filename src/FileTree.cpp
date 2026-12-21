@@ -241,7 +241,6 @@ enum {
 	TreeCmd_Reveal,
 	TreeCmd_OpenTerminal,
 	TreeCmd_CopyPath,
-	TreeCmd_CopyWslPath,
 	TreeCmd_CopyRelPath,
 	TreeCmd_Rename,
 	TreeCmd_Delete,
@@ -594,18 +593,36 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		PathRemoveFileSpecW(dirPath);
 	}
 
+	// Copy Path follows the terminal environment: WSL -> /mnt/d/..., local -> D:\...
 	WCHAR wslPath[MAX_PATH + 32];
 	const bool bHasWslPath = WslPathFromWinPath(path, wslPath, COUNTOF(wslPath));
-	WCHAR relPath[MAX_PATH];
+	const bool bWslEnv = TerminalIsWslEnvironment();
+	WCHAR copyPath[MAX_PATH + 32];
+	if (bWslEnv && bHasWslPath) {
+		lstrcpynW(copyPath, wslPath, COUNTOF(copyPath));
+	} else {
+		lstrcpynW(copyPath, path, COUNTOF(copyPath));
+	}
+	WCHAR relPath[MAX_PATH + 32];
 	relPath[0] = L'\0';
+	bool bInsideRoot = false;
 	LPCWSTR ws = WorkspaceGetFolder();
 	if (ws != nullptr && *ws != L'\0') {
 		const int rootLen = lstrlenW(ws);
 		if (_wcsnicmp(ws, path, rootLen) == 0 && (path[rootLen] == L'\\' || path[rootLen] == L'/')) {
 			lstrcpynW(relPath, path + rootLen + 1, COUNTOF(relPath));
+			bInsideRoot = true;
 		}
 	}
-	if (relPath[0] == L'\0') {
+	if (bWslEnv) {
+		if (bInsideRoot) {
+			for (WCHAR *q = relPath; *q != L'\0'; q++) {
+				if (*q == L'\\') *q = L'/';
+			}
+		} else {
+			lstrcpynW(relPath, copyPath, COUNTOF(relPath));
+		}
+	} else if (!bInsideRoot) {
 		lstrcpynW(relPath, path, COUNTOF(relPath));
 	}
 
@@ -618,7 +635,6 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_OpenTerminal, UiText(L"Open in Integrated Terminal", L"在集成终端中打开"));
 	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyPath, UiText(L"Copy Path", L"复制路径"));
-	AppendMenuW(hMenu, MF_STRING | (bHasWslPath ? 0 : MF_GRAYED), TreeCmd_CopyWslPath, UiText(L"Copy WSL Path", L"复制 WSL 路径"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyRelPath, UiText(L"Copy Relative Path", L"复制相对路径"));
 	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(hMenu, MF_STRING | (bRoot ? MF_GRAYED : 0), TreeCmd_Rename, UiText(L"Rename...", L"重命名..."));
@@ -643,10 +659,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		TreeCmdOpenTerminal(dirPath);
 		break;
 	case TreeCmd_CopyPath:
-		TreeCopyText(path);
-		break;
-	case TreeCmd_CopyWslPath:
-		if (bHasWslPath) TreeCopyText(wslPath);
+		TreeCopyText(copyPath);
 		break;
 	case TreeCmd_CopyRelPath:
 		TreeCopyText(relPath);

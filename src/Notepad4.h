@@ -114,6 +114,7 @@ enum {
 	StatusItem_OvrMode,
 	StatusItem_Zoom,
 	StatusItem_DocSize,
+	StatusItem_Terminal,
 	StatusItem_ItemCount,
 };
 #define STATUS_HELP			(255 | SBT_NOBORDERS)

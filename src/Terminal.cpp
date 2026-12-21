@@ -242,6 +242,36 @@ static bool TermHasWsl() noexcept {
 	return s_has == 1;
 }
 
+// Installed WSL distribution names (cached; enumerated from the registry)
+static const std::vector<std::wstring>& TermWslDistroList() noexcept {
+	static std::vector<std::wstring> names;
+	static bool bQueried = false;
+	if (!bQueried) {
+		bQueried = true;
+		HKEY hKey = nullptr;
+		if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+			for (DWORD idx = 0; ; idx++) {
+				WCHAR sub[64];
+				DWORD cch = COUNTOF(sub);
+				if (RegEnumKeyExW(hKey, idx, sub, &cch, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+				HKEY hDistro = nullptr;
+				if (RegOpenKeyExW(hKey, sub, 0, KEY_READ, &hDistro) == ERROR_SUCCESS) {
+					WCHAR name[128];
+					name[0] = L'\0';
+					DWORD cb = sizeof(name) - sizeof(WCHAR);
+					DWORD type = 0;
+					if (RegQueryValueExW(hDistro, L"DistributionName", nullptr, &type, reinterpret_cast<BYTE *>(name), &cb) == ERROR_SUCCESS && type == REG_SZ && name[0] != L'\0') {
+						names.push_back(std::wstring(name));
+					}
+					RegCloseKey(hDistro);
+				}
+			}
+			RegCloseKey(hKey);
+		}
+	}
+	return names;
+}
+
 // Distribution name from "wsl -d X" / "wsl --distribution X", if any
 static bool TermWslDistroFromCmd(LPCWSTR lpszCmd, WCHAR *pszDistro, int cchDistro) noexcept {
 	if (pszDistro == nullptr || cchDistro <= 0 || lpszCmd == nullptr) return false;
@@ -2170,6 +2200,86 @@ void TerminalNewTabAt(LPCWSTR lpszDir) noexcept {
 void TerminalNewWslTab() noexcept {
 	if (hwndTerm == nullptr) return;
 	TermMakeTabEx(L"wsl.exe", nullptr);
+}
+
+void TerminalNewWslTabDistro(LPCWSTR lpszDistro) noexcept {
+	if (hwndTerm == nullptr) return;
+	if (lpszDistro == nullptr || *lpszDistro == L'\0') {
+		TermMakeTabEx(L"wsl.exe", nullptr);
+		return;
+	}
+	WCHAR cmd[600];
+	wsprintfW(cmd, L"wsl.exe -d \"%s\"", lpszDistro);
+	TermMakeTabEx(cmd, nullptr);
+}
+
+void TerminalNewLocalTab() noexcept {
+	if (hwndTerm == nullptr) return;
+	const LPCWSTR lpszShell = TerminalGetShell();
+	TermMakeTabEx(TermIsWslShell(lpszShell) ? L"cmd.exe" : lpszShell, nullptr);
+}
+
+int TerminalWslDistroCount() noexcept {
+	return static_cast<int>(TermWslDistroList().size());
+}
+
+bool TerminalWslDistroName(int index, LPWSTR lpszName, int cchName) noexcept {
+	const std::vector<std::wstring> &names = TermWslDistroList();
+	if (index < 0 || index >= static_cast<int>(names.size()) || lpszName == nullptr || cchName <= 0) {
+		return false;
+	}
+	lstrcpynW(lpszName, names[static_cast<size_t>(index)].c_str(), cchName);
+	return true;
+}
+
+bool TerminalIsWslEnvironment() noexcept {
+	return TermIsWslShell(TerminalGetShell());
+}
+
+int TerminalCurrentWslDistroIndex() noexcept {
+	const LPCWSTR shell = TerminalGetShell();
+	if (!TermIsWslShell(shell)) return -1;
+	WCHAR distro[128];
+	distro[0] = L'\0';
+	if (!TermWslDistroFromCmd(shell, distro, COUNTOF(distro)) || distro[0] == L'\0') {
+		lstrcpynW(distro, TermWslDefaultDistro(), COUNTOF(distro));
+	}
+	const std::vector<std::wstring> &names = TermWslDistroList();
+	for (size_t i = 0; i < names.size(); i++) {
+		if (_wcsicmp(names[i].c_str(), distro) == 0) {
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
+	if (pszLabel == nullptr || cchLabel <= 0) return;
+	pszLabel[0] = L'\0';
+	const LPCWSTR shell = TerminalGetShell();
+	if (TermIsWslShell(shell)) {
+		WCHAR distro[128];
+		distro[0] = L'\0';
+		if (!TermWslDistroFromCmd(shell, distro, COUNTOF(distro)) || distro[0] == L'\0') {
+			lstrcpynW(distro, TermWslDefaultDistro(), COUNTOF(distro));
+		}
+		if (distro[0] != L'\0') {
+			wsprintfW(pszLabel, L"WSL: %.24s", distro);
+		} else {
+			lstrcpynW(pszLabel, L"WSL", cchLabel);
+		}
+	} else {
+		WCHAR base[64];
+		TermShellBaseName(shell, base, COUNTOF(base));
+		if (base[0] == L'\0') {
+			lstrcpynW(base, L"cmd", COUNTOF(base));
+		}
+		if (UiIsChinese()) {
+			wsprintfW(pszLabel, L"本地: %.24s", base);
+		} else {
+			wsprintfW(pszLabel, L"Local: %.24s", base);
+		}
+	}
 }
 
 void TerminalSplit(bool vertical) noexcept {
