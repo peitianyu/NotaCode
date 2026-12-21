@@ -2,7 +2,9 @@
 
 **NotaCode** 是基于 [Notepad2⨯2 / Notepad2++](https://github.com/zufuliu/notepad4)（源自 Florian's [Notepad2](https://www.flos-freeware.ch/notepad2.html) 与 XhmikosR's [Notepad2-mod](https://xhmikosr.github.io/notepad2-mod/)）的轻量级 Windows 文本 / 代码编辑器。
 
-在保留「**单 exe、零运行时依赖、秒开**」特性的同时，补上了 VS Code 式的日常开发体验：**工作区文件树、集成终端（ConPTY，多标签 + 拆分 + WSL/SSH）、快速打开、搜索、文档标签栏** 等。`matepath` 是基于 Florian's [metapath](https://www.flos-freeware.ch/archive.html) 的文件浏览器插件。
+在保留「**单 exe、零运行时依赖、秒开**」特性的同时，补上了 VS Code 式的日常开发体验：**工作区文件树、集成终端（ConPTY，多标签 + 拆分 + WSL/SSH）、快速打开、搜索、文档标签栏、AI Agent** 等。`matepath` 是基于 Florian's [metapath](https://www.flos-freeware.ch/archive.html) 的文件浏览器插件。
+
+![NotaCode 界面：文件树、编辑器、集成终端与 AI Agent](doc/screenshot.png)
 
 [![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](License.txt)
 
@@ -21,7 +23,7 @@
 | **搜索** | 搜索当前文件与所有已打开标签，结果按文件分组显示在下方搜索结果面板，跨标签跳转 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
 | **文档标签栏** | 多文档标签切换 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
 | **检查更新** | 帮助菜单检查 GitHub 最新 Release，一键下载安装并自动重启 | — |
-| **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）、会话恢复；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
+| **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）；支持运行中并行新开 Agent、按工作区保存/恢复历史并随时切回之前的 Agent；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
 
 **编辑与外观（继承自 Notepad2++）**
 
@@ -33,13 +35,7 @@
 
 ---
 
-## 📸 [截图](https://github.com/zufuliu/notepad4/wiki/Screenshots)
-
-![v26.12 HD](https://raw.githubusercontent.com/wiki/zufuliu/notepad4/screenshots/v26.12HD.png)
-
----
-
-## 🔨 构建
+##  构建
 
 环境：Visual Studio（MSVC）或 Clang / GCC（MSYS2），Windows SDK。
 

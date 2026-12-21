@@ -7109,6 +7109,9 @@ void UpdateStatusbar() noexcept {
 			//GetTextExtentPoint32(hdc, lpsz, lstrlen(lpsz), &size);
 			GetTextExtentExPoint(hdc, lpsz, lstrlen(lpsz), 0, nullptr, nullptr, &size);
 			width = NP2_align_up(size.cx + size.cy/2U, 8);
+			if (i == StatusItem_AgentBtn) {
+				width += size.cy; // keep the last item clear of the resize grip
+			}
 			cachedWidth[i] = width;
 		} else {
 			width = cachedWidth[i];
@@ -7128,7 +7131,6 @@ void UpdateStatusbar() noexcept {
 	totalWidth += thumb;
 	totalWidth -= aWidth[StatusItem_Empty];
 	aWidth[StatusItem_Empty] = NP2_align_up(rc.right - rc.left, 8) - totalWidth;
-	aWidth[StatusItem_DocSize] += thumb;
 	for(int i = 1; i < StatusItem_ItemCount; i++) {
 		aWidth[i] += aWidth[i - 1];
 	}
