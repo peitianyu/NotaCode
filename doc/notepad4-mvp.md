@@ -1,0 +1,114 @@
+# Notepad4 极简 VS Code 化 —— 最小 MVP 方案 + TODO
+
+> 配套全量设计：`notepad4-vscode-minimal-plan.md`（§2 架构、§3.1 终端、§3.3 文件树、§3.5 Agent、§4 快捷键/ini）。
+> 本文件只定 **MVP 切片** 与 **逐步实现的 TODO**。
+
+---
+
+## 0. 定位
+
+- **MVP 先做不依赖 AI 的基础功能**：面板框架 → 打开文件夹 / 文件树 → 内置终端。先把「像 VS Code 一样用」的骨架跑起来。
+- 同时 **给 hax / Agent 留好接口**（面板槽位、命令 ID、菜单位、目录命名、工作区根 getter），后续接入不返工。
+- 使用方式与 UI 参考 VS Code（左 Side Bar / 下 Panel / 右 Secondary Side Bar；快捷键尽量同键，被占的用最接近的空键）。
+
+---
+
+## 1. MVP 范围（M0–M3，不含 AI）
+
+| 模块 | 内容 | VS Code 对应 |
+|---|---|---|
+| **M0 面板框架** | 左侧 Sidebar 槽位 + 下方 Bottom 槽位 + 右侧 Chat 槽位（**留空**）+ 3 条分隔条；显隐/尺寸存 ini；`Alt+Shift+E` 侧栏、`` Ctrl+` `` 下方面板、`Ctrl+Alt+A` Chat 槽位（占位）；`MsgSize()` 让位 | Side Bar / Panel / Secondary Side Bar |
+| **M1 工作区根** | `文件 > 打开文件夹…`（`IFileOpenDialog(FOS_PICKFOLDERS)`）；ini `WorkspaceFolder`；打开/保存对话框默认目录；状态栏显示根目录 | File > Open Folder |
+| **M2 文件树** | 左侧 `SysTreeView32` 懒加载 + `SHGetFileInfo` 图标 + 双击/回车打开 + 刷新 + 暗色 | Explorer |
+| **M3 终端** | 下方面板 `ConPTY` 单会话 + 最小 VT 解析 + GDI 渲染 + 键盘/粘贴 + resize + cwd = 工作区根 | Integrated Terminal |
+
+**明确不做（后续阶段）**：多终端切分（P6）、快速打开（P4）、远程 WSL/SSH（P5）、**hax Agent（P7，本 MVP 只留接口）**、Markdown、ghost text、inline chat。
+
+---
+
+## 2. 为 hax / Agent 预留的接口（重要）
+
+| 预留点 | 做法（M0 就做） |
+|---|---|
+| **面板宿主通用化** | `Panel.cpp` 不把槽位写死成「侧栏=文件树」「底部=终端」：每个槽位只是一个 `HWND` 容器（`PanelGetSlotWindow(slot)`），内容窗口由后续模块 `PanelSetSlotContent(slot, hwndChild)` 挂进去；`PanelWndProc` 的 `WM_SIZE` 自动把子窗口铺满 |
+| **右侧 Chat 槽位** | M0 就把 `hwndSplitterR` + `hwndChat` 容器建好（默认隐藏，`ChatVisible=0`、`ChatWidth=380`）。P7 只需要把 Chat 内容挂进 `PanelSlot_Chat`，**不改 `MsgSize()`、不改 Panel.cpp** |
+| **命令 ID 先占位** | `IDM_VIEW_SIDEBAR=40542`、`IDM_VIEW_BOTTOMPANEL=40543`、`IDM_VIEW_CHAT=40544`、`IDM_FILE_OPENFOLDER=40545`（resource.h）。`IDM_VIEW_CHAT` 的菜单项现在就加，但 **disabled**（提示：需要 hax_core.dll）；P7 直接把 enabled 打开 |
+| **快捷键位先占** | `Alt+Shift+E` 侧栏、`` Ctrl+` `` 下方面板、`Ctrl+Alt+A` Chat 槽位（VS Code 是 `Ctrl+Alt+I`，I 已被 num2hex 占） |
+| **目录命名预留** | 现在不拷，但名字定死：`third_party/hax/`、`third_party/jansson/`、`src/HaxHost/`、`src/AgentPanel.cpp/.h`、`src/Markdown.cpp/.h`、`build/hax/`（P7 按设计文档 §3.5 直接搬 hax_edit） |
+| **工作区根 getter** | M1 的 `GetWorkspaceFolder()` 一份数据三处用：M3 终端 `lpCurrentDirectory`、P5 远程命令 cwd、P7 `hax_init(cwd)`。**不要**让终端和 Agent 各存一份 |
+| **终端输出可复用** | M3 的终端输出面板以后可直接接收 P5 远程命令 / P7 工具结果（同一套绘制），无需新写 |
+
+---
+
+## 3. 验收标准（MVP Done）
+
+1. `Alt+Shift+E` 开/关左侧栏；`` Ctrl+` `` 开/关下方面板；分隔条可拖；重启后记住开关与尺寸
+2. `File > Open Folder…` 选目录 → 状态栏显示根目录；打开对话框从它开始
+3. 左侧文件树显示目录（懒加载、图标），双击打开文件到编辑器；暗色跟随
+4. `` Ctrl+` `` 打开终端，能跑 `cmd` / `powershell`，`dir`/`cls`/颜色正常、可输入、随面板 resize
+5. 右侧 Chat 槽位存在但默认隐藏；`View > Show Chat Panel` 可见但 disabled（预留）
+6. 全部面板关闭时，notepad4 行为与改前完全一致
+
+---
+
+## 4. TODO 列表
+
+### M0 面板框架（先做）
+- [x] M0-1 `src/Panel.h/.cpp`：注册窗口类；3 个槽位容器（Sidebar/Bottom/Chat）+ 3 条分隔条；`PanelCreate / PanelLayout / PanelToggle / PanelIsVisible / PanelSetVisible / PanelGetSize / PanelSetSize / PanelGetSlotWindow / PanelSetSlotContent`
+- [x] M0-2 `PanelLayout(hwnd, &x, &y, &cx, &cy)` 在 `MsgSize()` 里调用：左侧让出 Sidebar+split，右侧让出 Chat+split，下方让出 Bottom+split；隐藏时 `ShowWindow(SW_HIDE)`
+- [x] M0-3 分隔条：`WM_SETCURSOR`（`IDC_SIZEWE` / `IDC_SIZENS`）、`SetCapture` 拖拽、`DeferWindowPos`/`SendWMSize` 实时重排、松手写 ini
+- [x] M0-4 `Notepad4.cpp` 接线：`#include "Panel.h"`；`MsgCreate()` 调 `PanelCreate(hwnd)`；`MsgSize()` 调 `PanelLayout`；`MsgCommand` 加 3 个 case
+- [x] M0-5 `LoadSettings()` 读 6 个 ini 项、`SaveSettings()` 写 6 个（键名：`SidebarVisible`、`SidebarWidth`、`BottomPanelVisible`、`BottomPanelHeight`、`ChatVisible`、`ChatWidth`）
+- [x] M0-6 `MsgInitMenu()`：`CheckCmd` 3 个面板项；`IDM_VIEW_CHAT` 暂 `DisableCmd`
+- [x] M0-7 `resource.h`：`IDM_VIEW_SIDEBAR=40542`、`IDM_VIEW_BOTTOMPANEL=40543`、`IDM_VIEW_CHAT=40544`、`IDM_FILE_OPENFOLDER=40545`
+- [x] M0-8 `Notepad4.rc`：Appearance 菜单加 3 项（Show Sidebar / Show Bottom Panel / Show Chat Panel）；加速键 `Alt+Shift+E`、`` Ctrl+` ``、`Ctrl+Alt+A`
+- [x] M0-9 `Notepad4.vcxproj` + `.filters` 加入 `Panel.cpp` / `Panel.h`
+- [x] M0-10 `build.bat Build x64 Release nopause` 编译通过 + 手工验证（开合、拖拽、重启记忆）
+
+### M1 工作区根
+- [x] M1-1 `src/Workspace.h/.cpp`：`GetWorkspaceFolder()` / `SetWorkspaceFolder(path)`；ini `WorkspaceFolder`（`LoadSettings` / `SaveSettings`）
+- [x] M1-2 `IDM_FILE_OPENFOLDER`：`File` 菜单项 + `IFileOpenDialog(FOS_PICKFOLDERS)`（`shobjidl.h` 已有）
+- [x] M1-3 打开/保存对话框默认目录、`IDM_FILE_RUN` cwd 用 `GetWorkspaceFolder()`；状态栏显示根目录
+- [x] M1-4 打开文件夹后侧栏显示文件树（M2）
+
+### M2 文件树（挂到 `PanelSlot_Sidebar`）
+- [x] M2-1 `src/FileTree.cpp/.h`：`SysTreeView32` 子窗口，`PanelSetSlotContent(PanelSlot_Sidebar, hwndTree)`
+- [x] M2-2 懒加载（`TVN_ITEMEXPANDING` → `FindFirstFileExW`）、图标（`SHGetFileInfo` `SHGFI_SYSICONINDEX` + `TVSIL_NORMAL`）
+- [x] M2-3 双击/回车 → `FileLoad(FileLoadFlag_Default, path)`；打开文件时树里选中
+- [x] M2-4 刷新（`ReadDirectoryChangesW`，或 `WM_ACTIVATE` 时整树刷新）；暗色（`SetWindowTheme(hwnd, L"Explorer", nullptr)` + `NM_CUSTOMDRAW`）
+- [ ] M2-5 右键菜单：新建/重命名/删除/在资源管理器显示/复制路径【可延后】
+
+### M3 终端（挂到 `PanelSlot_Bottom`）
+- [x] M3-1 `src/Terminal.cpp/.h`：ConPTY 动态加载（`GetProcAddress` `CreatePseudoConsole` 等，`_WIN32_WINNT=0x0600` 不能直链）；`TermSession`（HPCON、pipe、读线程、VT screen）
+- [x] M3-2 最小 VT 解析（~400 行：SGR 16/256 色、`CUP/CUU/CUD/CUF/CUB`、`ED/EL`、`DECSTBM`、`\a`）
+- [x] M3-3 GDI 渲染（双缓冲）+ 键盘映射（`Enter→\r`、`Backspace→\x7f`、方向键 `\x1b[A/B/C/D`、`Ctrl+C→\x03`）+ 粘贴 + 滚轮
+- [x] M3-4 resize（`WM_SIZE` → 行列数 → `ResizePseudoConsole`）；cwd = `GetWorkspaceFolder()`
+- [x] M3-5 挂到 `PanelSlot_Bottom`；隐藏面板不杀进程；退出时 `ClosePseudoConsole` + 等进程
+
+### M4 收尾
+- [x] M4-1 回归：面板全关时与改前行为一致；对比 `git diff`（只增不改）
+- [x] M4-2 `IDM_VIEW_CHAT` 保持 disabled + 状态栏提示“需要 hax_core.dll”（P7 接）
+- [x] M4-3 勾选本文件；`notepad4-vscode-minimal-plan.md` 同步状态
+
+### 后续阶段（不在本 MVP）
+- [x] P4 快速打开 `Ctrl+Alt+P`（`src/QuickOpen.cpp/.h`：工作区扫描 + 子序列模糊匹配 + 回车打开；顶部搜索框带边框与占位提示）
+- [x] 文本搜索（`src/Search.cpp/.h`：`Alt+Shift+F` / `Search > Search in Open Files...`，搜索当前文件与所有已打开标签，下方列表显示 `文件:行号  匹配行`，↑↓ 选条目、回车/双击跳转到对应标签并选中匹配文本、Esc 关闭）
+- [x] 搜索结果显示面板（`src/Results.cpp/.h`，编辑器下方停靠：`搜索结果 - (匹配N次)` / `搜索 "xxx"（M 个文件中匹配到N次，总计查找N次）` / 文件分组 / `行 N: 文本`，匹配文字红色高亮；`Ctrl+F → Find All` 与 `Alt+Shift+F` 的结果都进这个面板；单击结果跳到对应文件/行（跨标签自动切标签），↑↓ 选择、回车跳转、Esc 或标题栏 × 关闭、`View > Show Search Results` 切换；同时放通了终端/搜索弹窗里的 `Ctrl+F`、`F3`）
+- [x] 界面汉化：`locale\build.bat Build x64 Release nopause` 生成 `build\bin\Release\x64\locale\<lang>\Notepad4.dll`（`zh-Hans` 资源补齐了本 fork 新增的菜单/快捷键）；`uiLanguage=2052` 或默认系统语言时自动加载，面板内置文案用 `UiIsChinese()/UiText()`（`Helpers.h`）中英切换
+- [x] P5 远程 wsl / ssh（ini `[Settings] TerminalShell=`，如 `wsl.exe -d Ubuntu --cd ~` / `ssh.exe -tt user@host`）
+- [x] P6 多终端标签页 + 标签内拆分（顶部 tab 条 + `+` 新建，每个标签持有一棵 `PaneNode` 拆分树：`Ctrl+Shift+` ` 新建标签、`Ctrl+Shift+5` 左右拆分当前窗格、`Alt+Shift++/-` 上下拆分当前窗格、`Ctrl+Shift+Q` 关闭当前窗格（单窗格时关闭标签）、`Ctrl+Alt+L` 循环切换标签；中键关闭标签；点击标签/窗格切换，焦点窗格有蓝框）
+- [x] P8 文档标签栏（`src/Tabs.cpp/.h`：每标签一个 `SCI_CREATEDOCUMENT` 文档 + 全局状态快照；`Ctrl+PgUp/PgDn` 切换、`Ctrl+Shift+F4` 关闭、`File > Close Tab`、`View > Show Tab Bar`、ini `ShowTabs`）
+- [ ] P7 hax Agent（Copilot 风格右侧 Chat，用 §2 的预留接口 + 设计文档 §3.5）
+
+---
+
+## 5. 环境 & 命令
+
+| 项 | 值 |
+|---|---|
+| 源码 | `d:\work\notepad\notepad4\`（MSVC + Win32） |
+| 构建 | `cmd /c "D:\work\notepad\notepad4\build\VisualStudio\build.bat Build x64 Release nopause > D:\work\notepad\build.log 2>&1"` |
+| 汉化语言包 | `cmd /c "cd /d d:\work\notepad\notepad4\locale && build.bat Build x64 Release nopause"`（产物 `build\bin\Release\x64\locale\zh-Hans\Notepad4.dll`，必须与 exe 的 `locale\zh-Hans\` 目录并存） |
+| 产物 | `notepad4\build\bin\Release\x64\Notepad4.exe` |
+| 已核实键位 | `Ctrl+Shift+<字母>` 只剩 H、Q 空；`Ctrl+Alt+<字母>` 空：A G J K L M N P Q V W Y Z；`Alt+Shift+<字母>` 全空；`Ctrl+OEM3`（`` Ctrl+` ``）空 |
+| 关键落点 | `Notepad4.cpp:1729 EditCreate()`、`:2136 MsgSize()`、`:2693 MsgCommand()`、`:2588 MsgInitMenu`、`:5126 LoadSettings()`、`:5448 SaveSettings()`；`Notepad4.rc:858 ACCELERATORS`；`resource.h` |

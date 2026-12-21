@@ -1,0 +1,5 @@
+# 子项目各自独立管理（notepad4 是上游 Notepad4 的 fork 仓库）
+notepad4/
+hax/
+jansson/
+*.log
