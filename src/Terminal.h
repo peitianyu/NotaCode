@@ -32,6 +32,9 @@ void TerminalNewTabAt(LPCWSTR lpszDir) noexcept;
 void TerminalNewWslTab() noexcept;
 // New tab running wsl.exe -d <distro> (empty distro = default distribution)
 void TerminalNewWslTabDistro(LPCWSTR lpszDistro) noexcept;
+// "wsl.exe -d <distro>" shell command line (quoted only if the name has spaces;
+// wsl.exe takes a quoted distribution name literally and fails to find it)
+void TerminalMakeWslShell(LPCWSTR lpszDistro, LPWSTR pszShell, int cchShell) noexcept;
 // New tab running the local shell (cmd.exe / powershell.exe / ...), never WSL
 void TerminalNewLocalTab() noexcept;
 // Installed WSL distributions (registry), for the "choose distribution" menu

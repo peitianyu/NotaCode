@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 #include "SciCall.h"
@@ -151,6 +152,40 @@ static int gActiveTab;
 static int gNextSessionId;
 static int gNextTabId;
 static WCHAR gShell[512] = L"";
+
+// --------------------------------------------------------- selection & find
+
+struct TermFindMatch {
+	int dist;	// distance from the bottom line: total lines - line index
+	int col;
+	int len;	// in cells
+};
+
+// text selection of the active session (anchor .. end are inclusive cells)
+static bool gSelActive;
+static bool gSelDragging;
+static int gSelSessionId;
+static int gSelAnchorDist, gSelAnchorCol;
+static int gSelEndDist, gSelEndCol;
+
+// find bar in the tab bar (Ctrl+F)
+static bool gFindOpen;
+static WCHAR gFindQuery[120];
+static int gFindLen;
+static std::vector<uint32_t> gFindCps;
+static std::vector<TermFindMatch> gFindMatches;
+static int gFindCur = -1;
+static int gFindSessionId;
+
+static void TermSelClear() noexcept {
+	gSelActive = false;
+	gSelDragging = false;
+}
+
+static void TermFindClear() noexcept {
+	gFindMatches.clear();
+	gFindCur = -1;
+}
 
 // ------------------------------------------------------------- shell helpers
 
@@ -295,12 +330,83 @@ static bool TermWslDistroFromCmd(LPCWSTR lpszCmd, WCHAR *pszDistro, int cchDistr
 	return false;
 }
 
+// wsl.exe takes a quoted distribution name literally: `wsl -d "Ubuntu"` reports
+// WSL_E_DISTRO_NOT_FOUND ("there is no distribution with the supplied name"),
+// while `wsl -d Ubuntu` works. Strip the quotes around the -d / --distribution
+// value unless the name itself contains white space.
+static void TermFixWslDistroQuotes(LPWSTR pszCmd) noexcept {
+	if (pszCmd == nullptr || *pszCmd == L'\0') return;
+	LPWSTR p = pszCmd;
+	while (*p != L'\0' && *p != L' ' && *p != L'\t') p++;	// the program name
+	while (*p != L'\0') {
+		while (*p == L' ' || *p == L'\t') p++;
+		if (*p == L'\0') break;
+		LPWSTR tokStart = p;
+		if (*p == L'"') {
+			p++;
+			tokStart = p;
+			while (*p != L'\0' && *p != L'"') p++;
+			if (*p == L'"') p++;
+		} else {
+			while (*p != L'\0' && *p != L' ' && *p != L'\t') p++;
+		}
+		const int tokLen = static_cast<int>(p - tokStart);
+		const bool bDistroOpt = (tokLen == 2 && _wcsnicmp(tokStart, L"-d", 2) == 0)
+			|| (tokLen == 14 && _wcsnicmp(tokStart, L"--distribution", 14) == 0);
+		if (!bDistroOpt) continue;
+		while (*p == L' ' || *p == L'\t') p++;
+		if (*p != L'"') continue;
+		LPWSTR valStart = p + 1;
+		LPWSTR q = valStart;
+		bool bSpace = false;
+		while (*q != L'\0' && *q != L'"') {
+			if (*q == L' ' || *q == L'\t') bSpace = true;
+			q++;
+		}
+		if (*q != L'"' || bSpace) {
+			p = q;
+			continue;
+		}
+		const size_t len = static_cast<size_t>(q - valStart);
+		LPWSTR openQuote = valStart - 1;
+		memmove(openQuote, valStart, len * sizeof(WCHAR));	// drop the opening quote
+		LPWSTR tail = openQuote + len;
+		memmove(tail, q + 1, (wcslen(q + 1) + 1) * sizeof(WCHAR));	// drop the closing quote
+		p = tail;
+	}
+}
+
+// "wsl.exe -d <distro>" for a distribution name, quoting only when needed
+void TerminalMakeWslShell(LPCWSTR lpszDistro, LPWSTR pszShell, int cchShell) noexcept {
+	if (pszShell == nullptr || cchShell <= 0) return;
+	if (lpszDistro == nullptr || *lpszDistro == L'\0') {
+		lstrcpynW(pszShell, L"wsl.exe", cchShell);
+		return;
+	}
+	bool bSpace = false;
+	for (const WCHAR *p = lpszDistro; *p != L'\0'; p++) {
+		if (*p == L' ' || *p == L'\t') {
+			bSpace = true;
+			break;
+		}
+	}
+	if (bSpace) {
+		wsprintfW(pszShell, L"wsl.exe -d \"%s\"", lpszDistro);
+	} else {
+		wsprintfW(pszShell, L"wsl.exe -d %s", lpszDistro);
+	}
+	if (static_cast<int>(wcslen(pszShell)) >= cchShell) {
+		pszShell[cchShell - 1] = L'\0';
+	}
+}
+
 // Build the final shell command line: WSL shells get "--cd <folder>" with the
 // workspace (or per-tab start) folder translated to a Linux path, unless the
 // configured command already has --cd or a command to execute.
 static void TermBuildCmdLine(LPCWSTR lpszShell, LPCWSTR lpszDir, LPWSTR pszOut, int cchOut) noexcept {
 	lstrcpynW(pszOut, (lpszShell != nullptr && *lpszShell != L'\0') ? lpszShell : L"cmd.exe", cchOut);
 	if (!TermIsWslShell(pszOut)) return;
+	TermFixWslDistroQuotes(pszOut);
 	bool bHasCd = false;
 	bool bHasCmd = false;
 	const WCHAR *p = pszOut;
@@ -365,14 +471,66 @@ static TermSession *TermActiveSession() noexcept {
 }
 
 // ------------------------------------------------------------------ colour
+static double TermLuminance(COLORREF c) noexcept {
+	return (0.2126 * GetRValue(c) + 0.7152 * GetGValue(c) + 0.0722 * GetBValue(c)) / 255.0;
+}
+
+// true when the terminal background is light (white)
+static bool TermLightBackground() noexcept {
+	return TermLuminance(gDefaultBg) > 0.5;
+}
+
+// keep a foreground colour readable against the terminal background:
+// bright yellow / white / cyan disappear on a white background, black disappears
+// on a dark one
+static COLORREF TermReadableFg(COLORREF c) noexcept {
+	const double lum = TermLuminance(c);
+	if (TermLightBackground()) {
+		if (lum > 0.45) {
+			const double k = 0.45 / lum;
+			return RGB(static_cast<int>(GetRValue(c) * k), static_cast<int>(GetGValue(c) * k), static_cast<int>(GetBValue(c) * k));
+		}
+	} else if (lum < 0.07) {
+		const double k = 0.45;
+		return RGB(static_cast<int>(GetRValue(c) + (210 - GetRValue(c)) * k),
+			static_cast<int>(GetGValue(c) + (210 - GetGValue(c)) * k),
+			static_cast<int>(GetBValue(c) + (210 - GetBValue(c)) * k));
+	}
+	return c;
+}
+
+// a foreground drawn on a coloured cell background (e.g. ls "blue on green"
+// for other-writable folders) is nudged towards black or white when the
+// contrast would be too low
+static COLORREF TermContrastFg(COLORREF fg, COLORREF bg) noexcept {
+	if (bg == gDefaultBg) return fg;
+	const double lf = TermLuminance(fg);
+	const double lb = TermLuminance(bg);
+	const double ratio = (lf > lb) ? ((lf + 0.05) / (lb + 0.05)) : ((lb + 0.05) / (lf + 0.05));
+	if (ratio >= 3.0) return fg;
+	const int target = (lb < 0.5) ? 240 : 12;
+	const double k = 0.75;
+	return RGB(static_cast<int>(GetRValue(fg) + (target - GetRValue(fg)) * k),
+		static_cast<int>(GetGValue(fg) + (target - GetGValue(fg)) * k),
+		static_cast<int>(GetBValue(fg) + (target - GetBValue(fg)) * k));
+}
+
 static COLORREF XtermColor(int idx) noexcept {
-	static const COLORREF base16[16] = {
-		RGB(0, 0, 0), RGB(205, 0, 0), RGB(0, 205, 0), RGB(205, 205, 0),
-		RGB(0, 0, 238), RGB(205, 0, 205), RGB(0, 205, 205), RGB(229, 229, 229),
-		RGB(127, 127, 127), RGB(255, 0, 0), RGB(0, 255, 0), RGB(255, 255, 0),
-		RGB(92, 92, 255), RGB(255, 0, 255), RGB(0, 255, 255), RGB(255, 255, 255),
+	// VS Code-like palettes: the light one keeps every colour readable on white
+	static const COLORREF dark16[16] = {
+		RGB(0, 0, 0), RGB(205, 49, 49), RGB(13, 188, 121), RGB(229, 229, 16),
+		RGB(36, 114, 200), RGB(188, 63, 188), RGB(17, 168, 205), RGB(229, 229, 229),
+		RGB(102, 102, 102), RGB(241, 76, 76), RGB(35, 209, 139), RGB(245, 245, 67),
+		RGB(59, 142, 234), RGB(214, 112, 214), RGB(41, 184, 219), RGB(255, 255, 255),
 	};
-	if (idx < 16) return base16[idx];
+	static const COLORREF light16[16] = {
+		RGB(0, 0, 0), RGB(205, 49, 49), RGB(0, 188, 0), RGB(148, 152, 0),
+		RGB(4, 81, 165), RGB(188, 5, 188), RGB(5, 152, 188), RGB(85, 85, 85),
+		RGB(102, 102, 102), RGB(205, 49, 49), RGB(20, 206, 20), RGB(181, 186, 0),
+		RGB(4, 81, 165), RGB(188, 5, 188), RGB(5, 152, 188), RGB(165, 165, 165),
+	};
+	if (idx < 0) idx = 0;
+	if (idx < 16) return (TermLightBackground() ? light16 : dark16)[idx];
 	if (idx < 232) {
 		static const int lut[6] = { 0, 95, 135, 175, 215, 255 };
 		const int v = idx - 16;
@@ -474,12 +632,13 @@ static void TermPut(TermSession *s, uint32_t cp, int width) noexcept {
 		TermLineFeed(s);
 	}
 	TermCell *row = TermRowAt(s, s->curY);
+	const COLORREF fgUsed = TermContrastFg(s->curFg, s->curBg);
 	row[s->curX].ch = cp;
-	row[s->curX].fg = static_cast<uint32_t>(s->curFg);
+	row[s->curX].fg = static_cast<uint32_t>(fgUsed);
 	row[s->curX].bg = static_cast<uint32_t>(s->curBg);
 	if (width == 2 && s->curX + 1 < s->cols) {
 		row[s->curX + 1].ch = 0;
-		row[s->curX + 1].fg = static_cast<uint32_t>(s->curFg);
+		row[s->curX + 1].fg = static_cast<uint32_t>(fgUsed);
 		row[s->curX + 1].bg = static_cast<uint32_t>(s->curBg);
 	}
 	s->curX += width;
@@ -513,7 +672,7 @@ static void VtSgr(TermSession *s) noexcept {
 		} else if (p == 22) {
 			s->bold = false;
 		} else if (p >= 30 && p <= 37) {
-			s->curFg = XtermColor(p - 30);
+			s->curFg = TermReadableFg(XtermColor(p - 30));
 		} else if (p == 39) {
 			s->curFg = gDefaultFg;
 		} else if (p >= 40 && p <= 47) {
@@ -521,13 +680,13 @@ static void VtSgr(TermSession *s) noexcept {
 		} else if (p == 49) {
 			s->curBg = gDefaultBg;
 		} else if (p >= 90 && p <= 97) {
-			s->curFg = XtermColor(p - 90 + 8);
+			s->curFg = TermReadableFg(XtermColor(p - 90 + 8));
 		} else if (p >= 100 && p <= 107) {
 			s->curBg = XtermColor(p - 100 + 8);
 		} else if (p == 38 || p == 48) {
 			if (i + 1 < s->csiN && s->csi[i + 1] == 5 && i + 2 < s->csiN) {
 				const COLORREF c = XtermColor(s->csi[i + 2]);
-				if (p == 38) s->curFg = c; else s->curBg = c;
+				if (p == 38) s->curFg = TermReadableFg(c); else s->curBg = c;
 				i += 2;
 			} else if (i + 1 < s->csiN && s->csi[i + 1] == 2 && i + 4 < s->csiN) {
 				const COLORREF c = RGB(s->csi[i + 2], s->csi[i + 3], s->csi[i + 4]);
@@ -1183,6 +1342,12 @@ static bool TermSessionStart(TermSession *s) noexcept {
 static bool TermSessionRestart(TermSession *s) noexcept {
 	if (s == nullptr) return false;
 	TermSessionStop(s);
+	if (gSelSessionId == s->id) {
+		TermSelClear();
+	}
+	if (gFindSessionId == s->id) {
+		TermFindClear();
+	}
 	s->dead = false;
 	s->failed = false;
 	const int cols = (s->cols > 0) ? s->cols : 80;
@@ -1408,6 +1573,313 @@ static const TermCell *TermDisplayRow(TermSession *s, int row) noexcept {
 	return nullptr;
 }
 
+// ------------------------------------------------------------------ selection & find helpers
+static int TermTotalLines(const TermSession *s) noexcept {
+	return s->scrollLines + s->rows;
+}
+
+static const TermCell *TermLineCells(const TermSession *s, int line) noexcept {
+	if (line < 0) return nullptr;
+	if (line < s->scrollLines) {
+		return s->scroll.empty() ? nullptr : &s->scroll[static_cast<size_t>(line) * s->cols];
+	}
+	const int g = line - s->scrollLines;
+	if (g >= 0 && g < s->rows) {
+		return &s->grid[static_cast<size_t>(g) * s->cols];
+	}
+	return nullptr;
+}
+
+// selected range of session s: [l0, c0] .. [l1, c1] (c1 exclusive)
+static bool TermSelBounds(const TermSession *s, int &l0, int &c0, int &l1, int &c1) noexcept {
+	if (!gSelActive || s == nullptr || gSelSessionId != s->id) return false;
+	const int total = TermTotalLines(s);
+	int al = total - gSelAnchorDist;
+	int el = total - gSelEndDist;
+	int ac = gSelAnchorCol;
+	int ec = gSelEndCol;
+	if (al > el || (al == el && ac > ec)) {
+		const int tl = al; al = el; el = tl;
+		const int tc = ac; ac = ec; ec = tc;
+	}
+	if (al < 0) {
+		al = 0;
+		ac = 0;
+	}
+	if (el >= total) {
+		el = total - 1;
+		ec = s->cols - 1;
+	}
+	if (el < al || (el == al && ec <= ac)) return false;
+	l0 = al;
+	c0 = ac;
+	l1 = el;
+	c1 = ec + 1;
+	if (c1 > s->cols) c1 = s->cols;
+	return c0 < s->cols;
+}
+
+static bool TermSelText(const TermSession *s, std::wstring &out) noexcept {
+	out.clear();
+	int l0, c0, l1, c1;
+	if (!TermSelBounds(s, l0, c0, l1, c1)) return false;
+	for (int line = l0; line <= l1; line++) {
+		const TermCell *cells = TermLineCells(s, line);
+		std::wstring row;
+		if (cells != nullptr) {
+			const int a = (line == l0) ? c0 : 0;
+			const int b = (line == l1) ? c1 : s->cols;
+			for (int col = a; col < b; col++) {
+				const uint32_t ch = cells[col].ch;
+				if (ch == 0) continue;	// trailing half of a wide character
+				if (ch <= 0xFFFF) {
+					row.push_back(static_cast<wchar_t>(ch));
+				} else {
+					const uint32_t cp = ch - 0x10000;
+					row.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
+					row.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
+				}
+			}
+		}
+		while (!row.empty() && (row.back() == L' ' || row.back() == L'\t')) {
+			row.resize(row.size() - 1);
+		}
+		if (line > l0) out += L"\r\n";
+		out += row;
+	}
+	return true;
+}
+
+static void TermClipboardSetText(HWND hwnd, const std::wstring &text) noexcept {
+	if (text.empty() || !OpenClipboard(hwnd)) return;
+	EmptyClipboard();
+	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+	if (hMem != nullptr) {
+		void *p = GlobalLock(hMem);
+		if (p != nullptr) {
+			memcpy(p, text.c_str(), bytes);
+			GlobalUnlock(hMem);
+			if (SetClipboardData(CF_UNICODETEXT, hMem) == nullptr) {
+				GlobalFree(hMem);
+			}
+		} else {
+			GlobalFree(hMem);
+		}
+	}
+	CloseClipboard();
+}
+
+// copies the current selection (false when there is none)
+static bool TermCopySelection() noexcept {
+	TermSession *s = TermActiveSession();
+	std::wstring text;
+	if (s == nullptr || !TermSelText(s, text) || text.empty()) return false;
+	TermClipboardSetText(hwndTerm, text);
+	return true;
+}
+
+static void TermSelectAll() noexcept {
+	TermSession *s = TermActiveSession();
+	if (s == nullptr) return;
+	const int total = TermTotalLines(s);
+	if (total <= 0 || s->cols <= 0) return;
+	gSelActive = true;
+	gSelSessionId = s->id;
+	gSelAnchorDist = total;		// first line, column 0
+	gSelAnchorCol = 0;
+	gSelEndDist = 1;			// last line (total - 1)
+	gSelEndCol = s->cols - 1;
+	if (hwndTerm != nullptr) InvalidateRect(hwndTerm, nullptr, FALSE);
+}
+
+static bool TermIsWordChar(uint32_t ch) noexcept {
+	if (ch == 0) return false;
+	if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) return true;
+	if (ch >= 128) return true;
+	return ch == '_' || ch == '-' || ch == '.' || ch == '/' || ch == '\\' || ch == ':' || ch == '~' || ch == '@';
+}
+
+static void TermSelectWord(TermSession *s, int line, int col) noexcept {
+	const TermCell *cells = TermLineCells(s, line);
+	if (cells == nullptr || col < 0 || col >= s->cols) return;
+	if (!TermIsWordChar(cells[col].ch)) return;
+	int a = col, b = col;
+	while (a > 0 && TermIsWordChar(cells[a - 1].ch)) a--;
+	while (b + 1 < s->cols && TermIsWordChar(cells[b + 1].ch)) b++;
+	const int dist = TermTotalLines(s) - line;
+	gSelActive = true;
+	gSelSessionId = s->id;
+	gSelAnchorDist = dist;
+	gSelAnchorCol = a;
+	gSelEndDist = dist;
+	gSelEndCol = b;
+}
+
+// keep the selection and the find matches glued to the same text lines when
+// new output scrolls the screen
+static void TermShiftLines(TermSession *s, int delta) noexcept {
+	if (delta == 0 || s == nullptr) return;
+	if (gSelSessionId == s->id) {
+		gSelAnchorDist += delta;
+		gSelEndDist += delta;
+	}
+	if (gFindSessionId == s->id) {
+		for (TermFindMatch &m : gFindMatches) {
+			m.dist += delta;
+		}
+	}
+}
+
+// screen cell (<0, >0) -> session, absolute line and column
+static TermSession *TermHitCell(HWND hwnd, int x, int y, int &line, int &col) noexcept {
+	for (const LeafRect &lr : gLeaves) {
+		if (x >= lr.rc.left && x < lr.rc.right && y >= lr.rc.top && y < lr.rc.bottom) {
+			TermSession *s = TermSessionById(lr.node->sessionId);
+			if (s == nullptr || s->cols <= 0 || s->rows <= 0) return nullptr;
+			int row = (y - lr.rc.top) / gCellH;
+			col = (x - lr.rc.left) / gCellW;
+			if (row < 0) row = 0;
+			if (row >= s->rows) row = s->rows - 1;
+			if (col < 0) col = 0;
+			if (col >= s->cols) col = s->cols - 1;
+			line = TermTotalLines(s) - s->rows - s->viewOffset + row;
+			return s;
+		}
+	}
+	(void)hwnd;
+	return nullptr;
+}
+
+static void TermFindClose() noexcept {
+	gFindOpen = false;
+	TermFindClear();
+}
+
+static void TermFindRebuildCps() noexcept {
+	gFindCps.clear();
+	for (int i = 0; i < gFindLen; i++) {
+		const uint32_t c = static_cast<uint32_t>(gFindQuery[i]);
+		if (c >= 0xD800 && c <= 0xDBFF && i + 1 < gFindLen) {
+			const uint32_t lo = static_cast<uint32_t>(gFindQuery[i + 1]);
+			if (lo >= 0xDC00 && lo <= 0xDFFF) {
+				gFindCps.push_back(0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00));
+				i++;
+				continue;
+			}
+		}
+		gFindCps.push_back(c);
+	}
+}
+
+static void TermFindSearch(TermSession *s) noexcept {
+	gFindMatches.clear();
+	gFindCur = -1;
+	gFindSessionId = (s != nullptr) ? s->id : 0;
+	if (s == nullptr || gFindCps.empty()) return;
+	const int total = TermTotalLines(s);
+	const int qlen = static_cast<int>(gFindCps.size());
+	if (qlen <= 0 || qlen > s->cols) return;
+	for (int line = 0; line < total; line++) {
+		const TermCell *cells = TermLineCells(s, line);
+		if (cells == nullptr) continue;
+		for (int col = 0; col + qlen <= s->cols; col++) {
+			bool bMatch = true;
+			for (int k = 0; k < qlen; k++) {
+				uint32_t a = cells[col + k].ch;
+				if (a == 0) a = L' ';
+				const uint32_t b = gFindCps[k];
+				if (a != b && static_cast<uint32_t>(towlower(static_cast<wint_t>(a))) != static_cast<uint32_t>(towlower(static_cast<wint_t>(b)))) {
+					bMatch = false;
+					break;
+				}
+			}
+			if (bMatch) {
+				TermFindMatch m;
+				m.dist = total - line;
+				m.col = col;
+				m.len = qlen;
+				gFindMatches.push_back(m);
+				col += qlen - 1;
+			}
+		}
+	}
+}
+
+static void TermFindGoto(TermSession *s, int idx) noexcept {
+	if (s == nullptr || gFindMatches.empty()) return;
+	const int n = static_cast<int>(gFindMatches.size());
+	if (idx < 0) idx = n - 1;
+	if (idx >= n) idx = 0;
+	gFindCur = idx;
+	const TermFindMatch &m = gFindMatches[static_cast<size_t>(idx)];
+	const int total = TermTotalLines(s);
+	const int line = total - m.dist;
+	const int firstVisible = total - s->rows - s->viewOffset;
+	const int lastVisible = firstVisible + s->rows - 1;
+	if (line < firstVisible || line > lastVisible) {
+		int want = line - s->rows / 2;
+		if (want < 0) want = 0;
+		if (want > total - s->rows) want = total - s->rows;
+		int off = total - s->rows - want;
+		if (off < 0) off = 0;
+		if (off > s->scrollLines) off = s->scrollLines;
+		s->viewOffset = off;
+	}
+	// select the match so it stands out and Ctrl+C copies it
+	gSelActive = true;
+	gSelSessionId = s->id;
+	gSelAnchorDist = m.dist;
+	gSelAnchorCol = m.col;
+	gSelEndDist = m.dist;
+	gSelEndCol = m.col + m.len - 1;
+	if (hwndTerm != nullptr) InvalidateRect(hwndTerm, nullptr, FALSE);
+}
+
+static void TermFindQueryChanged(TermSession *s) noexcept {
+	TermFindRebuildCps();
+	TermFindSearch(s);
+	if (!gFindMatches.empty()) {
+		TermFindGoto(s, 0);
+	} else if (hwndTerm != nullptr) {
+		InvalidateRect(hwndTerm, nullptr, FALSE);
+	}
+}
+
+static void TermFindOpen() noexcept {
+	if (hwndTerm == nullptr) return;
+	gFindOpen = true;
+	TermSession *s = TermActiveSession();
+	if (gFindLen > 0) {
+		TermFindRebuildCps();
+		TermFindSearch(s);
+	} else {
+		TermFindClear();
+	}
+	InvalidateRect(hwndTerm, nullptr, FALSE);
+}
+
+// Ctrl+V inside the find box: append the first line of the clipboard text
+static void TermFindPasteClipboard() noexcept {
+	if (IsClipboardFormatAvailable(CF_UNICODETEXT) && OpenClipboard(hwndTerm)) {
+		HANDLE h = GetClipboardData(CF_UNICODETEXT);
+		if (h != nullptr) {
+			LPCWSTR pw = static_cast<LPCWSTR>(GlobalLock(h));
+			if (pw != nullptr) {
+				for (const WCHAR *p = pw; *p != L'\0' && *p != L'\r' && *p != L'\n'; p++) {
+					if (gFindLen < static_cast<int>(COUNTOF(gFindQuery)) - 2) {
+						gFindQuery[gFindLen++] = *p;
+					}
+				}
+				gFindQuery[gFindLen] = L'\0';
+				GlobalUnlock(h);
+			}
+		}
+		CloseClipboard();
+	}
+	TermFindQueryChanged(TermActiveSession());
+}
+
 static void TermTabLabel(const TermTab *tab, WCHAR *buf, int cch) noexcept {
 	LPCWSTR lpszShell = TerminalGetShell();
 	if (tab != nullptr && tab->root != nullptr) {
@@ -1511,11 +1983,55 @@ static void TermPaint(HWND hwnd) noexcept {
 	FillRect(mem, &rcLine, hbrLine);
 	DeleteObject(hbrLine);
 
+	// find bar (Ctrl+F) on the right side of the tab bar
+	if (gFindOpen) {
+		const int boxW = TermScale(330);
+		RECT box;
+		box.right = w - TermScale(6);
+		box.left = box.right - boxW;
+		box.top = TermScale(2);
+		box.bottom = barH - TermScale(3);
+		if (box.left < 0) box.left = 0;
+		const HBRUSH hbrBox = CreateSolidBrush(bDark ? RGB(37, 37, 38) : RGB(255, 255, 255));
+		FillRect(mem, &box, hbrBox);
+		DeleteObject(hbrBox);
+		const HBRUSH hbrBorder = CreateSolidBrush(RGB(0, 122, 204));
+		FrameRect(mem, &box, hbrBorder);
+		DeleteObject(hbrBorder);
+		WCHAR counter[48];
+		counter[0] = L'\0';
+		if (gFindLen > 0) {
+			if (gFindMatches.empty()) {
+				lstrcpynW(counter, L"0/0", COUNTOF(counter));
+			} else {
+				wsprintfW(counter, L"%d/%d", (gFindCur >= 0) ? (gFindCur + 1) : 0, static_cast<int>(gFindMatches.size()));
+			}
+		}
+		RECT rcCounter = box;
+		rcCounter.right -= TermScale(6);
+		SetTextColor(mem, crInactive);
+		DrawTextW(mem, counter, -1, &rcCounter, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		WCHAR text[220];
+		if (gFindLen > 0) {
+			wsprintfW(text, UiIsChinese() ? L"查找: %s" : L"Find: %s", gFindQuery);
+		} else {
+			lstrcpynW(text, UiText(L"Find in terminal", L"在终端中查找"), COUNTOF(text));
+		}
+		RECT rcFind = box;
+		rcFind.left += TermScale(6);
+		rcFind.right -= TermScale(50);
+		SetTextColor(mem, (gFindLen > 0) ? crText : crInactive);
+		DrawTextW(mem, text, -1, &rcFind, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+	}
+
 	// screen cells of the active tab's panes
 	TermTab *tab = TermActiveTab();
 	if (tab != nullptr) {
 		const bool bMultiPane = (TermCountLeaves(tab->root) > 1);
 		const COLORREF crActiveBorder = bDark ? RGB(0, 122, 204) : RGB(0, 102, 204);
+		const COLORREF crSelBg = bDark ? RGB(38, 79, 120) : RGB(173, 214, 255);
+		const COLORREF crFindBg = bDark ? RGB(97, 78, 24) : RGB(255, 232, 130);
+		const COLORREF crFindCurBg = bDark ? RGB(140, 100, 20) : RGB(255, 190, 70);
 		for (const LeafRect &lr : gLeaves) {
 			TermSession *s = TermSessionById(lr.node->sessionId);
 			if (s == nullptr) continue;
@@ -1525,11 +2041,29 @@ static void TermPaint(HWND hwnd) noexcept {
 			const int right = lr.rc.right;
 			const int bottom = lr.rc.bottom;
 			if (right <= x0 || bottom <= y0) continue;
+			const int totalLines = TermTotalLines(s);
+			const int firstLine = totalLines - s->rows - s->viewOffset;
+			int selL0 = 0, selC0 = 0, selL1 = -1, selC1 = 0;
+			const bool bHasSel = TermSelBounds(s, selL0, selC0, selL1, selC1);
+			const bool bHasFind = gFindOpen && gFindSessionId == s->id && !gFindMatches.empty();
+			size_t fi = 0;
+			if (bHasFind) {
+				while (fi < gFindMatches.size() && (totalLines - gFindMatches[fi].dist) < firstLine) {
+					fi++;
+				}
+			}
 			for (int row = 0; row < s->rows; row++) {
 				const int y = y0 + row * gCellH;
 				if (y + gCellH > bottom) break;
 				const TermCell *cells = TermDisplayRow(s, row);
 				if (cells == nullptr) continue;
+				const int line = firstLine + row;
+				size_t rowMi = fi;
+				if (bHasFind) {
+					while (fi < gFindMatches.size() && (totalLines - gFindMatches[fi].dist) == line) {
+						fi++;
+					}
+				}
 				for (int col = 0; col < s->cols; col++) {
 					const int x = x0 + col * gCellW;
 					if (x + gCellW > right) break;
@@ -1541,6 +2075,31 @@ static void TermPaint(HWND hwnd) noexcept {
 						r.right = x + gCellW;
 						r.bottom = y + gCellH;
 						const HBRUSH hbr = CreateSolidBrush(static_cast<COLORREF>(cell.bg));
+						FillRect(mem, &r, hbr);
+						DeleteObject(hbr);
+					}
+					bool bInSel = false;
+					if (bHasSel) {
+						bInSel = (line > selL0 || (line == selL0 && col >= selC0))
+							&& (line < selL1 || (line == selL1 && col < selC1));
+					}
+					bool bMatch = false;
+					bool bCurMatch = false;
+					for (size_t k = rowMi; k < fi; k++) {
+						const TermFindMatch &m = gFindMatches[k];
+						if (col >= m.col && col < m.col + m.len) {
+							bMatch = true;
+							bCurMatch = (static_cast<int>(k) == gFindCur);
+							break;
+						}
+					}
+					if (bInSel || bMatch) {
+						RECT r;
+						r.left = x;
+						r.top = y;
+						r.right = x + gCellW;
+						r.bottom = y + gCellH;
+						const HBRUSH hbr = CreateSolidBrush(bInSel ? crSelBg : (bCurMatch ? crFindCurBg : crFindBg));
 						FillRect(mem, &r, hbr);
 						DeleteObject(hbr);
 					}
@@ -1638,9 +2197,9 @@ static void TermDestroyAll() noexcept {
 static TermTab *TermMakeTabEx(LPCWSTR lpszShell, LPCWSTR lpszDir) noexcept {
 	if (hwndTerm == nullptr) return nullptr;
 	TermSession *s = TermSessionNew();
-	if (lpszShell != nullptr && *lpszShell != L'\0') {
-		lstrcpynW(s->shell, lpszShell, COUNTOF(s->shell));
-	}
+	// every session remembers the shell it was created with, so later changes of
+	// the default shell never retag (or re-split) existing tabs
+	lstrcpynW(s->shell, (lpszShell != nullptr && *lpszShell != L'\0') ? lpszShell : TerminalGetShell(), COUNTOF(s->shell));
 	if (lpszDir != nullptr && *lpszDir != L'\0') {
 		lstrcpynW(s->startDir, lpszDir, COUNTOF(s->startDir));
 	}
@@ -1760,6 +2319,8 @@ static void TermSplitActive(bool vertical) noexcept {
 static void TermNextTab() noexcept {
 	if (gTabs.size() < 2) return;
 	gActiveTab = (gActiveTab + 1) % static_cast<int>(gTabs.size());
+	TermSelClear();
+	TermFindClear();
 	if (hwndTerm != nullptr) {
 		TermRelayout();
 		InvalidateRect(hwndTerm, nullptr, FALSE);
@@ -1787,6 +2348,45 @@ static void TermPaste(TermSession *s) noexcept {
 		}
 	}
 	CloseClipboard();
+}
+
+static void TermShowMenu(HWND hwnd, POINT pt) noexcept {
+	if (pt.x == -1 && pt.y == -1) {
+		GetCursorPos(&pt);
+	}
+	TermSession *s = TermActiveSession();
+	std::wstring selText;
+	const bool bHasSel = (s != nullptr && TermSelText(s, selText) && !selText.empty());
+	const bool bCanPaste = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+	HMENU hMenu = CreatePopupMenu();
+	if (hMenu == nullptr) return;
+	AppendMenuW(hMenu, MF_STRING | (bHasSel ? 0 : MF_GRAYED), 1, UiText(L"Copy\tCtrl+C", L"复制\tCtrl+C"));
+	AppendMenuW(hMenu, MF_STRING | (bCanPaste ? 0 : MF_GRAYED), 2, UiText(L"Paste\tCtrl+V", L"粘贴\tCtrl+V"));
+	AppendMenuW(hMenu, MF_STRING, 3, UiText(L"Select All", L"全选"));
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING, 4, UiText(L"Find...\tCtrl+F", L"查找...\tCtrl+F"));
+	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+	DestroyMenu(hMenu);
+	switch (cmd) {
+	case 1:
+		TermCopySelection();
+		TermSelClear();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		break;
+	case 2:
+		if (s != nullptr) TermPaste(s);
+		TermSelClear();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		break;
+	case 3:
+		TermSelectAll();
+		break;
+	case 4:
+		TermFindOpen();
+		break;
+	default:
+		break;
+	}
 }
 
 static void TermSendUtf8Char(TermSession *s, uint32_t cp) noexcept {
@@ -1833,6 +2433,9 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 
 	case WM_SETFOCUS:
 	case WM_KILLFOCUS:
+		if (umsg == WM_KILLFOCUS && gFindOpen) {
+			TermFindClose();	// typing elsewhere must not go into the find box
+		}
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 
@@ -1866,6 +2469,8 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 						TermCloseTabIndex(b.tabIndex);
 					} else if (gActiveTab != b.tabIndex) {
 						gActiveTab = b.tabIndex;
+						TermSelClear();
+						TermFindClear();
 						TermRelayout();
 						InvalidateRect(hwnd, nullptr, FALSE);
 					}
@@ -1874,18 +2479,122 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			}
 			return 0;
 		}
-		// click inside a pane -> focus that pane
-		for (const LeafRect &lr : gLeaves) {
-			if (pt.x >= lr.rc.left && pt.x < lr.rc.right && pt.y >= lr.rc.top && pt.y < lr.rc.bottom) {
-				TermTab *tab = TermActiveTab();
-				if (tab != nullptr && tab->activeSessionId != lr.node->sessionId) {
-					tab->activeSessionId = lr.node->sessionId;
-					InvalidateRect(hwnd, nullptr, FALSE);
-				}
-				break;
+		// click inside a pane -> focus that pane and start a text selection
+		SetFocus(hwnd);
+		int line = 0, col = 0;
+		TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
+		if (s != nullptr) {
+			TermTab *tab = TermActiveTab();
+			if (tab != nullptr && tab->activeSessionId != s->id) {
+				tab->activeSessionId = s->id;
+				TermSelClear();
+				TermFindClear();
+			}
+			const int dist = TermTotalLines(s) - line;
+			if ((GetKeyState(VK_SHIFT) & 0x8000) != 0 && gSelActive && gSelSessionId == s->id) {
+				gSelEndDist = dist;
+				gSelEndCol = col;
+			} else {
+				gSelActive = true;
+				gSelSessionId = s->id;
+				gSelAnchorDist = dist;
+				gSelAnchorCol = col;
+				gSelEndDist = dist;
+				gSelEndCol = col;
+			}
+			gSelDragging = true;
+			SetCapture(hwnd);
+			InvalidateRect(hwnd, nullptr, FALSE);
+		} else {
+			TermSelClear();
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		return 0;
+	}
+
+	case WM_LBUTTONDBLCLK: {
+		POINT pt;
+		pt.x = GET_X_LPARAM(lParam);
+		pt.y = GET_Y_LPARAM(lParam);
+		if (pt.y >= TermTabBarH()) {
+			int line = 0, col = 0;
+			TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
+			if (s != nullptr) {
+				TermSelectWord(s, line, col);
+				gSelDragging = false;
+				InvalidateRect(hwnd, nullptr, FALSE);
 			}
 		}
+		return 0;
+	}
+
+	case WM_MOUSEMOVE: {
+		if (gSelDragging && (wParam & MK_LBUTTON) != 0) {
+			POINT pt;
+			pt.x = GET_X_LPARAM(lParam);
+			pt.y = GET_Y_LPARAM(lParam);
+			if (pt.y < TermTabBarH()) return 0;
+			int line = 0, col = 0;
+			TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
+			if (s != nullptr && gSelActive && gSelSessionId == s->id) {
+				const int dist = TermTotalLines(s) - line;
+				if (dist != gSelEndDist || col != gSelEndCol) {
+					gSelEndDist = dist;
+					gSelEndCol = col;
+					InvalidateRect(hwnd, nullptr, FALSE);
+				}
+			}
+		}
+		return 0;
+	}
+
+	case WM_LBUTTONUP: {
+		if (gSelDragging) {
+			gSelDragging = false;
+			if (GetCapture() == hwnd) {
+				ReleaseCapture();
+			}
+		}
+		return 0;
+	}
+
+	case WM_CAPTURECHANGED: {
+		gSelDragging = false;
+		return 0;
+	}
+
+	case WM_RBUTTONUP: {
+		// Windows Terminal behaviour: right click copies the selection, or pastes
+		// when nothing is selected; Shift+right click opens the menu
+		POINT pt;
+		pt.x = GET_X_LPARAM(lParam);
+		pt.y = GET_Y_LPARAM(lParam);
+		const bool bBar = (pt.y < TermTabBarH());
+		ClientToScreen(hwnd, &pt);
 		SetFocus(hwnd);
+		if (bBar || (GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+			TermShowMenu(hwnd, pt);
+			return 0;
+		}
+		TermSession *s = TermActiveSession();
+		if (s == nullptr) return 0;
+		std::wstring selText;
+		if (TermSelText(s, selText) && !selText.empty()) {
+			TermCopySelection();
+			TermSelClear();
+		} else {
+			TermPaste(s);
+			TermSelClear();
+		}
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+
+	case WM_CONTEXTMENU: {
+		// keyboard context menu key only (right click is handled in WM_RBUTTONUP)
+		if (lParam == -1) {
+			TermShowMenu(hwnd, POINT{ -1, -1 });
+		}
 		return 0;
 	}
 
@@ -1925,6 +2634,33 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_KEYDOWN: {
 		TermSession *s = TermActiveSession();
 		if (s == nullptr) return 0;
+		if (gFindOpen) {
+			// the find bar in the tab bar owns the keyboard while it is open
+			const bool bCtrlF = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+			const bool bShiftF = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+			if (bCtrlF && wParam == 'V') {
+				TermFindPasteClipboard();
+			} else if (bCtrlF && wParam == 'C') {
+				TermCopySelection();
+			} else if (wParam == VK_ESCAPE) {
+				TermFindClose();
+				InvalidateRect(hwnd, nullptr, FALSE);
+			} else if (wParam == VK_RETURN || wParam == VK_F3) {
+				if (gFindSessionId != s->id || gFindMatches.empty()) {
+					TermFindRebuildCps();
+					TermFindSearch(s);
+				}
+				if (!gFindMatches.empty()) {
+					TermFindGoto(s, gFindCur + (bShiftF ? -1 : 1));
+				}
+			} else if (wParam == VK_BACK) {
+				if (gFindLen > 0) {
+					gFindQuery[--gFindLen] = L'\0';
+					TermFindQueryChanged(s);
+				}
+			}
+			return 0;
+		}
 		if (s->dead) {
 			if (wParam == VK_RETURN) {
 				TermSessionRestart(s);	// Enter restarts an exited / failed pane
@@ -1933,20 +2669,50 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 		}
 		const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+		const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 		if (bCtrl && !bAlt) {
+			if (wParam == 'F' && !bShift) {
+				TermFindOpen();
+				return 0;
+			}
 			if (wParam == 'V') {
 				TermPaste(s);
+				TermSelClear();
+				InvalidateRect(hwnd, nullptr, FALSE);
 				return 0;
 			}
 			if (wParam == 'C') {
-				TermSessionWrite(s, "\x03", 1);
+				// Ctrl+Shift+C always copies; Ctrl+C copies a selection, otherwise SIGINT
+				if (bShift) {
+					TermCopySelection();
+					TermSelClear();
+					InvalidateRect(hwnd, nullptr, FALSE);
+				} else if (TermCopySelection()) {
+					TermSelClear();
+					InvalidateRect(hwnd, nullptr, FALSE);
+				} else {
+					TermSessionWrite(s, "\x03", 1);
+				}
 				return 0;
 			}
-			if (wParam >= 'A' && wParam <= 'Z') {
+			if (wParam == VK_INSERT) {	// Ctrl+Insert: copy
+				if (TermCopySelection()) {
+					TermSelClear();
+					InvalidateRect(hwnd, nullptr, FALSE);
+				}
+				return 0;
+			}
+			if (!bShift && wParam >= 'A' && wParam <= 'Z') {
 				const char ch = static_cast<char>(wParam - 'A' + 1);
 				TermSessionWrite(s, &ch, 1);
 				return 0;
 			}
+		}
+		if (bShift && !bCtrl && !bAlt && wParam == VK_INSERT) {	// Shift+Insert: paste
+			TermPaste(s);
+			TermSelClear();
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
 		}
 		switch (wParam) {
 		case VK_SHIFT:
@@ -1954,16 +2720,29 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 		case VK_MENU:
 			return 0;
 		case VK_RETURN:
+			TermSelClear();
 			TermSessionWrite(s, "\r", 1);
 			return 0;
 		case VK_BACK:
+			TermSelClear();
 			TermSessionWrite(s, "\x7f", 1);
 			return 0;
 		case VK_TAB:
+			TermSelClear();
 			TermSessionWrite(s, "\t", 1);
 			return 0;
 		case VK_ESCAPE:
+			TermSelClear();
 			TermSessionWrite(s, "\x1b", 1);
+			return 0;
+		case VK_F3:
+			if (gFindLen > 0) {
+				TermFindRebuildCps();
+				TermFindSearch(s);
+				if (!gFindMatches.empty()) TermFindGoto(s, 0);
+			} else {
+				TermFindOpen();
+			}
 			return 0;
 		case VK_UP:
 			TermSessionWrite(s, "\x1b[A", 3);
@@ -2005,8 +2784,18 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_CHAR: {
 		static uint32_t pendingHigh = 0;
 		TermSession *s = TermActiveSession();
-		if (s == nullptr || s->dead) return 0;
 		const uint32_t c = static_cast<uint32_t>(wParam);
+		if (gFindOpen) {
+			if (c >= 0x20 && c != 0x7F) {
+				if (gFindLen < static_cast<int>(COUNTOF(gFindQuery)) - 2) {
+					gFindQuery[gFindLen++] = static_cast<WCHAR>(c);
+					gFindQuery[gFindLen] = L'\0';
+					TermFindQueryChanged(s);
+				}
+			}
+			return 0;
+		}
+		if (s == nullptr || s->dead) return 0;
 		if (c < 0x20) {
 			return 0;	// control characters are sent by WM_KEYDOWN
 		}
@@ -2023,6 +2812,10 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			return 0;
 		}
 		pendingHigh = 0;
+		if (gSelActive) {
+			TermSelClear();
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
 		TermSendUtf8Char(s, c);
 		return 0;
 	}
@@ -2032,7 +2825,9 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 		if (m != nullptr) {
 			TermSession *s = TermSessionById(m->sessionId);
 			if (s != nullptr) {
+				const int before = TermTotalLines(s);
 				TermFeed(s, m->data, m->len);
+				TermShiftLines(s, TermTotalLines(s) - before);
 				if (s->viewOffset != 0) s->viewOffset = 0;
 			}
 			free(m);
@@ -2116,6 +2911,8 @@ void TerminalSetShell(LPCWSTR lpszShell) noexcept {
 	while (len > 0 && (gShell[len - 1] == L' ' || gShell[len - 1] == L'\t')) {
 		gShell[--len] = L'\0';
 	}
+	// older builds saved `wsl.exe -d "name"`, which wsl.exe refuses: normalize
+	TermFixWslDistroQuotes(gShell);
 }
 
 LPCWSTR TerminalGetShell() noexcept {
@@ -2155,7 +2952,7 @@ bool TerminalCreate(HWND hwndMain) noexcept {
 	WNDCLASSEXW wc;
 	memset(&wc, 0, sizeof(wc));
 	wc.cbSize = sizeof(wc);
-	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
 	wc.lpfnWndProc = TermWndProc;
 	wc.hInstance = GetModuleHandleW(nullptr);
 	wc.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
@@ -2204,12 +3001,8 @@ void TerminalNewWslTab() noexcept {
 
 void TerminalNewWslTabDistro(LPCWSTR lpszDistro) noexcept {
 	if (hwndTerm == nullptr) return;
-	if (lpszDistro == nullptr || *lpszDistro == L'\0') {
-		TermMakeTabEx(L"wsl.exe", nullptr);
-		return;
-	}
 	WCHAR cmd[600];
-	wsprintfW(cmd, L"wsl.exe -d \"%s\"", lpszDistro);
+	TerminalMakeWslShell(lpszDistro, cmd, COUNTOF(cmd));
 	TermMakeTabEx(cmd, nullptr);
 }
 
@@ -2320,8 +3113,6 @@ bool TerminalEatsKey(const MSG *msg) noexcept {
 	if (bAltShift && (vk == VK_SUBTRACT || vk == VK_OEM_MINUS)) return false;	// Alt+Shift+Minus split right
 	if (bCtrlShift && vk == 'Q') return false;						// Ctrl+Shift+Q close pane/tab
 	if (bCtrlAlt && (vk == 'A' || vk == 'L' || vk == 'P')) return false;	// Ctrl+Alt+A chat / L next tab / P quick open
-	if (bCtrlOnly && vk == 'F') return false;						// Ctrl+F editor find
-	if (!bCtrl && !bAlt && vk == VK_F3) return false;			// F3 / Shift+F3 find next
 
 	return true;
 }

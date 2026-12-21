@@ -4945,7 +4945,7 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	} else if (cmd >= cmdWslBase && cmd < cmdWslBase + static_cast<UINT>(count)) {
 		WCHAR name[128];
 		if (TerminalWslDistroName(static_cast<int>(cmd - cmdWslBase), name, COUNTOF(name))) {
-			wsprintfW(newShell, L"wsl.exe -d \"%s\"", name);
+			TerminalMakeWslShell(name, newShell, COUNTOF(newShell));
 		}
 	}
 	if (newShell[0] == L'\0' || _wcsicmp(newShell, cur) == 0) {
@@ -4955,6 +4955,12 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	UpdateStatusBarCache(StatusItem_Terminal);
 	UpdateStatusbar();
 	SaveSettingsNow(false, true);
+	// make the switch visible right away: open a tab in the new environment
+	// (existing tabs keep running their own shell)
+	if (TerminalIsCreated()) {
+		TerminalNewTab();
+		InvalidateRect(hwnd, nullptr, FALSE);
+	}
 }
 
 LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
