@@ -20,6 +20,7 @@
 | **WSL / SSH** | 自动检测 WSL 并优先使用，标签显示发行版名，Windows ↔ WSL 路径自动转换；状态栏一键切换 cmd / PowerShell / pwsh / WSL | — |
 | **搜索** | 搜索当前文件与所有已打开标签，结果按文件分组显示在下方搜索结果面板，跨标签跳转 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
 | **文档标签栏** | 多文档标签切换 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
+| **检查更新** | 帮助菜单检查 GitHub 最新 Release，一键下载安装并自动重启 | — |
 
 **编辑与外观（继承自 Notepad2++）**
 

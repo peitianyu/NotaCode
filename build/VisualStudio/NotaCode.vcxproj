@@ -596,6 +596,7 @@
     <ClCompile Include="..\..\src\Search.cpp" />
     <ClCompile Include="..\..\src\Results.cpp" />
     <ClCompile Include="..\..\src\Tabs.cpp" />
+    <ClCompile Include="..\..\src\Update.cpp" />
     <ClCompile Include="..\..\src\Dlapi.cpp" />
     <ClCompile Include="..\..\src\Edit.cpp" />
     <ClCompile Include="..\..\src\EditAutoC.cpp" />
@@ -769,6 +770,7 @@
     <ClInclude Include="..\..\src\Search.h" />
     <ClInclude Include="..\..\src\Results.h" />
     <ClInclude Include="..\..\src\Tabs.h" />
+    <ClInclude Include="..\..\src\Update.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />
     <ClInclude Include="..\..\src\EditLexer.h" />

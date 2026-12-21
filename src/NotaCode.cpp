@@ -47,6 +47,7 @@
 #include "Tabs.h"
 #include "Results.h"
 #include "ShellMenu.h"
+#include "Update.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -4599,6 +4600,10 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	case IDM_CMDLINE_HELP:
 		DisplayCmdLineHelp(hwnd);
+		break;
+
+	case IDM_HELP_CHECK_UPDATE:
+		UpdateCheckForUpdates(hwnd);
 		break;
 
 	case IDM_HELP_PROJECT_HOME:
