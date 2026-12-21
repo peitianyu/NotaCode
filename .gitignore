@@ -11,9 +11,9 @@ build/CodeLite/*.json
 build/CodeLite/Makefile
 build/CodeLite/build*
 locale/en
-scintilla/scripts/*.html
-scintilla/scripts/*.json
-scintilla/scripts/*.txt
+3rd/scintilla/scripts/*.html
+3rd/scintilla/scripts/*.json
+3rd/scintilla/scripts/*.txt
 compile_commands.json
 *.suo
 *.sdf
@@ -32,3 +32,5 @@ compile_commands.json
 *.plist
 *.orig
 *.log
+*.pdb
+*.ilk
