@@ -1146,6 +1146,18 @@ inline LPCWSTR UiText(LPCWSTR pszEnglish, LPCWSTR pszChinese) noexcept {
 // Returns false when the path is not an absolute drive path (UNC, relative).
 bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept;
 
+// WSL symbolic links (created with `ln -s` inside WSL): on drvfs (/mnt/...) they are
+// stored as a reparse point with tag IO_REPARSE_TAG_LX_SYMLINK holding the Linux
+// target path; Win32 shows them as 0-byte files and cannot open them.
+// Reads the link target (still a Linux path, UTF-16).
+bool WslSymlinkReadTarget(LPCWSTR lpszWinPath, LPWSTR lpszTarget, int cchTarget) noexcept;
+// Convert a Linux path to a Windows path: /mnt/<drive>/... -> X:\..., any other
+// absolute path -> \\wsl$\<distro>\... (lpszDistro NULL/empty = default distribution).
+bool WinPathFromWslPath(LPCWSTR lpszWsl, LPCWSTR lpszDistro, LPWSTR lpszWin, int cchWin) noexcept;
+// Follow a WSL symlink (up to 16 hops) to the Windows path of its target.
+// Returns false when the path is not a WSL symlink or the target cannot be mapped.
+bool WslResolveSymlink(LPCWSTR lpszWinPath, LPWSTR lpszOut, int cchOut) noexcept;
+
 inline int GetString(UINT uID, LPWSTR lpBuffer, int cchBufferMax) noexcept {
 	return LoadString(g_hInstance, uID, lpBuffer, cchBufferMax);
 }

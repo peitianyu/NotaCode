@@ -87,6 +87,31 @@ struct TreeEntry {
 	bool bDir;
 };
 
+// WSL symlinks (created with `ln -s` inside WSL) show up on Windows as reparse
+// points that Win32 cannot open: follow them so folders expand and files open.
+// Returns true when pszPath is a WSL symlink; out gets the resolved Windows path.
+static bool TreeResolvePath(LPCWSTR pszPath, std::wstring &out) noexcept {
+	WCHAR buf[2 * MAX_PATH];
+	if (WslResolveSymlink(pszPath, buf, COUNTOF(buf))) {
+		out = buf;
+		return true;
+	}
+	out = pszPath;
+	return false;
+}
+
+// directory test that follows WSL symlinks (PathIsDirectoryW returns false for them)
+static bool TreeIsDir(LPCWSTR pszPath, std::wstring *pResolved = nullptr) noexcept {
+	std::wstring resolved;
+	TreeResolvePath(pszPath, resolved);
+	const DWORD attr = GetFileAttributesW(resolved.c_str());
+	const bool bDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+	if (pResolved != nullptr) {
+		*pResolved = resolved;
+	}
+	return bDir;
+}
+
 static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 	// drop existing children first (refresh)
 	HTREEITEM hChild = TreeView_GetChild(hwndTree, hItem);
@@ -96,9 +121,14 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		hChild = hNext;
 	}
 
+	// a symlinked folder is enumerated through its target: Win32 cannot list "link\*"
+	std::wstring realDir;
+	TreeResolvePath(pszDir, realDir);
+	LPCWSTR pszEnum = realDir.c_str();
+
 	std::vector<TreeEntry> dirs, files;
 	WCHAR pattern[MAX_PATH + 8];
-	lstrcpynW(pattern, pszDir, MAX_PATH);
+	lstrcpynW(pattern, pszEnum, MAX_PATH);
 	lstrcatW(pattern, L"\\*");
 	WIN32_FIND_DATAW fd;
 	HANDLE hFind = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
@@ -107,7 +137,14 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 			if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
 				continue;
 			}
-			const bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+			bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+			if (!bDir && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+				// WSL symlink to a folder: show it as a folder (expandable)
+				std::wstring full(pszEnum);
+				full += L'\\';
+				full += fd.cFileName;
+				bDir = TreeIsDir(full.c_str());
+			}
 			TreeEntry e;
 			e.name = fd.cFileName;
 			e.bDir = bDir;
@@ -125,7 +162,7 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 	std::sort(files.begin(), files.end(), cmp);
 
 	auto insertOne = [&](const TreeEntry &e) {
-		std::wstring full(pszDir);
+		std::wstring full(pszEnum);
 		full += L'\\';
 		full += e.name;
 
@@ -145,7 +182,9 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		tvi.item.iSelectedImage = icon;
 		if (e.bDir) {
 			tvi.item.mask |= TVIF_CHILDREN;
-			tvi.item.cChildren = TreeHasEntries(full.c_str()) ? 1 : 0;
+			std::wstring childDir;
+			TreeResolvePath(full.c_str(), childDir);
+			tvi.item.cChildren = TreeHasEntries(childDir.c_str()) ? 1 : 0;
 		}
 		TreeView_InsertItem(hwndTree, &tvi);
 	};
@@ -218,7 +257,8 @@ static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
 	if (pszPath == nullptr || *pszPath == L'\0') {
 		return;
 	}
-	if (PathIsDirectoryW(pszPath)) {
+	std::wstring resolved;
+	if (TreeIsDir(pszPath, &resolved)) {
 		// double-click: the tree control has already expanded/collapsed the folder
 		if (!bFromKey) {
 			return;
@@ -229,7 +269,8 @@ static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
 		const UINT state = TreeView_GetItemState(hwndTree, hItem, TVIS_EXPANDED);
 		TreeView_Expand(hwndTree, hItem, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
 	} else {
-		FileLoad(FileLoadFlag_Default, pszPath);
+		// a WSL symlink opens its target file
+		FileLoad(FileLoadFlag_Default, resolved.c_str());
 	}
 }
 
@@ -584,12 +625,16 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		TreeGetItemPath(hItem, path, COUNTOF(path));
 	}
 	if (path[0] == L'\0') return;
-	const bool bIsDir = PathIsDirectoryW(path) != 0;
+	std::wstring resolvedPath;
+	const bool bIsDir = TreeIsDir(path, &resolvedPath);
+	const bool bIsLink = resolvedPath != path;
 	const bool bRoot = (hItem != nullptr && hItem == TreeView_GetRoot(hwndTree));
 	HTREEITEM hDirItem = bIsDir ? hItem : TreeParentDirItem(hItem);
 	WCHAR dirPath[MAX_PATH];
-	lstrcpynW(dirPath, path, COUNTOF(dirPath));
-	if (!bIsDir) {
+	if (bIsDir) {
+		lstrcpynW(dirPath, resolvedPath.c_str(), COUNTOF(dirPath));
+	} else {
+		lstrcpynW(dirPath, path, COUNTOF(dirPath));
 		PathRemoveFileSpecW(dirPath);
 	}
 
@@ -653,7 +698,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		TreeCmdNewFolder(hDirItem, dirPath);
 		break;
 	case TreeCmd_Reveal:
-		TreeCmdReveal(path, bIsDir);
+		TreeCmdReveal(bIsLink ? resolvedPath.c_str() : path, bIsDir);
 		break;
 	case TreeCmd_OpenTerminal:
 		TreeCmdOpenTerminal(dirPath);

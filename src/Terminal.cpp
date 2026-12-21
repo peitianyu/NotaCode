@@ -3057,6 +3057,15 @@ void TerminalNewLocalTab() noexcept {
 	TermMakeTabEx(TermIsWslShell(lpszShell) ? L"cmd.exe" : lpszShell, nullptr);
 }
 
+bool TerminalWslDefaultDistroName(LPWSTR pszName, int cchName) noexcept {
+	if (pszName == nullptr || cchName <= 0) return false;
+	pszName[0] = L'\0';
+	const LPCWSTR distro = TermWslDefaultDistro();
+	if (distro[0] == L'\0') return false;
+	lstrcpynW(pszName, distro, cchName);
+	return true;
+}
+
 int TerminalWslDistroCount() noexcept {
 	return static_cast<int>(TermWslDistroList().size());
 }

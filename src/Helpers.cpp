@@ -22,6 +22,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <winioctl.h>
 // #include <dlgs.h>
 #include <shlwapi.h>
 #include <shlobj.h>
@@ -36,6 +37,7 @@
 #include "DarkMode.h"
 #include "VectorISA.h"
 #include "GraphicUtils.h"
+#include "Terminal.h"
 #include "resource.h"
 
 LPCSTR GetCurrentLogTime() noexcept {
@@ -1714,6 +1716,146 @@ HMODULE LoadLocalizedResourceDLL(UINT lang, LPCWSTR dllName) noexcept {
 	return hDLL;
 }
 #endif // NP2_ENABLE_APP_LOCALIZATION_DLL
+
+#ifndef IO_REPARSE_TAG_LX_SYMLINK
+#define IO_REPARSE_TAG_LX_SYMLINK	(0xA000001DL)
+#endif
+
+bool WslSymlinkReadTarget(LPCWSTR lpszWinPath, LPWSTR lpszTarget, int cchTarget) noexcept {
+	if (lpszWinPath == nullptr || lpszTarget == nullptr || cchTarget < 8 || lpszWinPath[0] == L'\0') {
+		return false;
+	}
+	lpszTarget[0] = L'\0';
+	const HANDLE hFile = CreateFileW(lpszWinPath, FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	if (hFile == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	BYTE buf[2048];
+	DWORD bytes = 0;
+	const BOOL ok = DeviceIoControl(hFile, FSCTL_GET_REPARSE_POINT, nullptr, 0, buf, sizeof(buf), &bytes, nullptr);
+	CloseHandle(hFile);
+	if (!ok || bytes < 12) {
+		return false;
+	}
+	// REPARSE_DATA_BUFFER: ULONG ReparseTag; USHORT ReparseDataLength; USHORT Reserved;
+	// LX symlink payload: ULONG Version (2), then the UTF-8 target path
+	const DWORD tag = *reinterpret_cast<const DWORD *>(buf);
+	const USHORT dataLen = *reinterpret_cast<const USHORT *>(buf + 4);
+	if (tag != IO_REPARSE_TAG_LX_SYMLINK || dataLen <= 4) {
+		return false;
+	}
+	int payloadLen = static_cast<int>(dataLen) - 4;
+	if (12 + payloadLen > static_cast<int>(bytes)) {
+		payloadLen = static_cast<int>(bytes) - 12;
+	}
+	if (payloadLen <= 0) {
+		return false;
+	}
+	const int n = MultiByteToWideChar(CP_UTF8, 0, reinterpret_cast<const char *>(buf + 12), payloadLen, lpszTarget, cchTarget - 1);
+	if (n <= 0) {
+		return false;
+	}
+	lpszTarget[n] = L'\0';
+	return true;
+}
+
+bool WinPathFromWslPath(LPCWSTR lpszWsl, LPCWSTR lpszDistro, LPWSTR lpszWin, int cchWin) noexcept {
+	if (lpszWsl == nullptr || lpszWin == nullptr || cchWin < 8 || lpszWsl[0] != L'/') {
+		return false;
+	}
+	if (_wcsnicmp(lpszWsl, L"/mnt/", 5) == 0) {
+		const WCHAR drive = lpszWsl[5];
+		if ((drive >= L'a' && drive <= L'z') || (drive >= L'A' && drive <= L'Z')) {
+			const WCHAR *rest = lpszWsl + 6;
+			if (*rest == L'\0' || *rest == L'/') {
+				int len = 0;
+				lpszWin[len++] = (drive >= L'a' && drive <= L'z') ? static_cast<WCHAR>(drive - L'a' + L'A') : drive;
+				lpszWin[len++] = L':';
+				lpszWin[len++] = L'\\';
+				if (*rest == L'/') {
+					rest++;
+				}
+				for (const WCHAR *p = rest; *p != L'\0'; p++) {
+					if (len >= cchWin - 1) {
+						return false;
+					}
+					lpszWin[len++] = (*p == L'/') ? L'\\' : *p;
+				}
+				lpszWin[len] = L'\0';
+				return true;
+			}
+		}
+	}
+	// any other absolute Linux path lives inside the distribution -> \\wsl$\<distro>\...
+	WCHAR distro[128];
+	if (lpszDistro == nullptr || *lpszDistro == L'\0') {
+		if (!TerminalWslDefaultDistroName(distro, COUNTOF(distro))) {
+			return false;
+		}
+		lpszDistro = distro;
+	}
+	int len = 0;
+	const WCHAR prefix[] = L"\\\\wsl$\\";
+	for (const WCHAR *p = prefix; *p != L'\0'; p++) {
+		if (len >= cchWin - 1) return false;
+		lpszWin[len++] = *p;
+	}
+	for (const WCHAR *p = lpszDistro; *p != L'\0'; p++) {
+		if (len >= cchWin - 1) return false;
+		lpszWin[len++] = *p;
+	}
+	for (const WCHAR *p = lpszWsl; *p != L'\0'; p++) {
+		if (len >= cchWin - 1) return false;
+		lpszWin[len++] = (*p == L'/') ? L'\\' : *p;
+	}
+	lpszWin[len] = L'\0';
+	return true;
+}
+
+bool WslResolveSymlink(LPCWSTR lpszWinPath, LPWSTR lpszOut, int cchOut) noexcept {
+	if (lpszWinPath == nullptr || lpszOut == nullptr || cchOut < 8 || lpszWinPath[0] == L'\0') {
+		return false;
+	}
+	WCHAR cur[2 * MAX_PATH];
+	lstrcpynW(cur, lpszWinPath, COUNTOF(cur));
+	bool bLink = false;
+	for (int hop = 0; hop < 16; hop++) {
+		WCHAR target[2 * MAX_PATH];
+		if (!WslSymlinkReadTarget(cur, target, COUNTOF(target))) {
+			break;
+		}
+		bLink = true;
+		WCHAR next[2 * MAX_PATH];
+		if (target[0] == L'/') {
+			if (!WinPathFromWslPath(target, nullptr, next, COUNTOF(next))) {
+				return false;
+			}
+		} else {
+			// relative target: relative to the folder containing the link
+			WCHAR dir[2 * MAX_PATH];
+			lstrcpynW(dir, cur, COUNTOF(dir));
+			PathRemoveFileSpecW(dir);
+			WCHAR combined[2 * MAX_PATH];
+			wsprintfW(combined, L"%s\\%s", dir, target);
+			for (WCHAR *p = combined; *p != L'\0'; p++) {
+				if (*p == L'/') {
+					*p = L'\\';
+				}
+			}
+			if (PathCanonicalizeW(next, combined) == FALSE) {
+				return false;
+			}
+		}
+		lstrcpynW(cur, next, COUNTOF(cur));
+	}
+	if (!bLink) {
+		return false;
+	}
+	lstrcpynW(lpszOut, cur, cchOut);
+	return true;
+}
 
 bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept {
 	if (lpszWin == nullptr || lpszWsl == nullptr || cchWsl < 12 || lpszWin[0] == L'\0') {
