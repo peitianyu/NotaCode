@@ -15,111 +15,111 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\matepath\src\DarkMode.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\DarkMode.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\matepath\src\Dialogs.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\Dialogs.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\matepath\src\Dlapi.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\Dlapi.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\matepath\src\DropSource.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\DropSource.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\matepath\src\Helpers.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\Helpers.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\matepath\src\matepath.cpp">
+    <ClCompile Include="..\..\3rd\matepath\src\matepath.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\matepath\src\compiler.h">
+    <ClInclude Include="..\..\3rd\matepath\src\compiler.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\config.h">
+    <ClInclude Include="..\..\3rd\matepath\src\config.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\DarkMode.h">
+    <ClInclude Include="..\..\3rd\matepath\src\DarkMode.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\Dialogs.h">
+    <ClInclude Include="..\..\3rd\matepath\src\Dialogs.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\Dlapi.h">
+    <ClInclude Include="..\..\3rd\matepath\src\Dlapi.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\DropSource.h">
+    <ClInclude Include="..\..\3rd\matepath\src\DropSource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\Helpers.h">
+    <ClInclude Include="..\..\3rd\matepath\src\Helpers.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\matepath.h">
+    <ClInclude Include="..\..\3rd\matepath\src\matepath.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\resource.h">
+    <ClInclude Include="..\..\3rd\matepath\src\resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\version.h">
+    <ClInclude Include="..\..\3rd\matepath\src\version.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\matepath\src\VersionRev.h">
+    <ClInclude Include="..\..\3rd\matepath\src\VersionRev.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <Manifest Include="..\..\matepath\res\matepath.exe.manifest">
+    <Manifest Include="..\..\3rd\matepath\res\matepath.exe.manifest">
       <Filter>Resource Files</Filter>
     </Manifest>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="..\..\matepath\src\matepath.rc">
+    <ResourceCompile Include="..\..\3rd\matepath\src\matepath.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\matepath\res\Cross1.ico">
+    <None Include="..\..\3rd\matepath\res\Cross1.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Cross2.ico">
+    <None Include="..\..\3rd\matepath\res\Cross2.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Crosshair.cur">
+    <None Include="..\..\3rd\matepath\res\Crosshair.cur">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Folder.ico">
+    <None Include="..\..\3rd\matepath\res\Folder.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Goto.ico">
+    <None Include="..\..\3rd\matepath\res\Goto.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Items.ico">
+    <None Include="..\..\3rd\matepath\res\Items.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\matepath.ico">
+    <None Include="..\..\3rd\matepath\res\matepath.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\OpenFolder16.bmp">
+    <None Include="..\..\3rd\matepath\res\OpenFolder16.bmp">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Options.ico">
+    <None Include="..\..\3rd\matepath\res\Options.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Options2.ico">
+    <None Include="..\..\3rd\matepath\res\Options2.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Progs.ico">
+    <None Include="..\..\3rd\matepath\res\Progs.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Run.ico">
+    <None Include="..\..\3rd\matepath\res\Run.ico">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\res\Toolbar16.bmp">
+    <None Include="..\..\3rd\matepath\res\Toolbar16.bmp">
       <Filter>Resource Files</Filter>
     </None>
-    <None Include="..\..\matepath\src\matepath.ver">
+    <None Include="..\..\3rd\matepath\src\matepath.ver">
       <Filter>Resource Files</Filter>
     </None>
   </ItemGroup>

@@ -1,0 +1,807 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="AVX2Debug|x64">
+      <Configuration>AVX2Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX2LLVMDebug|x64">
+      <Configuration>AVX2LLVMDebug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX2LLVMRelease|x64">
+      <Configuration>AVX2LLVMRelease</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX2Release|x64">
+      <Configuration>AVX2Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX512Debug|x64">
+      <Configuration>AVX512Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX512LLVMDebug|x64">
+      <Configuration>AVX512LLVMDebug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX512LLVMRelease|x64">
+      <Configuration>AVX512LLVMRelease</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="AVX512Release|x64">
+      <Configuration>AVX512Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMDebug|ARM64">
+      <Configuration>LLVMDebug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMDebug|Win32">
+      <Configuration>LLVMDebug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMDebug|x64">
+      <Configuration>LLVMDebug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMRelease|ARM64">
+      <Configuration>LLVMRelease</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMRelease|Win32">
+      <Configuration>LLVMRelease</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="LLVMRelease|x64">
+      <Configuration>LLVMRelease</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>15.0</VCProjectVersion>
+    <ProjectGuid>{B69A8C7E-A22D-45DA-9997-2D1403C7AEE8}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <VcpkgConfiguration Condition="$(Configuration.EndsWith('Debug'))">Debug</VcpkgConfiguration>
+    <VcpkgConfiguration Condition="$(Configuration.EndsWith('Release'))">Release</VcpkgConfiguration>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release' or '$(Configuration)'=='AVX2Release' or '$(Configuration)'=='AVX512Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='18.0'">v145</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.EndsWith('LLVMRelease'))" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='16.0'">LLVM_v142</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='17.0'">LLVM_v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='18.0'">LLVM_v145</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug' or '$(Configuration)'=='AVX2Debug' or '$(Configuration)'=='AVX512Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='16.0'">v142</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='17.0'">v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='18.0'">v145</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.EndsWith('LLVMDebug'))" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='16.0'">LLVM_v142</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='17.0'">LLVM_v143</PlatformToolset>
+    <PlatformToolset Condition="'$(VisualStudioVersion)'=='18.0'">LLVM_v145</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros">
+  </PropertyGroup>
+  <PropertyGroup>
+    <LinkIncremental Condition="$(Configuration.EndsWith('Debug'))">true</LinkIncremental>
+    <LinkIncremental Condition="$(Configuration.EndsWith('Release'))">false</LinkIncremental>
+    <OutDir Condition="!$(Configuration.StartsWith('AVX'))">$(SolutionDir)..\bin\$(Configuration)\$(Platform)\</OutDir>
+    <IntDir Condition="!$(Configuration.StartsWith('AVX'))">$(SolutionDir)..\bin\$(Configuration)\$(Platform)\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX2Release|x64'">$(SolutionDir)..\bin\Release\AVX2\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX2Release|x64'">$(SolutionDir)..\bin\Release\AVX2\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMRelease|x64'">$(SolutionDir)..\bin\LLVMRelease\AVX2\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMRelease|x64'">$(SolutionDir)..\bin\LLVMRelease\AVX2\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX2Debug|x64'">$(SolutionDir)..\bin\Debug\AVX2\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX2Debug|x64'">$(SolutionDir)..\bin\Debug\AVX2\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMDebug|x64'">$(SolutionDir)..\bin\LLVMDebug\AVX2\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMDebug|x64'">$(SolutionDir)..\bin\LLVMDebug\AVX2\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX512Release|x64'">$(SolutionDir)..\bin\Release\AVX512\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX512Release|x64'">$(SolutionDir)..\bin\Release\AVX512\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX512Debug|x64'">$(SolutionDir)..\bin\Debug\AVX512\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX512Debug|x64'">$(SolutionDir)..\bin\Debug\AVX512\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMRelease|x64'">$(SolutionDir)..\bin\LLVMRelease\AVX512\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMRelease|x64'">$(SolutionDir)..\bin\LLVMRelease\AVX512\obj\$(ProjectName)\</IntDir>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMDebug|x64'">$(SolutionDir)..\bin\LLVMDebug\AVX512\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMDebug|x64'">$(SolutionDir)..\bin\LLVMDebug\AVX512\obj\$(ProjectName)\</IntDir>
+    <GenerateManifest>false</GenerateManifest>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(Configuration.EndsWith('Release'))">
+    <CodeAnalysisRuleSet>AllRules.ruleset</CodeAnalysisRuleSet>
+    <RunCodeAnalysis>false</RunCodeAnalysis>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>..\..\3rd\scintilla\include;..\..\3rd\scintilla\lexlib;..\..\3rd\scintilla\src;..\..\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_WINDOWS;NOMINMAX;WIN32_LEAN_AND_MEAN;STRICT_TYPED_ITEMIDS;BOOST_REGEX_STANDALONE;NO_CXX11_REGEX;UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS;_SCL_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>Level4</WarningLevel>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <AdditionalOptions>/Zc:__cplusplus /source-charset:utf-8 /wd4201 /wd4204 /wd4221 %(AdditionalOptions)</AdditionalOptions>
+      <DiagnosticsFormat>Caret</DiagnosticsFormat>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <BuildStlModules>false</BuildStlModules>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>comctl32.lib;shlwapi.lib;imm32.lib;uxtheme.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/DEPENDENTLOADFLAG:0x800 %(AdditionalOptions)</AdditionalOptions>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <SubSystem>Windows</SubSystem>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="$(Configuration.EndsWith('Debug'))">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="$(Configuration.EndsWith('Release'))">
+    <ClCompile>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <Optimization>MaxSpeed</Optimization>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <FloatingPointModel>Fast</FloatingPointModel>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <OmitFramePointers>true</OmitFramePointers>
+      <StringPooling>true</StringPooling>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+    </ClCompile>
+    <Link>
+      <SetChecksum>true</SetChecksum>
+      <LargeAddressAware>true</LargeAddressAware>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;WIN32;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMDebug|Win32'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;WIN32;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <AdditionalOptions>-Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+      <MultiProcessorCompilation Condition="'$(VisualStudioVersion)'=='16.0'">false</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/FS %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX2Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX512Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions512</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;PopulationCount64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>gdi32.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMDebug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>-Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMDebug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>-march=x86-64-v3 -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMDebug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>-march=x86-64-v4 -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMDebug|ARM64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>-Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>gdi32.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;WIN32;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- /wd26429 /wd26446 /wd26472 /wd26481 /wd26482 /wd26485 /wd26486 /wd26489 %(AdditionalOptions)</AdditionalOptions>
+      <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMRelease|Win32'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;WIN32;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+      <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <MultiProcessorCompilation Condition="'$(VisualStudioVersion)'=='16.0'">false</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- /wd26429 /wd26446 /wd26472 /wd26481 /wd26482 /wd26485 /wd26486 /wd26489 %(AdditionalOptions)</AdditionalOptions>
+      <CallingConvention>VectorCall</CallingConvention>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX2Release|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- /wd26429 /wd26446 /wd26472 /wd26481 /wd26482 /wd26485 /wd26486 /wd26489 %(AdditionalOptions)</AdditionalOptions>
+      <CallingConvention>VectorCall</CallingConvention>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX512Release|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- /wd26429 /wd26446 /wd26472 /wd26481 /wd26482 /wd26485 /wd26486 /wd26489 %(AdditionalOptions)</AdditionalOptions>
+      <CallingConvention>VectorCall</CallingConvention>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions512</EnableEnhancedInstructionSet>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;PopulationCount64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- /wd26429 /wd26446 /wd26472 /wd26481 /wd26482 /wd26485 /wd26486 /wd26489 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>gdi32.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMRelease|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX2LLVMRelease|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- -march=x86-64-v3 -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='AVX512LLVMRelease|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- -march=x86-64-v4 -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='LLVMRelease|ARM64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_WIN64;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/GA /Zc:threadSafeInit- -Wextra -Wshadow -Wimplicit-fallthrough -Wformat=2 -Wundef -Wcomma %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>gdi32.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <MinimumRequiredVersion>10.00</MinimumRequiredVersion>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WIN64;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAPDL.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAsm.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAsymptote.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAutoHotkey.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAutoIt3.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAviSynth.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexAwk.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexBash.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexBatch.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCangjie.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCIL.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCMake.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCoffeeScript.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexConfig.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCPP.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCSharp.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCSS.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexCSV.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexD.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexDart.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexDiff.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexErlang.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexFortran.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexFSharp.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexGN.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexGo.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexGraphViz.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexGroovy.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexHaskell.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexHaxe.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexHTML.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexInno.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexJava.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexJam.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexJavaScript.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexJSON.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexJulia.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexKotlin.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexLaTeX.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexLisp.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexLLVM.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexLua.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexMakefile.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexMarkdown.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexMathematica.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexMatlab.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexNim.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexNSIS.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexNull.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexOCaml.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPascal.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPerl.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPHP.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPowerBuilder.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPowerShell.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexProps.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexPython.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexR.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexRebol.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexRuby.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexRust.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexSAS.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexScala.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexSmali.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexSQL.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexSwift.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexTCL.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexTexinfo.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexTOML.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexTypst.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexVB.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexVerilog.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexVHDL.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexVim.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexWASM.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexWinHex.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexYAML.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexers\LexZig.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\Accessor.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\CharacterCategory.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\DefaultLexer.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\LexAccessor.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\LexerBase.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\LexerModule.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\PropSetSimple.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\StyleContext.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\lexlib\WordList.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\AutoComplete.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\CallTip.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\CaseConvert.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\CaseFolder.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\CellBuffer.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\ChangeHistory.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\CharClassify.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\ContractionState.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Decoration.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Document.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\EditModel.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Editor.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\EditView.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Geometry.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Indicator.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\KeyMap.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\LineMarker.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\MarginView.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\PerLine.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\PositionCache.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\RESearch.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\RunStyles.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\ScintillaBase.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Selection.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\Style.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\UndoHistory.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\UniConversion.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\UniqueString.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\ViewStyle.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\src\XPM.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\HanjaDic.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\LaTeXInput.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\ListBox.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\PlatWin.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\ScintillaWin.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\SurfaceD2D.cxx" />
+    <ClCompile Include="..\..\3rd\scintilla\win32\SurfaceGDI.cxx" />
+    <ClCompile Include="..\..\src\Bridge.cpp" />
+    <ClCompile Include="..\..\src\DarkMode.cpp" />
+    <ClCompile Include="..\..\src\Dialogs.cpp" />
+    <ClCompile Include="..\..\src\Panel.cpp" />
+    <ClCompile Include="..\..\src\Workspace.cpp" />
+    <ClCompile Include="..\..\src\ShellMenu.cpp" />
+    <ClCompile Include="..\..\src\FileTree.cpp" />
+    <ClCompile Include="..\..\src\Terminal.cpp" />
+    <ClCompile Include="..\..\src\QuickOpen.cpp" />
+    <ClCompile Include="..\..\src\Search.cpp" />
+    <ClCompile Include="..\..\src\Results.cpp" />
+    <ClCompile Include="..\..\src\Tabs.cpp" />
+    <ClCompile Include="..\..\src\Dlapi.cpp" />
+    <ClCompile Include="..\..\src\Edit.cpp" />
+    <ClCompile Include="..\..\src\EditAutoC.cpp" />
+    <ClCompile Include="..\..\src\EditEncoding.cpp" />
+    <ClCompile Include="..\..\src\Helpers.cpp" />
+    <ClCompile Include="..\..\src\NotaCode.cpp" />
+    <ClCompile Include="..\..\src\Styles.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlABAQUS.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlActionScript.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAPDL.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAsm.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAsymptote.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAutoHotkey.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAutoIt3.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAviSynth.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlAwk.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlBash.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlBatch.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlBlockdiag.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCangjie.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCIL.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCMake.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCoffeeScript.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCPP.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCSharp.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlCSS.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlD.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlDart.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlDefault.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlElixir.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlErlang.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlFortran.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlFSharp.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlGo.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlGN.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlGradle.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlGraphViz.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlGroovy.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlHaskell.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlHaxe.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlHTML.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlInno.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlJamfile.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlJava.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlJavaScript.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlJSON.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlJulia.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlKotlin.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlLaTeX.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlLisp.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlLLVM.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlLua.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlMake.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlMarkdown.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlMathematica.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlMATLAB.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlNsis.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlNim.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlOCaml.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPascal.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPerl.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPHP.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPowerBuilder.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPowerShell.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlPython.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlR.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlRebol.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlResource.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlRuby.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlRust.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlSAS.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlScala.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlSmali.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlSQL.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlSwift.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlTcl.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlTexinfo.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlTOML.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlTypeScript.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlTypst.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlVB.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlVBS.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlVerilog.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlVHDL.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlVim.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlWASM.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlWinHex.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlXML.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlYAML.cpp" />
+    <ClCompile Include="..\..\src\EditLexers\stlZig.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\3rd\scintilla\include\GraphicUtils.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\ILexer.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\ILoader.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\LaTeXInput.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\Sci_Position.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\SciLexer.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\Scintilla.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\ScintillaMessages.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\ScintillaStructures.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\ScintillaTypes.h" />
+    <ClInclude Include="..\..\3rd\scintilla\include\VectorISA.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\Accessor.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\CharacterCategory.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\CharacterSet.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\DefaultLexer.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\DocUtils.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\LexAccessor.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\LexerBase.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\LexerModule.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\LexerUtils.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\OptionSet.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\PropSetSimple.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\SparseState.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\StringUtils.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\StyleContext.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\SubStyles.h" />
+    <ClInclude Include="..\..\3rd\scintilla\lexlib\WordList.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\AutoComplete.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\CallTip.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\CaseConvert.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\CaseFolder.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\CellBuffer.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ChangeHistory.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\CharClassify.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ContractionState.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Decoration.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Document.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\EditModel.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Editor.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\EditView.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ElapsedPeriod.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Geometry.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Indicator.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\KeyMap.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\LineMarker.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\MarginView.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ParallelSupport.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Partitioning.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\PerLine.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Platform.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Position.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\PositionCache.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\RESearch.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\RunStyles.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ScintillaBase.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Selection.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\SparseVector.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\SplitVector.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\Style.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\UndoHistory.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\UniConversion.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\UniqueString.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\ViewStyle.h" />
+    <ClInclude Include="..\..\3rd\scintilla\src\XPM.h" />
+    <ClInclude Include="..\..\3rd\scintilla\win32\HanjaDic.h" />
+    <ClInclude Include="..\..\3rd\scintilla\win32\PlatWin.h" />
+    <ClInclude Include="..\..\3rd\scintilla\win32\SurfaceD2D.h" />
+    <ClInclude Include="..\..\3rd\scintilla\win32\WinTypes.h" />
+    <ClInclude Include="..\..\src\compiler.h" />
+    <ClInclude Include="..\..\src\config.h" />
+    <ClInclude Include="..\..\src\DarkMode.h" />
+    <ClInclude Include="..\..\src\Dialogs.h" />
+    <ClInclude Include="..\..\src\Panel.h" />
+    <ClInclude Include="..\..\src\Workspace.h" />
+    <ClInclude Include="..\..\src\ShellMenu.h" />
+    <ClInclude Include="..\..\src\FileTree.h" />
+    <ClInclude Include="..\..\src\Terminal.h" />
+    <ClInclude Include="..\..\src\QuickOpen.h" />
+    <ClInclude Include="..\..\src\Search.h" />
+    <ClInclude Include="..\..\src\Results.h" />
+    <ClInclude Include="..\..\src\Tabs.h" />
+    <ClInclude Include="..\..\src\Dlapi.h" />
+    <ClInclude Include="..\..\src\Edit.h" />
+    <ClInclude Include="..\..\src\EditLexer.h" />
+    <ClInclude Include="..\..\src\EditLexers/EditStyle.h" />
+    <ClInclude Include="..\..\src\EditLexers/EditStyleX.h" />
+    <ClInclude Include="..\..\src\Helpers.h" />
+    <ClInclude Include="..\..\src\NotaCode.h" />
+    <ClInclude Include="..\..\src\Resource.h" />
+    <ClInclude Include="..\..\src\SciCall.h" />
+    <ClInclude Include="..\..\src\Styles.h" />
+    <ClInclude Include="..\..\src\Version.h" />
+    <ClInclude Include="..\..\src\VersionRev.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\res\Copy.cur" />
+    <None Include="..\..\res\Encoding16.bmp" />
+    <None Include="..\..\res\Next16.bmp" />
+    <None Include="..\..\res\NotaCode.ico" />
+    <None Include="..\..\res\OpenFolder16.bmp" />
+    <None Include="..\..\res\Pick.bmp" />
+    <None Include="..\..\res\Prev16.bmp" />
+    <None Include="..\..\res\Run.ico" />
+    <None Include="..\..\res\Styles.ico" />
+    <None Include="..\..\res\Toolbar16.bmp" />
+    <None Include="..\..\src\NotaCode.ver" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="..\..\res\NotaCode.exe.manifest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="..\..\src\NotaCode.rc" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

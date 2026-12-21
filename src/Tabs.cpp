@@ -1,10 +1,10 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Tabs.cpp - lightweight document tabs (P8)
 //
 // A tab bar is drawn above the editor. Each tab owns a Scintilla document
-// plus a snapshot of the globals Notepad4 keeps per document.
+// plus a snapshot of the globals NotaCode keeps per document.
 //======================================================================
 #include <windows.h>
 #include <windowsx.h>
@@ -19,7 +19,7 @@
 #include "config.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "Tabs.h"

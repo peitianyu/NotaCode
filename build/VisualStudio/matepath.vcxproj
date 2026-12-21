@@ -459,47 +459,47 @@
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\matepath\src\DarkMode.cpp" />
-    <ClCompile Include="..\..\matepath\src\Dialogs.cpp" />
-    <ClCompile Include="..\..\matepath\src\Dlapi.cpp" />
-    <ClCompile Include="..\..\matepath\src\DropSource.cpp" />
-    <ClCompile Include="..\..\matepath\src\Helpers.cpp" />
-    <ClCompile Include="..\..\matepath\src\matepath.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\DarkMode.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\Dialogs.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\Dlapi.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\DropSource.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\Helpers.cpp" />
+    <ClCompile Include="..\..\3rd\matepath\src\matepath.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\matepath\src\compiler.h" />
-    <ClInclude Include="..\..\matepath\src\config.h" />
-    <ClInclude Include="..\..\matepath\src\DarkMode.h" />
-    <ClInclude Include="..\..\matepath\src\Dialogs.h" />
-    <ClInclude Include="..\..\matepath\src\Dlapi.h" />
-    <ClInclude Include="..\..\matepath\src\DropSource.h" />
-    <ClInclude Include="..\..\matepath\src\Helpers.h" />
-    <ClInclude Include="..\..\matepath\src\matepath.h" />
-    <ClInclude Include="..\..\matepath\src\resource.h" />
-    <ClInclude Include="..\..\matepath\src\version.h" />
-    <ClInclude Include="..\..\matepath\src\VersionRev.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\compiler.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\config.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\DarkMode.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\Dialogs.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\Dlapi.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\DropSource.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\Helpers.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\matepath.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\resource.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\version.h" />
+    <ClInclude Include="..\..\3rd\matepath\src\VersionRev.h" />
   </ItemGroup>
   <ItemGroup>
-    <Manifest Include="..\..\matepath\res\matepath.exe.manifest" />
+    <Manifest Include="..\..\3rd\matepath\res\matepath.exe.manifest" />
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="..\..\matepath\src\matepath.rc" />
+    <ResourceCompile Include="..\..\3rd\matepath\src\matepath.rc" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\matepath\res\Cross1.ico" />
-    <None Include="..\..\matepath\res\Cross2.ico" />
-    <None Include="..\..\matepath\res\Crosshair.cur" />
-    <None Include="..\..\matepath\res\Folder.ico" />
-    <None Include="..\..\matepath\res\Goto.ico" />
-    <None Include="..\..\matepath\res\Items.ico" />
-    <None Include="..\..\matepath\res\matepath.ico" />
-    <None Include="..\..\matepath\res\OpenFolder16.bmp" />
-    <None Include="..\..\matepath\res\Options.ico" />
-    <None Include="..\..\matepath\res\Options2.ico" />
-    <None Include="..\..\matepath\res\Progs.ico" />
-    <None Include="..\..\matepath\res\Run.ico" />
-    <None Include="..\..\matepath\res\Toolbar16.bmp" />
-    <None Include="..\..\matepath\src\matepath.ver" />
+    <None Include="..\..\3rd\matepath\res\Cross1.ico" />
+    <None Include="..\..\3rd\matepath\res\Cross2.ico" />
+    <None Include="..\..\3rd\matepath\res\Crosshair.cur" />
+    <None Include="..\..\3rd\matepath\res\Folder.ico" />
+    <None Include="..\..\3rd\matepath\res\Goto.ico" />
+    <None Include="..\..\3rd\matepath\res\Items.ico" />
+    <None Include="..\..\3rd\matepath\res\matepath.ico" />
+    <None Include="..\..\3rd\matepath\res\OpenFolder16.bmp" />
+    <None Include="..\..\3rd\matepath\res\Options.ico" />
+    <None Include="..\..\3rd\matepath\res\Options2.ico" />
+    <None Include="..\..\3rd\matepath\res\Progs.ico" />
+    <None Include="..\..\3rd\matepath\res\Run.ico" />
+    <None Include="..\..\3rd\matepath\res\Toolbar16.bmp" />
+    <None Include="..\..\3rd\matepath\src\matepath.ver" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

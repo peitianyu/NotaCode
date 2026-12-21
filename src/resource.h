@@ -1,6 +1,6 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
-// Used by Notepad4.rc
+// Used by NotaCode.rc
 //
 #define IDR_RT_MANIFEST					1
 // Icon, Accelerator, Menu
@@ -767,7 +767,7 @@
 #define IDM_TERM_NEW_WSL				40598
 #define IDM_TERM_NEW_LOCAL				40599	// new tab with the local shell (cmd/pwsh)
 #define IDM_TERM_NEW_WSL_DISTRO			40510	// new WSL tab, choose distribution
-#define IDM_FILE_SHELLMENU				40511	// Explorer right-click: Open with Notepad4
+#define IDM_FILE_SHELLMENU				40511	// Explorer right-click: Open with NotaCode
 
 #define CMD_ESCAPE						40550	// Esc					None/Min To Tray/Exit
 #define CMD_SHIFTESC					40551	// Shift+Esc			Exit

@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Terminal.h - minimal ConPTY terminal for the bottom panel (M3 + P5 + P6 tabs)

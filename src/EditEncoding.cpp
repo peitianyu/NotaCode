@@ -9,7 +9,7 @@
 #include "SciCall.h"
 #include "VectorISA.h"
 #include "Helpers.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"

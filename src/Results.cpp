@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Results.cpp - docked "search results" panel
@@ -18,7 +18,7 @@
 #include "config.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Tabs.h"
 #include "Results.h"
 

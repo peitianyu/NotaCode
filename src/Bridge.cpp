@@ -1,7 +1,7 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Bridge.cpp
 *   Functionalities implemented in C++:
@@ -36,7 +36,7 @@
 #include "Helpers.h"
 #include "DarkMode.h"
 #include "Dialogs.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "resource.h"

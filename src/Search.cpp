@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Search.cpp - search text in the current file and all open tabs
@@ -27,7 +27,7 @@
 #include "config.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Tabs.h"
 #include "Results.h"
 #include "Search.h"

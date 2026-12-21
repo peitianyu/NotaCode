@@ -1,7 +1,7 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Styles.h
 *   Scintilla Style Management

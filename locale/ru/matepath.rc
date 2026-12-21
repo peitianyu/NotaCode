@@ -1,7 +1,7 @@
 // Microsoft Visual C++ generated resource script.
 //
-#include "../../matepath/src/resource.h"
-#include "../../matepath/src/config.h"
+#include "../../3rd/matepath/src/resource.h"
+#include "../../3rd/matepath/src/config.h"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -653,7 +653,7 @@ END
 //
 // Generated from the TEXTINCLUDE 3 resource.
 //
-#include "../../matepath/src/matepath.ver"
+#include "../../3rd/matepath/src/matepath.ver"
 /////////////////////////////////////////////////////////////////////////////
 #endif    // not APSTUDIO_INVOKED
 #endif // NP2_ENABLE_APP_LOCALIZATION_DLL

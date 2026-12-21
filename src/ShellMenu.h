@@ -1,10 +1,10 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
-// ShellMenu.h - Explorer right-click integration ("Open with Notepad4")
+// ShellMenu.h - Explorer right-click integration ("Open with NotaCode")
 //
 // Registers per-user entries under HKCU\Software\Classes so a folder (and a
-// folder background / drive / file) can be opened with Notepad4 from the
+// folder background / drive / file) can be opened with NotaCode from the
 // Windows Explorer context menu, the same idea as VS Code's "Open with Code".
 // Folder arguments start the app with that folder as the workspace root.
 //======================================================================

@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Workspace.cpp - "open folder" workspace root (M1)
@@ -21,7 +21,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Panel.h"
 #include "Workspace.h"
 #include "FileTree.h"

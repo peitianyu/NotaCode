@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 /*
 dark mode implementation based on following library and article:
@@ -25,7 +25,7 @@ https://github.com/zufuliu/notepad4-test/tree/main/darkmode
 #include "Sci_Position.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Dialogs.h"
 #include "Styles.h"
 

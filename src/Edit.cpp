@@ -1,7 +1,7 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Edit.cpp
 *   Text File Editing Helper Stuff
@@ -36,7 +36,7 @@
 #include "VectorISA.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"

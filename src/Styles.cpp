@@ -1,7 +1,7 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Styles.cpp
 *   Scintilla Style Management
@@ -34,7 +34,7 @@
 #include "DarkMode.h"
 #include "VectorISA.h"
 #include "GraphicUtils.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"
@@ -394,7 +394,7 @@ static bool bAutoSelect;
 #define ALL_FILE_EXTENSIONS_BYTE_SIZE	((MATCH_LEXER_COUNT * MAX_EDITLEXER_EXT_SIZE) * sizeof(WCHAR))
 static LPWSTR g_AllFileExtensions = nullptr;
 
-// Notepad4.cpp
+// NotaCode.cpp
 extern HWND hwndMain;
 extern DWORD dwLastIOError;
 extern int	iCurrentEncoding;
@@ -654,7 +654,7 @@ static inline LPCWSTR GetStyleThemeFilePath() noexcept {
 static inline void FindDarkThemeFile(LPWSTR lpszIniFile) noexcept {
 	// relative to program ini file
 	lstrcpy(lpszIniFile, szIniFile);
-	lstrcpy(PathFindFileName(lpszIniFile), L"Notepad4 DarkTheme.ini");
+	lstrcpy(PathFindFileName(lpszIniFile), L"NotaCode DarkTheme.ini");
 }
 
 void Style_LoadTabSettings(LPCEDITLEXER pLex) noexcept {

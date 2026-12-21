@@ -1,4 +1,4 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // FileTree.cpp - lazy-loading folder tree for the sidebar panel (M2)
@@ -22,7 +22,7 @@
 #include "config.h"
 #include "Helpers.h"
 #include "DarkMode.h"
-#include "Notepad4.h"
+#include "NotaCode.h"
 #include "Panel.h"
 #include "Workspace.h"
 #include "FileTree.h"

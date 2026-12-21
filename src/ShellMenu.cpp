@@ -1,7 +1,7 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
-// ShellMenu.cpp - Explorer right-click integration ("Open with Notepad4")
+// ShellMenu.cpp - Explorer right-click integration ("Open with NotaCode")
 //======================================================================
 #include <windows.h>
 #include <windowsx.h>
@@ -24,6 +24,15 @@
 extern WCHAR g_wchAppUserModelID[64];
 
 static const WCHAR * const kShellMenuKeys[] = {
+	L"Software\\Classes\\Directory\\shell\\NotaCode",
+	L"Software\\Classes\\Directory\\Background\\shell\\NotaCode",
+	L"Software\\Classes\\Drive\\shell\\NotaCode",
+	L"Software\\Classes\\*\\shell\\NotaCode",
+};
+
+// entries written by the Notepad4 build this fork started from: they point at a
+// Notepad4.exe that no longer exists after the rename, so drop them
+static const WCHAR * const kLegacyShellMenuKeys[] = {
 	L"Software\\Classes\\Directory\\shell\\Notepad4",
 	L"Software\\Classes\\Directory\\Background\\shell\\Notepad4",
 	L"Software\\Classes\\Drive\\shell\\Notepad4",
@@ -60,10 +69,13 @@ bool ShellMenuInstall(bool bInstall) noexcept {
 	for (const WCHAR *key : kShellMenuKeys) {
 		SHDeleteKeyW(HKEY_CURRENT_USER, key);
 	}
+	for (const WCHAR *key : kLegacyShellMenuKeys) {
+		SHDeleteKeyW(HKEY_CURRENT_USER, key);
+	}
 	if (bInstall) {
 		WCHAR szExe[MAX_PATH];
 		GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
-		LPCWSTR lpszLabel = UiText(L"Open with Notepad4", L"用 Notepad4 打开");
+		LPCWSTR lpszLabel = UiText(L"Open with NotaCode", L"用 NotaCode 打开");
 		WCHAR cmdFolder[2 * MAX_PATH + 16];
 		wsprintfW(cmdFolder, L"\"%s\" \"%%V\"", szExe);
 		WCHAR cmdFile[2 * MAX_PATH + 16];
@@ -80,7 +92,7 @@ bool ShellMenuInstall(bool bInstall) noexcept {
 
 bool ShellMenuIsInstalled() noexcept {
 	HKEY hKey = nullptr;
-	const bool ok = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\Notepad4\\command", 0, KEY_READ, &hKey) == ERROR_SUCCESS;
+	const bool ok = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\NotaCode\\command", 0, KEY_READ, &hKey) == ERROR_SUCCESS;
 	if (ok) {
 		RegCloseKey(hKey);
 	}
@@ -227,7 +239,7 @@ void ShellJumpListUpdate() noexcept {
 		pocFolders->Release();
 	}
 
-	// keep the automatic "Recent" files category (Notepad4 calls SHAddToRecentDocs)
+	// keep the automatic "Recent" files category (NotaCode calls SHAddToRecentDocs)
 	pcdl->AppendKnownCategory(LocalKDC_Recent);
 
 	// tasks: a new window

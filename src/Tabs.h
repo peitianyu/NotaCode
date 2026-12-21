@@ -1,10 +1,10 @@
-// This file is part of Notepad4.
+// This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
 // Tabs.h - lightweight document tabs (P8)
 //
 // Each tab owns one Scintilla document (SCI_CREATEDOCUMENT) plus a copy
-// of the per-document globals that Notepad4 keeps in Notepad4.cpp.
+// of the per-document globals that NotaCode keeps in NotaCode.cpp.
 // Tab switching is just SCI_SETDOCPOINTER + restoring those globals, so
 // the whole upstream file load/save path keeps working unchanged.
 //======================================================================
@@ -31,7 +31,7 @@ struct TabDocState {
 	WCHAR	excerpt[128];
 };
 
-// Bridge to the static document state in Notepad4.cpp
+// Bridge to the static document state in NotaCode.cpp
 void TabBridgeCapture(TabDocState *st) noexcept;
 void TabBridgeResetToNew() noexcept;
 void TabBridgeActivate(const TabDocState *st) noexcept;

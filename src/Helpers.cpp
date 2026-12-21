@@ -1,7 +1,7 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Helpers.cpp
 *   General helper functions
@@ -52,17 +52,17 @@ void StopWatch::Show(LPCWSTR msg) const noexcept {
 	const double elapsed = Get();
 	WCHAR buf[256];
 	swprintf(buf, COUNTOF(buf), L"%s: %.6f", msg, elapsed);
-	MessageBox(nullptr, buf, L"Notepad4", MB_OK);
+	MessageBox(nullptr, buf, L"NotaCode", MB_OK);
 }
 
 void StopWatch::ShowLog(LPCSTR msg) const noexcept {
 	const double elapsed = Get();
 #if 0
 	char buf[256];
-	snprintf(buf, COUNTOF(buf), "%s %s: %.6f\n", "Notepad4", msg, elapsed);
+	snprintf(buf, COUNTOF(buf), "%s %s: %.6f\n", "NotaCode", msg, elapsed);
 	DebugPrint(buf);
 #else
-	printf("%s %s: %.6f\n", "Notepad4", msg, elapsed);
+	printf("%s %s: %.6f\n", "NotaCode", msg, elapsed);
 #endif
 }
 
@@ -2144,7 +2144,7 @@ bool PathGetLnkPath(LPCWSTR pszLnkFile, LPWSTR pszResPath) {
 //
 // Name: PathCreateDeskLnk()
 //
-// Purpose: Modified to create a desktop link to Notepad4
+// Purpose: Modified to create a desktop link to NotaCode
 //
 // Manipulates:
 //
@@ -2210,7 +2210,7 @@ bool PathCreateDeskLnk(LPCWSTR pszDocument) {
 //
 // Name: PathCreateFavLnk()
 //
-// Purpose: Modified to create a Notepad4 favorites link
+// Purpose: Modified to create a NotaCode favorites link
 //
 // Manipulates:
 //

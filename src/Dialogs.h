@@ -1,10 +1,10 @@
 /******************************************************************************
 *
 *
-* Notepad4
+* NotaCode
 *
 * Dialogs.h
-*   Definitions for Notepad4 dialog boxes
+*   Definitions for NotaCode dialog boxes
 *
 * See Readme.txt for more information about this source code.
 * Please send me your comments to this work.

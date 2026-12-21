@@ -9,8 +9,8 @@ import subprocess
 
 app = os.path.basename(__file__)
 localeDir = os.getcwd()
-notepad4_src = os.path.abspath('../src/Notepad4.rc')
-matepath_src = os.path.abspath('../matepath/src/matepath.rc')
+notepad4_src = os.path.abspath('../src/NotaCode.rc')
+matepath_src = os.path.abspath('../3rd/matepath/src/matepath.rc')
 
 def get_available_locales():
 	result = []
@@ -45,7 +45,7 @@ def update_resource_include_path(path, matepath):
 		# resource path
 		doc = doc.replace(r'..\\res', r'..\\..\\matepath\\res')
 		# include path
-		doc = re.sub(r'^(#include\s+")(.+)(")', r'\1../../matepath/src/\2\3', doc, flags=re.MULTILINE)
+		doc = re.sub(r'^(#include\s+")(.+)(")', r'\1../../3rd/matepath/src/\2\3', doc, flags=re.MULTILINE)
 	else:
 		# resource path
 		doc = doc.replace(r'..\\res', r'..\\..\\res')
@@ -67,7 +67,7 @@ def make_new_localization(language):
 		os.makedirs(target)
 
 	matepath_dest = os.path.join(target, 'matepath.rc')
-	notepad4_dest = os.path.join(target, 'Notepad4.rc')
+	notepad4_dest = os.path.join(target, 'NotaCode.rc')
 	shutil.copyfile(matepath_src, matepath_dest)
 	shutil.copyfile(notepad4_src, notepad4_dest)
 
@@ -77,9 +77,9 @@ def make_new_localization(language):
 	src_lang = 'zh-Hans'
 	src_folder = os.path.join(localeDir, src_lang)
 	matepath_vcxproj_src = os.path.join(src_folder, f'matepath({src_lang}).vcxproj')
-	notepad4_vcxproj_src = os.path.join(src_folder, f'Notepad4({src_lang}).vcxproj')
+	notepad4_vcxproj_src = os.path.join(src_folder, f'NotaCode({src_lang}).vcxproj')
 	matepath_vcxproj = os.path.join(target, f'matepath({language}).vcxproj')
-	notepad4_vcxproj = os.path.join(target, f'Notepad4({language}).vcxproj')
+	notepad4_vcxproj = os.path.join(target, f'NotaCode({language}).vcxproj')
 
 	shutil.copyfile(matepath_vcxproj_src, matepath_vcxproj)
 	shutil.copyfile(matepath_vcxproj_src + '.filters', matepath_vcxproj + '.filters')
@@ -103,7 +103,7 @@ def restore_resource_include_path(path, matepath):
 		doc = fd.read()
 	if matepath:
 		# include path
-		doc = doc.replace('../../matepath/src/', '')
+		doc = doc.replace('../../3rd/matepath/src/', '')
 		# resource path
 		doc = doc.replace(r'..\\matepath\\', '')
 	else:
@@ -127,11 +127,11 @@ def copy_back_localized_resources(language):
 	else:
 		os.makedirs(backupDir)
 		shutil.copyfile(matepath_src, os.path.join(backupDir, 'matepath.rc'))
-		shutil.copyfile(notepad4_src, os.path.join(backupDir, 'Notepad4.rc'))
+		shutil.copyfile(notepad4_src, os.path.join(backupDir, 'NotaCode.rc'))
 
 	folder = os.path.join(localeDir, language)
 	shutil.copyfile(os.path.join(folder, 'matepath.rc'), matepath_src)
-	shutil.copyfile(os.path.join(folder, 'Notepad4.rc'), notepad4_src)
+	shutil.copyfile(os.path.join(folder, 'NotaCode.rc'), notepad4_src)
 
 	restore_resource_include_path(matepath_src, True)
 	restore_resource_include_path(notepad4_src, False)
@@ -474,7 +474,7 @@ class StringExtractor:
 		self.is_cjk = language in ('ja', 'ko', 'zh')
 		self.is_latin = language not in ('ja', 'ko', 'zh', 'ru')
 		self.ignore_ok = language not in ('ko', 'zh')
-		self.single_word = set("""Notepad4 matepath Zufu Liu Florian Balmer XhmikosR Scintilla
+		self.single_word = set("""NotaCode matepath Zufu Liu Florian Balmer XhmikosR Scintilla
 Apache
 Base64 Big5 Big5-HKSCS Bing Boost
 ClearType
@@ -500,7 +500,7 @@ Windows
 			('EBCDIC', 'Greek'), ('EBCDIC', 'Intl'),
 			('Property', 'List'),
 			('US-Canada', 'Euro'),
-			('Notepad4', 'ini'), ('matepath', 'ini'),
+			('NotaCode', 'ini'), ('matepath', 'ini'),
 			('Visual', 'Basic'), ('Visual', 'Studio'),
 		])
 		self.dual_start = set(item[0] for item in self.dual_word)
@@ -647,7 +647,7 @@ def extract_resource_string(language, reversion):
 		folder = os.path.join(localeDir, language)
 		path = os.path.join(folder, 'matepath.rc')
 		extractor.extract(path, reversion)
-		path = os.path.join(folder, 'Notepad4.rc')
+		path = os.path.join(folder, 'NotaCode.rc')
 		extractor.extract(path, reversion)
 
 def find_untranslated_string(language):
@@ -658,7 +658,7 @@ def find_untranslated_string(language):
 	path = matepath_src.replace('.rc', '-string.json')
 	extractor.find_untranslated_string(path, matepath_dest)
 	path = notepad4_src.replace('.rc', '-string.json')
-	notepad4_dest = os.path.join(folder, 'Notepad4-string.json')
+	notepad4_dest = os.path.join(folder, 'NotaCode-string.json')
 	extractor.find_untranslated_string(path, notepad4_dest)
 
 
