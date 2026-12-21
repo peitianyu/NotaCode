@@ -1,0 +1,255 @@
+// This file is part of Notepad4.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// ShellMenu.cpp - Explorer right-click integration ("Open with Notepad4")
+//======================================================================
+#include <windows.h>
+#include <windowsx.h>
+#include <shlwapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <shlguid.h>
+#include <propsys.h>
+#include <propkey.h>
+#include <shellapi.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <uxtheme.h>
+#include <string>
+#include <vector>
+#include "config.h"
+#include "Helpers.h"
+#include "ShellMenu.h"
+
+extern WCHAR g_wchAppUserModelID[64];
+
+static const WCHAR * const kShellMenuKeys[] = {
+	L"Software\\Classes\\Directory\\shell\\Notepad4",
+	L"Software\\Classes\\Directory\\Background\\shell\\Notepad4",
+	L"Software\\Classes\\Drive\\shell\\Notepad4",
+	L"Software\\Classes\\*\\shell\\Notepad4",
+};
+
+static bool ShellMenuWriteKey(LPCWSTR lpszSubKey, LPCWSTR lpszLabel, LPCWSTR lpszIcon, LPCWSTR lpszCommand) noexcept {
+	HKEY hKey = nullptr;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, lpszSubKey, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+		return false;
+	}
+	bool ok = true;
+	RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE *>(lpszLabel),
+		(lstrlenW(lpszLabel) + 1) * sizeof(WCHAR));
+	if (lpszIcon != nullptr) {
+		RegSetValueExW(hKey, L"Icon", 0, REG_SZ, reinterpret_cast<const BYTE *>(lpszIcon),
+			(lstrlenW(lpszIcon) + 1) * sizeof(WCHAR));
+	}
+	HKEY hCommand = nullptr;
+	if (RegCreateKeyExW(hKey, L"command", 0, nullptr, 0, KEY_WRITE, nullptr, &hCommand, nullptr) == ERROR_SUCCESS) {
+		if (RegSetValueExW(hCommand, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE *>(lpszCommand),
+				(lstrlenW(lpszCommand) + 1) * sizeof(WCHAR)) != ERROR_SUCCESS) {
+			ok = false;
+		}
+		RegCloseKey(hCommand);
+	} else {
+		ok = false;
+	}
+	RegCloseKey(hKey);
+	return ok;
+}
+
+bool ShellMenuInstall(bool bInstall) noexcept {
+	for (const WCHAR *key : kShellMenuKeys) {
+		SHDeleteKeyW(HKEY_CURRENT_USER, key);
+	}
+	if (bInstall) {
+		WCHAR szExe[MAX_PATH];
+		GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
+		LPCWSTR lpszLabel = UiText(L"Open with Notepad4", L"用 Notepad4 打开");
+		WCHAR cmdFolder[2 * MAX_PATH + 16];
+		wsprintfW(cmdFolder, L"\"%s\" \"%%V\"", szExe);
+		WCHAR cmdFile[2 * MAX_PATH + 16];
+		wsprintfW(cmdFile, L"\"%s\" \"%%1\"", szExe);
+		for (size_t i = 0; i + 1 < COUNTOF(kShellMenuKeys); i++) {
+			ShellMenuWriteKey(kShellMenuKeys[i], lpszLabel, szExe, cmdFolder);
+		}
+		ShellMenuWriteKey(kShellMenuKeys[COUNTOF(kShellMenuKeys) - 1], lpszLabel, szExe, cmdFile);
+	}
+	// tell the shell that association data changed so Explorer picks it up at once
+	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+	return bInstall ? ShellMenuIsInstalled() : true;
+}
+
+bool ShellMenuIsInstalled() noexcept {
+	HKEY hKey = nullptr;
+	const bool ok = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\Notepad4\\command", 0, KEY_READ, &hKey) == ERROR_SUCCESS;
+	if (ok) {
+		RegCloseKey(hKey);
+	}
+	return ok;
+}
+
+// ------------------------------------------------------------------ recent folders + jump list
+
+// shobjidl.h hides the Windows 7 jump list API while _WIN32_WINNT < 0x0601, so
+// declare the minimal interface / CLSID locally (the vtable is stable since Win7)
+enum {
+	LocalKDC_Frequent = 1,
+	LocalKDC_Recent = 2,
+};
+struct __declspec(uuid("6332debf-87b5-4670-90c0-5e57b408a49e")) ICustomDestinationListLocal : public IUnknown {
+	virtual HRESULT STDMETHODCALLTYPE SetAppID(LPCWSTR pszAppID) = 0;
+	virtual HRESULT STDMETHODCALLTYPE BeginList(UINT *pcMinSlots, REFIID riid, void **ppv) = 0;
+	virtual HRESULT STDMETHODCALLTYPE AppendCategory(LPCWSTR pszCategory, IObjectArray *poa) = 0;
+	virtual HRESULT STDMETHODCALLTYPE AppendKnownCategory(int category) = 0;
+	virtual HRESULT STDMETHODCALLTYPE AddUserTasks(IObjectArray *poa) = 0;
+	virtual HRESULT STDMETHODCALLTYPE CommitList() = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetRemovedDestinations(REFIID riid, void **ppv) = 0;
+	virtual HRESULT STDMETHODCALLTYPE DeleteList(LPCWSTR pszAppID) = 0;
+	virtual HRESULT STDMETHODCALLTYPE AbortList() = 0;
+};
+static const GUID CLSID_DestinationListLocal = { 0x77f10cf0, 0x3db5, 0x4966, { 0xb5, 0x20, 0xb7, 0xc5, 0x4f, 0xd3, 0x5e, 0xd6 } };
+
+static const size_t kMaxRecentFolders = 12;
+static std::vector<std::wstring> s_folders;
+
+void ShellFoldersReset() noexcept {
+	s_folders.clear();
+}
+
+void ShellFoldersAppend(LPCWSTR lpszFolder) noexcept {
+	if (lpszFolder == nullptr || *lpszFolder == L'\0') {
+		return;
+	}
+	for (const std::wstring &f : s_folders) {
+		if (_wcsicmp(f.c_str(), lpszFolder) == 0) {
+			return;
+		}
+	}
+	if (s_folders.size() < kMaxRecentFolders) {
+		s_folders.emplace_back(lpszFolder);
+	}
+}
+
+void ShellFoldersAdd(LPCWSTR lpszFolder) noexcept {
+	if (lpszFolder == nullptr || *lpszFolder == L'\0') {
+		return;
+	}
+	std::wstring folder(lpszFolder);
+	while (folder.size() > 3 && folder.back() == L'\\') {
+		folder.resize(folder.size() - 1);
+	}
+	for (size_t i = 0; i < s_folders.size(); i++) {
+		if (_wcsicmp(s_folders[i].c_str(), folder.c_str()) == 0) {
+			s_folders.erase(s_folders.begin() + i);
+			break;
+		}
+	}
+	s_folders.insert(s_folders.begin(), folder);
+	while (s_folders.size() > kMaxRecentFolders) {
+		s_folders.pop_back();
+	}
+}
+
+int ShellFoldersCount() noexcept {
+	return static_cast<int>(s_folders.size());
+}
+
+LPCWSTR ShellFoldersGet(int index) noexcept {
+	if (index < 0 || index >= static_cast<int>(s_folders.size())) {
+		return nullptr;
+	}
+	return s_folders[static_cast<size_t>(index)].c_str();
+}
+
+// set the display title of a jump list entry (IShellLink exposes IPropertyStore)
+static void ShellJumpListSetTitle(IShellLinkW *psl, LPCWSTR lpszTitle) noexcept {
+	IPropertyStore *pps = nullptr;
+	if (FAILED(psl->QueryInterface(IID_PPV_ARGS(&pps)))) {
+		return;
+	}
+	PROPVARIANT pv;
+	memset(&pv, 0, sizeof(pv));
+	pv.vt = VT_LPWSTR;
+	pv.pwszVal = const_cast<LPWSTR>(lpszTitle);
+	pps->SetValue(PKEY_Title, pv);
+	pps->Commit();
+	pps->Release();
+}
+
+void ShellJumpListUpdate() noexcept {
+	if (g_wchAppUserModelID[0] == L'\0') {
+		return;	// no AppUserModelID -> the shell keeps no jump list for this process
+	}
+	ICustomDestinationListLocal *pcdl = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_DestinationListLocal, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pcdl)))) {
+		return;
+	}
+	pcdl->SetAppID(g_wchAppUserModelID);
+	UINT cMinSlots = 0;
+	IObjectArray *pRemoved = nullptr;
+	if (FAILED(pcdl->BeginList(&cMinSlots, IID_PPV_ARGS(&pRemoved)))) {
+		pcdl->Release();
+		return;
+	}
+	if (pRemoved != nullptr) {
+		pRemoved->Release();
+	}
+
+	WCHAR szExe[MAX_PATH];
+	GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
+
+	// custom category: recent workspace folders (a jump list entry runs "exe <folder>")
+	IObjectCollection *pocFolders = nullptr;
+	if (SUCCEEDED(CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pocFolders)))) {
+		UINT added = 0;
+		for (const std::wstring &folder : s_folders) {
+			const DWORD attr = GetFileAttributesW(folder.c_str());
+			if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+				continue;	// folder was deleted or moved
+			}
+			IShellLinkW *psl = nullptr;
+			if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
+				continue;
+			}
+			psl->SetPath(szExe);
+			WCHAR args[MAX_PATH + 8];
+			wsprintfW(args, L"\"%s\"", folder.c_str());
+			psl->SetArguments(args);
+			LPCWSTR name = PathFindFileNameW(folder.c_str());
+			ShellJumpListSetTitle(psl, (name != nullptr && *name != L'\0') ? name : folder.c_str());
+			if (SUCCEEDED(pocFolders->AddObject(psl))) {
+				added++;
+			}
+			psl->Release();
+		}
+		if (added > 0) {
+			pcdl->AppendCategory(UiText(L"Recent folders", L"最近使用的文件夹"), pocFolders);
+		}
+		pocFolders->Release();
+	}
+
+	// keep the automatic "Recent" files category (Notepad4 calls SHAddToRecentDocs)
+	pcdl->AppendKnownCategory(LocalKDC_Recent);
+
+	// tasks: a new window
+	IObjectCollection *pocTasks = nullptr;
+	if (SUCCEEDED(CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pocTasks)))) {
+		IShellLinkW *psl = nullptr;
+		if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
+			psl->SetPath(szExe);
+			psl->SetArguments(L"-n");
+			ShellJumpListSetTitle(psl, UiText(L"New Window", L"新窗口"));
+			if (SUCCEEDED(pocTasks->AddObject(psl))) {
+				pcdl->AddUserTasks(pocTasks);
+			}
+			psl->Release();
+		}
+		pocTasks->Release();
+	}
+
+	// the user may have removed the list in the taskbar; retry once on failure
+	if (FAILED(pcdl->CommitList())) {
+		pcdl->DeleteList(nullptr);
+		pcdl->CommitList();
+	}
+	pcdl->Release();
+}

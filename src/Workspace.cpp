@@ -25,6 +25,7 @@
 #include "Panel.h"
 #include "Workspace.h"
 #include "FileTree.h"
+#include "ShellMenu.h"
 
 extern HWND hwndMain;
 extern HWND hwndStatus;
@@ -63,6 +64,11 @@ void WorkspaceRefreshUI() noexcept {
 void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {
 	WorkspaceLoad(lpszFolder);
 	WorkspaceRefreshUI();
+	if (szWorkspaceFolder[0] != L'\0') {
+		// remember it for the taskbar jump list ("最近使用的文件夹")
+		ShellFoldersAdd(szWorkspaceFolder);
+		ShellJumpListUpdate();
+	}
 }
 
 bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept {

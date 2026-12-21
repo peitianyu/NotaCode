@@ -902,6 +902,8 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 
 	UpdateStatusBarCache(StatusItem_OvrMode);
 	UpdateStatusBarCache(StatusItem_Zoom);
+	// taskbar jump list: recent folders + recent files + "New Window"
+	ShellJumpListUpdate();
 	bool bOpened = false;
 	bool bFileLoadCalled = false;
 	// Pathname parameter
@@ -5690,6 +5692,16 @@ void LoadSettings() noexcept {
 	PanelSetVisible(PanelSlot_Chat, section.GetBool(L"ChatVisible", false));
 	PanelSetSize(PanelSlot_Chat, clamp(section.GetInt(L"ChatWidth", 380), 160, 2000));
 	WorkspaceLoad(section.GetValue(L"WorkspaceFolder"));
+	ShellFoldersReset();
+	for (int i = 0; i < 12; i++) {
+		WCHAR key[32];
+		wsprintfW(key, L"RecentFolder%d", i);
+		const LPCWSTR value = section.GetValue(key);
+		if (value == nullptr || *value == L'\0') {
+			break;
+		}
+		ShellFoldersAppend(value);
+	}
 	TerminalSetShell(section.GetValue(L"TerminalShell"));
   UpdateStatusBarCache(StatusItem_Terminal);
 
@@ -5939,6 +5951,11 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"ChatVisible", PanelIsVisible(PanelSlot_Chat), false);
 	section.SetIntEx(L"ChatWidth", PanelGetSize(PanelSlot_Chat), 380);
 	section.SetString(L"WorkspaceFolder", WorkspaceGetFolder());
+	for (int i = 0; i < ShellFoldersCount(); i++) {
+		WCHAR key[32];
+		wsprintfW(key, L"RecentFolder%d", i);
+		section.SetString(key, ShellFoldersGet(i));
+	}
 	section.SetString(L"TerminalShell", TerminalGetShell());
 	section.SetIntEx(L"FullScreenMode", iFullScreenMode, FullScreenMode_Default);
 
