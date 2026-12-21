@@ -4243,6 +4243,19 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		TerminalCloseActive();
 		break;
 
+	case IDM_TERM_NEW_WSL: {
+		if (!PanelIsVisible(PanelSlot_Bottom)) {
+			PanelSetVisible(PanelSlot_Bottom, true);
+			SendWMSize(hwnd);
+		}
+		if (!TerminalIsCreated()) {
+			TerminalCreate(hwnd);
+		}
+		TerminalNewWslTab();
+		TerminalFocus();
+	}
+	break;
+
 	case IDM_TERM_NEXT:
 		TerminalNext();
 		break;

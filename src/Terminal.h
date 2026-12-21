@@ -20,6 +20,13 @@ void TerminalSplit(bool vertical) noexcept;		// true = left/right, false = top/b
 void TerminalCloseActive() noexcept;				// Ctrl+Shift+Q (close active pane, or tab if single pane)
 void TerminalNext() noexcept;					// cycle active tab (Ctrl+Alt+L)
 
-// P5: shell command line from ini (TerminalShell), default "cmd.exe"
+// P5: shell command line from ini (TerminalShell), default "cmd.exe",
+// or WSL (wsl.exe) automatically when a WSL distribution is installed
 void TerminalSetShell(LPCWSTR lpszShell) noexcept;
 LPCWSTR TerminalGetShell() noexcept;
+
+// New tab in the bottom panel starting in a specific Windows folder
+// (WSL shells get the translated --cd path, cmd/pwsh use the folder as cwd)
+void TerminalNewTabAt(LPCWSTR lpszDir) noexcept;
+// New tab running wsl.exe explicitly (even when the default shell is cmd.exe)
+void TerminalNewWslTab() noexcept;

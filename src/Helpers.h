@@ -1142,6 +1142,10 @@ inline LPCWSTR UiText(LPCWSTR pszEnglish, LPCWSTR pszChinese) noexcept {
 	return UiIsChinese() ? pszChinese : pszEnglish;
 }
 
+// Convert a Windows drive path (D:\work\notepad) to a WSL path (/mnt/d/work/notepad).
+// Returns false when the path is not an absolute drive path (UNC, relative).
+bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept;
+
 inline int GetString(UINT uID, LPWSTR lpBuffer, int cchBufferMax) noexcept {
 	return LoadString(g_hInstance, uID, lpBuffer, cchBufferMax);
 }

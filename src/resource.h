@@ -764,6 +764,7 @@
 #define IDM_VIEW_TABBAR					40595
 #define IDM_FILE_SEARCH					40596	// Alt+Shift+F
 #define IDM_VIEW_RESULTS				40597
+#define IDM_TERM_NEW_WSL				40598
 
 #define CMD_ESCAPE						40550	// Esc					None/Min To Tray/Exit
 #define CMD_SHIFTESC					40551	// Shift+Esc			Exit

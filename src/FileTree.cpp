@@ -26,11 +26,14 @@
 #include "Panel.h"
 #include "Workspace.h"
 #include "FileTree.h"
+#include "Terminal.h"
 
 #define FILETREE_CLASS_NAME		L"NP4FileTree"
 
+static HWND g_hwndMain;
 static HWND hwndTreeHost;		// container window (child of sidebar slot)
 static HWND hwndTree;			// SysTreeView32
+static WNDPROC g_treeOldProc;
 static HIMAGELIST himlTree;
 static std::vector<WCHAR*> g_treePaths;
 
@@ -230,6 +233,460 @@ static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
 	}
 }
 
+// ------------------------------------------------------------------ context menu
+
+enum {
+	TreeCmd_NewFile = 0xB300,
+	TreeCmd_NewFolder,
+	TreeCmd_Reveal,
+	TreeCmd_OpenTerminal,
+	TreeCmd_CopyPath,
+	TreeCmd_CopyWslPath,
+	TreeCmd_CopyRelPath,
+	TreeCmd_Rename,
+	TreeCmd_Delete,
+	TreeCmd_Refresh,
+};
+
+struct TreePromptData {
+	HWND hwndEdit;
+	bool done;
+	bool ok;
+};
+
+static WNDPROC g_promptOldEditProc;
+
+static LRESULT CALLBACK TreePromptEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	TreePromptData *pd = reinterpret_cast<TreePromptData *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (pd != nullptr && umsg == WM_KEYDOWN) {
+		if (wParam == VK_RETURN) {
+			pd->ok = true;
+			pd->done = true;
+			return 0;
+		}
+		if (wParam == VK_ESCAPE) {
+			pd->ok = false;
+			pd->done = true;
+			return 0;
+		}
+	}
+	return CallWindowProcW(g_promptOldEditProc, hwnd, umsg, wParam, lParam);
+}
+
+static LRESULT CALLBACK TreePromptWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_CLOSE) {
+		TreePromptData *pd = reinterpret_cast<TreePromptData *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+		if (pd != nullptr) {
+			pd->done = true;
+			pd->ok = false;
+		}
+		return 0;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+// simple modal single line text prompt (Enter = OK, Esc = Cancel)
+static bool TreePromptText(HWND owner, LPCWSTR lpszTitle, LPCWSTR lpszLabel, LPCWSTR lpszInitial, std::wstring &strOut) noexcept {
+	static bool bRegistered = false;
+	HINSTANCE hInst = GetModuleHandleW(nullptr);
+	if (!bRegistered) {
+		WNDCLASSEXW wc;
+		memset(&wc, 0, sizeof(wc));
+		wc.cbSize = sizeof(wc);
+		wc.lpfnWndProc = TreePromptWndProc;
+		wc.hInstance = hInst;
+		wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+		wc.hbrBackground = reinterpret_cast<HBRUSH>(static_cast<INT_PTR>(COLOR_BTNFACE) + 1);
+		wc.lpszClassName = L"NP4TreePrompt";
+		RegisterClassExW(&wc);
+		bRegistered = true;
+	}
+	const int dpi = g_uCurrentDPI ? static_cast<int>(g_uCurrentDPI) : 96;
+	const int w = MulDiv(440, dpi, 96);
+	const int h = MulDiv(150, dpi, 96);
+	RECT rcOwner;
+	GetWindowRect(owner, &rcOwner);
+	const int x = rcOwner.left + ((rcOwner.right - rcOwner.left) - w) / 2;
+	const int y = rcOwner.top + ((rcOwner.bottom - rcOwner.top) - h) / 2;
+	HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"NP4TreePrompt", lpszTitle,
+		WS_POPUP | WS_CAPTION | WS_SYSMENU,
+		x, y, w, h, owner, nullptr, hInst, nullptr);
+	if (hwnd == nullptr) {
+		return false;
+	}
+	TreePromptData pd;
+	memset(&pd, 0, sizeof(pd));
+	SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pd));
+
+	const int pad = MulDiv(16, dpi, 96);
+	const int lineH = MulDiv(20, dpi, 96);
+	const int editH = MulDiv(24, dpi, 96);
+	HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+	HWND hLabel = CreateWindowExW(0, WC_STATICW, lpszLabel, WS_CHILD | WS_VISIBLE | SS_LEFT,
+		pad, pad, w - pad * 2 - 16, lineH, hwnd, nullptr, hInst, nullptr);
+	HWND hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, lpszInitial,
+		WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+		pad, pad + lineH + 4, w - pad * 2 - 16, editH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1)), hInst, nullptr);
+	HWND hHint = CreateWindowExW(0, WC_STATICW, UiText(L"Enter = OK    Esc = Cancel", L"回车确认 · Esc 取消"),
+		WS_CHILD | WS_VISIBLE | SS_LEFT,
+		pad, pad + lineH + editH + 12, w - pad * 2 - 16, lineH, hwnd, nullptr, hInst, nullptr);
+	if (hLabel == nullptr || hEdit == nullptr || hHint == nullptr) {
+		DestroyWindow(hwnd);
+		return false;
+	}
+	SendMessageW(hLabel, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
+	SendMessageW(hEdit, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
+	SendMessageW(hHint, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
+
+	pd.hwndEdit = hEdit;
+	g_promptOldEditProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreePromptEditProc)));
+	SetWindowLongPtrW(hEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pd));
+
+	EnableWindow(owner, FALSE);
+	ShowWindow(hwnd, SW_SHOW);
+	UpdateWindow(hwnd);
+	SetForegroundWindow(hwnd);
+	SetFocus(hEdit);
+	SendMessageW(hEdit, EM_SETSEL, 0, -1);
+
+	MSG msg;
+	while (!pd.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	EnableWindow(owner, TRUE);
+	bool bOk = false;
+	if (pd.ok) {
+		WCHAR buf[MAX_PATH];
+		GetWindowTextW(hEdit, buf, COUNTOF(buf));
+		WCHAR *p = buf;
+		while (*p == L' ' || *p == L'\t') p++;
+		int len = lstrlenW(p);
+		while (len > 0 && (p[len - 1] == L' ' || p[len - 1] == L'\t')) p[--len] = L'\0';
+		if (p[0] != L'\0') {
+			strOut = p;
+			bOk = true;
+		}
+	}
+	SetWindowLongPtrW(hEdit, GWLP_USERDATA, 0);
+	DestroyWindow(hwnd);
+	SetForegroundWindow(owner);
+	if (hwndTree != nullptr) {
+		SetFocus(hwndTree);
+	}
+	return bOk;
+}
+
+static bool TreeGetItemPath(HTREEITEM hItem, LPWSTR pszPath, int cchPath) noexcept {
+	if (pszPath != nullptr && cchPath > 0) pszPath[0] = L'\0';
+	if (hItem == nullptr || hwndTree == nullptr) return false;
+	TVITEMW item;
+	memset(&item, 0, sizeof(item));
+	item.mask = TVIF_PARAM;
+	item.hItem = hItem;
+	if (!TreeView_GetItem(hwndTree, &item)) return false;
+	LPCWSTR psz = reinterpret_cast<LPCWSTR>(item.lParam);
+	if (psz == nullptr || *psz == L'\0') return false;
+	lstrcpynW(pszPath, psz, cchPath);
+	return true;
+}
+
+static bool TreeCopyText(LPCWSTR lpszText) noexcept {
+	const size_t len = lstrlenW(lpszText);
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (len + 1) * sizeof(WCHAR));
+	if (hMem == nullptr) return false;
+	void *p = GlobalLock(hMem);
+	if (p == nullptr) {
+		GlobalFree(hMem);
+		return false;
+	}
+	memcpy(p, lpszText, (len + 1) * sizeof(WCHAR));
+	GlobalUnlock(hMem);
+	if (!OpenClipboard(g_hwndMain)) {
+		GlobalFree(hMem);
+		return false;
+	}
+	EmptyClipboard();
+	if (SetClipboardData(CF_UNICODETEXT, hMem) == nullptr) {
+		GlobalFree(hMem);
+	}
+	CloseClipboard();
+	return true;
+}
+
+static bool TreeIsValidName(LPCWSTR lpszName) noexcept {
+	if (lpszName == nullptr || lpszName[0] == L'\0') return false;
+	if (wcscmp(lpszName, L".") == 0 || wcscmp(lpszName, L"..") == 0) return false;
+	const int len = lstrlenW(lpszName);
+	if (lpszName[len - 1] == L'.' || lpszName[len - 1] == L' ') return false;
+	for (LPCWSTR p = lpszName; *p != L'\0'; p++) {
+		if (*p < 0x20) return false;
+		if (wcschr(L"\\/:*?\"<>|", *p) != nullptr) return false;
+	}
+	return true;
+}
+
+static void TreeRefreshDir(HTREEITEM hDirItem, bool bExpand) noexcept {
+	if (hDirItem == nullptr || hwndTree == nullptr) return;
+	WCHAR path[MAX_PATH];
+	if (!TreeGetItemPath(hDirItem, path, COUNTOF(path))) return;
+	const bool bWasPopulated = (TreeView_GetChild(hwndTree, hDirItem) != nullptr);
+	if (bWasPopulated || bExpand || hDirItem == TreeView_GetRoot(hwndTree)) {
+		TreePopulate(hDirItem, path);
+		if (bExpand) {
+			TreeView_Expand(hwndTree, hDirItem, TVE_EXPAND);
+		}
+	} else {
+		TVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = TVIF_CHILDREN;
+		it.hItem = hDirItem;
+		it.cChildren = TreeHasEntries(path) ? 1 : 0;
+		TreeView_SetItem(hwndTree, &it);
+	}
+}
+
+static void TreeSelectPath(HTREEITEM hDirItem, LPCWSTR lpszFullPath) noexcept {
+	if (hDirItem == nullptr || hwndTree == nullptr) return;
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hDirItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		WCHAR path[MAX_PATH];
+		if (TreeGetItemPath(h, path, COUNTOF(path)) && _wcsicmp(path, lpszFullPath) == 0) {
+			TreeView_SelectItem(hwndTree, h);
+			TreeView_EnsureVisible(hwndTree, h);
+			break;
+		}
+	}
+}
+
+static HTREEITEM TreeParentDirItem(HTREEITEM hItem) noexcept {
+	if (hwndTree == nullptr) return nullptr;
+	if (hItem == nullptr || hItem == TreeView_GetRoot(hwndTree)) {
+		return TreeView_GetRoot(hwndTree);
+	}
+	HTREEITEM hParent = TreeView_GetParent(hwndTree, hItem);
+	return (hParent != nullptr) ? hParent : TreeView_GetRoot(hwndTree);
+}
+
+static void TreeCmdNewFile(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	std::wstring name;
+	if (!TreePromptText(g_hwndMain, UiText(L"New File", L"新建文件"), UiText(L"File name:", L"文件名:"), L"", name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid file name.", L"文件名无效。"), UiText(L"New File", L"新建文件"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	WCHAR full[MAX_PATH];
+	lstrcpynW(full, lpszDir, COUNTOF(full));
+	PathAppendW(full, name.c_str());
+	HANDLE hFile = CreateFileW(full, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hFile == INVALID_HANDLE_VALUE) {
+		MessageBoxW(g_hwndMain, UiText(L"Could not create the file (it may already exist).", L"无法创建文件（可能已存在同名文件）。"),
+			UiText(L"New File", L"新建文件"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	CloseHandle(hFile);
+	TreeRefreshDir(hDirItem, true);
+	TreeSelectPath(hDirItem, full);
+	FileLoad(FileLoadFlag_Default, full);
+}
+
+static void TreeCmdNewFolder(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	std::wstring name;
+	if (!TreePromptText(g_hwndMain, UiText(L"New Folder", L"新建文件夹"), UiText(L"Folder name:", L"文件夹名:"), L"", name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid folder name.", L"文件夹名无效。"), UiText(L"New Folder", L"新建文件夹"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	WCHAR full[MAX_PATH];
+	lstrcpynW(full, lpszDir, COUNTOF(full));
+	PathAppendW(full, name.c_str());
+	if (!CreateDirectoryW(full, nullptr)) {
+		MessageBoxW(g_hwndMain, UiText(L"Could not create the folder (it may already exist).", L"无法创建文件夹（可能已存在同名文件夹）。"),
+			UiText(L"New Folder", L"新建文件夹"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	TreeRefreshDir(hDirItem, true);
+	TreeSelectPath(hDirItem, full);
+}
+
+static void TreeCmdRename(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
+	LPCWSTR pszName = PathFindFileNameW(lpszPath);
+	std::wstring name = (pszName != nullptr) ? pszName : L"";
+	if (!TreePromptText(g_hwndMain, UiText(L"Rename", L"重命名"), UiText(L"New name:", L"新名称:"), name.c_str(), name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid name.", L"名称无效。"), UiText(L"Rename", L"重命名"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	WCHAR newPath[MAX_PATH];
+	lstrcpynW(newPath, lpszPath, COUNTOF(newPath));
+	PathRemoveFileSpecW(newPath);
+	PathAppendW(newPath, name.c_str());
+	if (_wcsicmp(newPath, lpszPath) == 0) return;
+	if (!MoveFileExW(lpszPath, newPath, 0)) {
+		MessageBoxW(g_hwndMain, UiText(L"Rename failed (the target may already exist).", L"重命名失败（目标可能已存在）。"),
+			UiText(L"Rename", L"重命名"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	HTREEITEM hParent = TreeParentDirItem(hItem);
+	TreeRefreshDir(hParent, true);
+	TreeSelectPath(hParent, newPath);
+}
+
+static void TreeCmdDelete(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
+	WCHAR msg[MAX_PATH + 200];
+	wsprintfW(msg, UiText(L"Delete \"%s\" to the Recycle Bin?", L"确定要将 \"%s\" 移到回收站吗？"), lpszPath);
+	if (MessageBoxW(g_hwndMain, msg, UiText(L"Delete", L"删除"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+	WCHAR from[MAX_PATH + 2];
+	memset(from, 0, sizeof(from));
+	lstrcpynW(from, lpszPath, MAX_PATH);
+	SHFILEOPSTRUCTW op;
+	memset(&op, 0, sizeof(op));
+	op.hwnd = g_hwndMain;
+	op.wFunc = FO_DELETE;
+	op.pFrom = from;
+	op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+	if (SHFileOperationW(&op) != 0) {
+		MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"删除失败。"), UiText(L"Delete", L"删除"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	TreeRefreshDir(TreeParentDirItem(hItem), false);
+}
+
+static void TreeCmdReveal(LPCWSTR lpszPath, bool bIsDir) noexcept {
+	WCHAR args[MAX_PATH + 32];
+	if (bIsDir) {
+		wsprintfW(args, L"\"%s\"", lpszPath);
+	} else {
+		wsprintfW(args, L"/select,\"%s\"", lpszPath);
+	}
+	ShellExecuteW(g_hwndMain, nullptr, L"explorer.exe", args, nullptr, SW_SHOWNORMAL);
+}
+
+static void TreeCmdOpenTerminal(LPCWSTR lpszDir) noexcept {
+	if (g_hwndMain == nullptr) return;
+	if (!PanelIsVisible(PanelSlot_Bottom)) {
+		PanelSetVisible(PanelSlot_Bottom, true);
+		SendWMSize(g_hwndMain);
+	}
+	if (!TerminalIsCreated()) {
+		if (!TerminalCreate(g_hwndMain)) return;
+	}
+	TerminalNewTabAt(lpszDir);
+	TerminalFocus();
+}
+
+static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexcept {
+	WCHAR path[MAX_PATH];
+	path[0] = L'\0';
+	if (hItem == nullptr) {
+		// empty area: act on the workspace root
+		lstrcpynW(path, WorkspaceGetFolder(), COUNTOF(path));
+		hItem = TreeView_GetRoot(hwndTree);
+	} else {
+		TreeGetItemPath(hItem, path, COUNTOF(path));
+	}
+	if (path[0] == L'\0') return;
+	const bool bIsDir = PathIsDirectoryW(path) != 0;
+	const bool bRoot = (hItem != nullptr && hItem == TreeView_GetRoot(hwndTree));
+	HTREEITEM hDirItem = bIsDir ? hItem : TreeParentDirItem(hItem);
+	WCHAR dirPath[MAX_PATH];
+	lstrcpynW(dirPath, path, COUNTOF(dirPath));
+	if (!bIsDir) {
+		PathRemoveFileSpecW(dirPath);
+	}
+
+	WCHAR wslPath[MAX_PATH + 32];
+	const bool bHasWslPath = WslPathFromWinPath(path, wslPath, COUNTOF(wslPath));
+	WCHAR relPath[MAX_PATH];
+	relPath[0] = L'\0';
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && *ws != L'\0') {
+		const int rootLen = lstrlenW(ws);
+		if (_wcsnicmp(ws, path, rootLen) == 0 && (path[rootLen] == L'\\' || path[rootLen] == L'/')) {
+			lstrcpynW(relPath, path + rootLen + 1, COUNTOF(relPath));
+		}
+	}
+	if (relPath[0] == L'\0') {
+		lstrcpynW(relPath, path, COUNTOF(relPath));
+	}
+
+	HMENU hMenu = CreatePopupMenu();
+	if (hMenu == nullptr) return;
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_NewFile, UiText(L"New File...", L"新建文件..."));
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_NewFolder, UiText(L"New Folder...", L"新建文件夹..."));
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_Reveal, UiText(L"Reveal in File Explorer", L"在资源管理器中显示"));
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_OpenTerminal, UiText(L"Open in Integrated Terminal", L"在集成终端中打开"));
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyPath, UiText(L"Copy Path", L"复制路径"));
+	AppendMenuW(hMenu, MF_STRING | (bHasWslPath ? 0 : MF_GRAYED), TreeCmd_CopyWslPath, UiText(L"Copy WSL Path", L"复制 WSL 路径"));
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyRelPath, UiText(L"Copy Relative Path", L"复制相对路径"));
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING | (bRoot ? MF_GRAYED : 0), TreeCmd_Rename, UiText(L"Rename...", L"重命名..."));
+	AppendMenuW(hMenu, MF_STRING | (bRoot ? MF_GRAYED : 0), TreeCmd_Delete, UiText(L"Delete", L"删除"));
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_Refresh, UiText(L"Refresh", L"刷新"));
+
+	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+		screenX, screenY, 0, hwndTree, nullptr);
+	DestroyMenu(hMenu);
+	switch (cmd) {
+	case TreeCmd_NewFile:
+		TreeCmdNewFile(hDirItem, dirPath);
+		break;
+	case TreeCmd_NewFolder:
+		TreeCmdNewFolder(hDirItem, dirPath);
+		break;
+	case TreeCmd_Reveal:
+		TreeCmdReveal(path, bIsDir);
+		break;
+	case TreeCmd_OpenTerminal:
+		TreeCmdOpenTerminal(dirPath);
+		break;
+	case TreeCmd_CopyPath:
+		TreeCopyText(path);
+		break;
+	case TreeCmd_CopyWslPath:
+		if (bHasWslPath) TreeCopyText(wslPath);
+		break;
+	case TreeCmd_CopyRelPath:
+		TreeCopyText(relPath);
+		break;
+	case TreeCmd_Rename:
+		if (!bRoot) TreeCmdRename(hItem, path);
+		break;
+	case TreeCmd_Delete:
+		if (!bRoot) TreeCmdDelete(hItem, path);
+		break;
+	case TreeCmd_Refresh:
+		if (hDirItem != nullptr) TreeRefreshDir(hDirItem, false);
+		break;
+	default:
+		break;
+	}
+}
+
+static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_CONTEXTMENU) {
+		if (lParam != -1) {
+			return 0;	// mouse right-click is handled by NM_RCLICK
+		}
+		// keyboard (Apps key / Shift+F10): use the selected item
+		HTREEITEM hItem = TreeView_GetSelection(hwnd);
+		POINT pt;
+		RECT rc;
+		if (hItem != nullptr && TreeView_GetItemRect(hwnd, hItem, &rc, TRUE)) {
+			pt.x = rc.left;
+			pt.y = rc.bottom;
+			ClientToScreen(hwnd, &pt);
+		} else {
+			GetCursorPos(&pt);
+		}
+		TreeShowContextMenu(pt.x, pt.y, hItem);
+		return 0;
+	}
+	return CallWindowProcW(g_treeOldProc, hwnd, umsg, wParam, lParam);
+}
+
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	switch (umsg) {
 	case WM_SIZE:
@@ -260,6 +717,20 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 				TreeActivate(TreeView_GetSelection(hwndTree), false);
 			} else if (code == static_cast<int>(NM_RETURN)) {
 				TreeActivate(TreeView_GetSelection(hwndTree), true);
+			} else if (code == static_cast<int>(NM_RCLICK)) {
+				POINT pt;
+				GetCursorPos(&pt);
+				POINT cpt = pt;
+				ScreenToClient(hwndTree, &cpt);
+				TVHITTESTINFO ht;
+				memset(&ht, 0, sizeof(ht));
+				ht.pt = cpt;
+				HTREEITEM hItem = TreeView_HitTest(hwndTree, &ht);
+				if (hItem != nullptr) {
+					TreeView_SelectItem(hwndTree, hItem);
+				}
+				TreeShowContextMenu(pt.x, pt.y, hItem);
+				return 0;
 			}
 		}
 		return 0;
@@ -269,7 +740,7 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 }
 
 void FileTreeCreate(HWND hwndMain) noexcept {
-	(void)hwndMain;
+	g_hwndMain = hwndMain;
 	if (hwndTreeHost != nullptr) {
 		return;
 	}
@@ -296,6 +767,9 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 	hwndTree = CreateWindowExW(0, WC_TREEVIEWW, nullptr,
 		WS_CHILD | WS_VISIBLE | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
 		0, 0, 0, 0, hwndTreeHost, nullptr, GetModuleHandleW(nullptr), nullptr);
+	if (hwndTree != nullptr) {
+		g_treeOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndTree, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreeSubclassProc)));
+	}
 
 	if (DarkMode_IsActive()) {
 		TreeView_SetBkColor(hwndTree, RGB(37, 37, 38));

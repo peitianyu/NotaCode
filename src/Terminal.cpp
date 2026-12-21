@@ -6,7 +6,11 @@
 //  M3: ConPTY (loaded dynamically, Win10 1809+), minimal VT parser,
 //      GDI rendering, scrollback, keyboard + paste
 //  P5: shell command line configurable via ini "TerminalShell"
-//      (e.g. "wsl.exe -d Ubuntu --cd ~", "ssh.exe -tt user@host")
+//      (e.g. "wsl.exe -d Ubuntu --cd ~", "ssh.exe -tt user@host");
+//      when unset, WSL (wsl.exe) is preferred if a distribution is installed.
+//      WSL sessions get "--cd <translated workspace/start folder>" appended,
+//      show the distribution name in the tab label, and an exited or failed
+//      pane prints a notice and restarts on Enter.
 //  P6: multiple terminal tabs in a tab bar, click a tab to switch,
 //      "+" / Ctrl+Shift+` to open a new tab, x to close a tab;
 //      each tab holds a binary split tree (PaneNode) of terminal panes
@@ -65,9 +69,14 @@ struct TermSession {
 	HANDLE pipeOut;		// read end  (child -> we)
 	HANDLE proc;
 	HANDLE thread;
+	HANDLE waitThread;		// waits for proc, posts WM_APP_TERM_EOF when the shell exits
 	volatile LONG stop;
+	int gen;				// incremented on every start, tags EOF messages
 	bool started;
 	bool dead;
+	bool failed;				// CreateProcess failed for the shell command
+	WCHAR shell[600];			// per-session shell command line (empty = TerminalGetShell())
+	WCHAR startDir[MAX_PATH];	// per-session start folder (empty = workspace folder)
 
 	int cols, rows;
 	std::vector<TermCell> grid;		// rows * cols
@@ -142,6 +151,151 @@ static int gActiveTab;
 static int gNextSessionId;
 static int gNextTabId;
 static WCHAR gShell[512] = L"";
+
+// ------------------------------------------------------------- shell helpers
+
+// Iterator over the whitespace separated tokens of a command line (double quotes stripped)
+static bool TermNextToken(const WCHAR **pp, WCHAR *pszToken, int cchToken) noexcept {
+	const WCHAR *p = *pp;
+	if (p == nullptr) return false;
+	while (*p == L' ' || *p == L'\t') p++;
+	if (*p == L'\0') {
+		*pp = p;
+		return false;
+	}
+	int len = 0;
+	if (*p == L'"') {
+		p++;
+		while (*p != L'\0' && *p != L'"') {
+			if (len < cchToken - 1) pszToken[len++] = *p;
+			p++;
+		}
+		if (*p == L'"') p++;
+	} else {
+		while (*p != L'\0' && *p != L' ' && *p != L'\t') {
+			if (len < cchToken - 1) pszToken[len++] = *p;
+			p++;
+		}
+	}
+	pszToken[len] = L'\0';
+	*pp = p;
+	return true;
+}
+
+// Basename of the first token without extension, e.g. "wsl", "cmd", "pwsh"
+static void TermShellBaseName(LPCWSTR lpszCmd, WCHAR *pszName, int cchName) noexcept {
+	WCHAR token[600];
+	pszName[0] = L'\0';
+	if (lpszCmd == nullptr) return;
+	const WCHAR *p = lpszCmd;
+	if (!TermNextToken(&p, token, COUNTOF(token))) return;
+	LPCWSTR base = PathFindFileNameW(token);
+	if (base == nullptr || *base == L'\0') base = token;
+	lstrcpynW(pszName, base, cchName);
+	PathRemoveExtensionW(pszName);
+}
+
+static bool TermIsWslShell(LPCWSTR lpszCmd) noexcept {
+	WCHAR name[64];
+	TermShellBaseName(lpszCmd, name, COUNTOF(name));
+	return _wcsicmp(name, L"wsl") == 0;
+}
+
+// Default WSL distribution name from the registry (empty when WSL has no distribution)
+static LPCWSTR TermWslDefaultDistro() noexcept {
+	static WCHAR distro[128] = L"";
+	static bool bQueried = false;
+	if (!bQueried) {
+		bQueried = true;
+		HKEY hKey = nullptr;
+		if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+			WCHAR guid[64] = L"";
+			DWORD cb = sizeof(guid) - sizeof(WCHAR);
+			DWORD type = 0;
+			if (RegQueryValueExW(hKey, L"DefaultDistribution", nullptr, &type, reinterpret_cast<BYTE *>(guid), &cb) == ERROR_SUCCESS && type == REG_SZ && guid[0] != L'\0') {
+				HKEY hDistro = nullptr;
+				if (RegOpenKeyExW(hKey, guid, 0, KEY_READ, &hDistro) == ERROR_SUCCESS) {
+					WCHAR name[128] = L"";
+					DWORD cb2 = sizeof(name) - sizeof(WCHAR);
+					if (RegQueryValueExW(hDistro, L"DistributionName", nullptr, &type, reinterpret_cast<BYTE *>(name), &cb2) == ERROR_SUCCESS && type == REG_SZ) {
+						lstrcpynW(distro, name, COUNTOF(distro));
+					}
+					RegCloseKey(hDistro);
+				}
+			}
+			RegCloseKey(hKey);
+		}
+	}
+	return distro;
+}
+
+static bool TermHasWsl() noexcept {
+	static int s_has = -1;
+	if (s_has < 0) {
+		s_has = 0;
+		WCHAR path[MAX_PATH];
+		if (TermWslDefaultDistro()[0] != L'\0'
+			&& SearchPathW(nullptr, L"wsl.exe", nullptr, COUNTOF(path), path, nullptr) > 0) {
+			s_has = 1;
+		}
+	}
+	return s_has == 1;
+}
+
+// Distribution name from "wsl -d X" / "wsl --distribution X", if any
+static bool TermWslDistroFromCmd(LPCWSTR lpszCmd, WCHAR *pszDistro, int cchDistro) noexcept {
+	if (pszDistro == nullptr || cchDistro <= 0 || lpszCmd == nullptr) return false;
+	pszDistro[0] = L'\0';
+	const WCHAR *p = lpszCmd;
+	WCHAR tok[600];
+	if (!TermNextToken(&p, tok, COUNTOF(tok))) return false;	// the shell itself
+	while (TermNextToken(&p, tok, COUNTOF(tok))) {
+		if (_wcsicmp(tok, L"-d") == 0 || _wcsicmp(tok, L"--distribution") == 0) {
+			WCHAR val[256];
+			if (TermNextToken(&p, val, COUNTOF(val))) {
+				lstrcpynW(pszDistro, val, cchDistro);
+				return true;
+			}
+			return false;
+		}
+		if (_wcsicmp(tok, L"-e") == 0 || _wcsicmp(tok, L"--exec") == 0 || wcscmp(tok, L"--") == 0) {
+			break;
+		}
+	}
+	return false;
+}
+
+// Build the final shell command line: WSL shells get "--cd <folder>" with the
+// workspace (or per-tab start) folder translated to a Linux path, unless the
+// configured command already has --cd or a command to execute.
+static void TermBuildCmdLine(LPCWSTR lpszShell, LPCWSTR lpszDir, LPWSTR pszOut, int cchOut) noexcept {
+	lstrcpynW(pszOut, (lpszShell != nullptr && *lpszShell != L'\0') ? lpszShell : L"cmd.exe", cchOut);
+	if (!TermIsWslShell(pszOut)) return;
+	bool bHasCd = false;
+	bool bHasCmd = false;
+	const WCHAR *p = pszOut;
+	WCHAR tok[600];
+	if (!TermNextToken(&p, tok, COUNTOF(tok))) return;
+	while (TermNextToken(&p, tok, COUNTOF(tok))) {
+		if (_wcsicmp(tok, L"--cd") == 0) {
+			bHasCd = true;
+		} else if (_wcsicmp(tok, L"-e") == 0 || _wcsicmp(tok, L"--exec") == 0 || wcscmp(tok, L"--") == 0) {
+			bHasCmd = true;
+			break;
+		}
+	}
+	if (bHasCd || bHasCmd) return;
+	WCHAR wslDir[MAX_PATH + 32];
+	if (lpszDir == nullptr || *lpszDir == L'\0' || !WslPathFromWinPath(lpszDir, wslDir, COUNTOF(wslDir))) {
+		lstrcpynW(wslDir, L"~", COUNTOF(wslDir));
+	}
+	WCHAR suffix[MAX_PATH + 64];
+	wsprintfW(suffix, L" --cd \"%s\"", wslDir);
+	const int len = lstrlenW(pszOut);
+	if (len + lstrlenW(suffix) < cchOut) {
+		lstrcpyW(pszOut + len, suffix);
+	}
+}
 
 static const int kTabBarPx = 26;
 static const int kTabMinPx = 64;
@@ -704,9 +858,22 @@ static void TermFeed(TermSession *s, const char *data, int len) noexcept {
 	}
 }
 
+// Write a wide string (CR/LF allowed) into the screen grid as output
+static void TermFeedText(TermSession *s, LPCWSTR lpszText) noexcept {
+	if (s == nullptr || lpszText == nullptr || *lpszText == L'\0') return;
+	const int len = WideCharToMultiByte(CP_UTF8, 0, lpszText, -1, nullptr, 0, nullptr, nullptr);
+	if (len <= 1) return;
+	std::string tmp(static_cast<size_t>(len), '\0');
+	const int n = WideCharToMultiByte(CP_UTF8, 0, lpszText, -1, &tmp[0], len, nullptr, nullptr);
+	if (n > 1) {
+		TermFeed(s, tmp.c_str(), n - 1);
+	}
+}
+
 // ------------------------------------------------------------------ session
 static DWORD WINAPI TermReaderThread(LPVOID param) noexcept {
 	TermSession *s = static_cast<TermSession *>(param);
+	const int gen = s->gen;
 	char buf[4096];
 	for (;;) {
 		DWORD n = 0;
@@ -724,7 +891,22 @@ static DWORD WINAPI TermReaderThread(LPVOID param) noexcept {
 		}
 		if (InterlockedCompareExchange(&s->stop, 0, 0) != 0) break;
 	}
-	PostMessageW(hwndTerm, WM_APP_TERM_EOF, static_cast<WPARAM>(s->id), 0);
+	PostMessageW(hwndTerm, WM_APP_TERM_EOF, static_cast<WPARAM>(s->id), gen);
+	return 0;
+}
+
+// The ConPTY output pipe does not report EOF when the child process exits, so
+// watch the process handle and notify the window then.
+static DWORD WINAPI TermWaitThread(LPVOID param) noexcept {
+	TermSession *s = static_cast<TermSession *>(param);
+	const int gen = s->gen;
+	const HANDLE hProc = s->proc;
+	if (WaitForSingleObject(hProc, INFINITE) == WAIT_OBJECT_0) {
+		Sleep(120);	// let the last console output arrive before the exit notice
+		if (InterlockedCompareExchange(&s->stop, 0, 0) == 0) {
+			PostMessageW(hwndTerm, WM_APP_TERM_EOF, static_cast<WPARAM>(s->id), gen);
+		}
+	}
 	return 0;
 }
 
@@ -783,9 +965,14 @@ static TermSession *TermSessionNew() noexcept {
 	s->pipeOut = nullptr;
 	s->proc = nullptr;
 	s->thread = nullptr;
+	s->waitThread = nullptr;
 	s->stop = 0;
+	s->gen = 0;
 	s->started = false;
 	s->dead = false;
+	s->failed = false;
+	s->shell[0] = L'\0';
+	s->startDir[0] = L'\0';
 	s->cols = 0;
 	s->rows = 0;
 	s->scrollLines = 0;
@@ -827,6 +1014,13 @@ static void TermSessionStop(TermSession *s) noexcept {
 		if (WaitForSingleObject(s->proc, 500) == WAIT_TIMEOUT) {
 			TerminateProcess(s->proc, 0);
 		}
+	}
+	if (s->waitThread != nullptr) {
+		WaitForSingleObject(s->waitThread, 1500);
+		CloseHandle(s->waitThread);
+		s->waitThread = nullptr;
+	}
+	if (s->proc != nullptr) {
 		CloseHandle(s->proc);
 		s->proc = nullptr;
 	}
@@ -880,6 +1074,9 @@ static bool TermSessionStart(TermSession *s) noexcept {
 	}
 	s->hpc = hpc;
 
+	WCHAR cmdLine[1024];
+	cmdLine[0] = L'\0';
+
 	SIZE_T attrSize = 0;
 	InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
 	LPPROC_THREAD_ATTRIBUTE_LIST attrList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, attrSize));
@@ -891,11 +1088,12 @@ static bool TermSessionStart(TermSession *s) noexcept {
 			siex.StartupInfo.cb = sizeof(siex);
 			siex.lpAttributeList = attrList;
 
-			WCHAR cmdLine[600];
-			lstrcpynW(cmdLine, TerminalGetShell(), COUNTOF(cmdLine));
+			const LPCWSTR lpszShell = (s->shell[0] != L'\0') ? s->shell : TerminalGetShell();
+			WCHAR startDir[MAX_PATH];
+			lstrcpynW(startDir, (s->startDir[0] != L'\0') ? s->startDir : WorkspaceGetFolder(), COUNTOF(startDir));
 
 			WCHAR cwd[MAX_PATH];
-			lstrcpynW(cwd, WorkspaceGetFolder(), COUNTOF(cwd));
+			lstrcpynW(cwd, startDir, COUNTOF(cwd));
 			if (cwd[0] == L'\\' && cwd[1] == L'\\') {
 				cwd[0] = L'\0';	// UNC paths cannot be a working directory
 			}
@@ -903,6 +1101,7 @@ static bool TermSessionStart(TermSession *s) noexcept {
 				GetModuleFileNameW(nullptr, cwd, COUNTOF(cwd));
 				PathRemoveFileSpecW(cwd);
 			}
+			TermBuildCmdLine(lpszShell, startDir, cmdLine, COUNTOF(cmdLine));
 
 			PROCESS_INFORMATION pi;
 			memset(&pi, 0, sizeof(pi));
@@ -928,16 +1127,60 @@ static bool TermSessionStart(TermSession *s) noexcept {
 		CloseHandle(hInW);
 		CloseHandle(hOutR);
 		s->dead = true;
+		s->failed = true;
+		WCHAR msg[1200];
+		if (UiIsChinese()) {
+			wsprintfW(msg, L"\r\n[启动失败: %s]\r\n[按 Enter 重试，Ctrl+Shift+Q 关闭此窗格]\r\n", cmdLine);
+		} else {
+			wsprintfW(msg, L"\r\n[Failed to start: %s]\r\n[Press Enter to retry, Ctrl+Shift+Q closes this pane]\r\n", cmdLine);
+		}
+		TermFeedText(s, msg);
 		return false;
 	}
 
 	s->pipeIn = hInW;
 	s->pipeOut = hOutR;
+	s->gen++;
 	InterlockedExchange(&s->stop, 0);
 	s->thread = CreateThread(nullptr, 0, TermReaderThread, s, 0, nullptr);
+	s->waitThread = CreateThread(nullptr, 0, TermWaitThread, s, 0, nullptr);
 	s->started = true;
 	s->dead = false;
 	return true;
+}
+
+// Restart a dead session in place (Enter on an exited pane): fresh grid + new shell process
+static bool TermSessionRestart(TermSession *s) noexcept {
+	if (s == nullptr) return false;
+	TermSessionStop(s);
+	s->dead = false;
+	s->failed = false;
+	const int cols = (s->cols > 0) ? s->cols : 80;
+	const int rows = (s->rows > 0) ? s->rows : 24;
+	s->cols = cols;
+	s->rows = rows;
+	s->grid.assign(static_cast<size_t>(cols) * rows, TermBlank(s));
+	s->scroll.clear();
+	s->scrollLines = 0;
+	s->viewOffset = 0;
+	s->curX = 0;
+	s->curY = 0;
+	s->wrapNext = false;
+	s->scrollTop = 0;
+	s->scrollBot = rows - 1;
+	s->cursorVisible = true;
+	s->escState = 0;
+	s->utf8Need = 0;
+	s->utf8Cp = 0;
+	s->csiN = 0;
+	s->bold = false;
+	s->curFg = gDefaultFg;
+	s->curBg = gDefaultBg;
+	const bool ok = TermSessionStart(s);
+	if (hwndTerm != nullptr) {
+		InvalidateRect(hwndTerm, nullptr, FALSE);
+	}
+	return ok;
 }
 
 // ------------------------------------------------------------------ layout
@@ -1136,14 +1379,27 @@ static const TermCell *TermDisplayRow(TermSession *s, int row) noexcept {
 }
 
 static void TermTabLabel(const TermTab *tab, WCHAR *buf, int cch) noexcept {
-	WCHAR name[MAX_PATH];
-	lstrcpynW(name, TerminalGetShell(), COUNTOF(name));
-	LPCWSTR base = PathFindFileNameW(name);
-	if (base == nullptr || *base == L'\0') base = name;
+	LPCWSTR lpszShell = TerminalGetShell();
+	if (tab != nullptr && tab->root != nullptr) {
+		PaneNode *leaf = TermFirstLeaf(tab->root);
+		TermSession *sess = (leaf != nullptr) ? TermSessionById(leaf->sessionId) : nullptr;
+		if (sess != nullptr && sess->shell[0] != L'\0') {
+			lpszShell = sess->shell;
+		}
+	}
 	WCHAR tmp[64];
-	lstrcpynW(tmp, base, COUNTOF(tmp));
-	PathRemoveExtensionW(tmp);
-	if (tmp[0] == L'\0') lstrcpynW(tmp, UiText(L"shell", L"终端"), COUNTOF(tmp));
+	TermShellBaseName(lpszShell, tmp, COUNTOF(tmp));
+	if (tmp[0] == L'\0') {
+		lstrcpynW(tmp, UiText(L"shell", L"终端"), COUNTOF(tmp));
+	}
+	if (TermIsWslShell(lpszShell)) {
+		WCHAR distro[128];
+		distro[0] = L'\0';
+		if (!TermWslDistroFromCmd(lpszShell, distro, COUNTOF(distro)) || distro[0] == L'\0') {
+			lstrcpynW(distro, TermWslDefaultDistro(), COUNTOF(distro));
+		}
+		lstrcpynW(tmp, (distro[0] != L'\0') ? distro : L"wsl", COUNTOF(tmp));
+	}
 	const int panes = TermCountLeaves(tab->root);
 	if (panes > 1) {
 		wsprintfW(buf, L"%s #%d (%d)", tmp, tab->id, panes);
@@ -1349,9 +1605,15 @@ static void TermDestroyAll() noexcept {
 	gTabs.clear();
 }
 
-static TermTab *TermMakeTab() noexcept {
+static TermTab *TermMakeTabEx(LPCWSTR lpszShell, LPCWSTR lpszDir) noexcept {
 	if (hwndTerm == nullptr) return nullptr;
 	TermSession *s = TermSessionNew();
+	if (lpszShell != nullptr && *lpszShell != L'\0') {
+		lstrcpynW(s->shell, lpszShell, COUNTOF(s->shell));
+	}
+	if (lpszDir != nullptr && *lpszDir != L'\0') {
+		lstrcpynW(s->startDir, lpszDir, COUNTOF(s->startDir));
+	}
 	TermTab *tab = new TermTab();
 	tab->id = ++gNextTabId;
 	tab->root = TermMakeLeaf(s->id);
@@ -1362,6 +1624,10 @@ static TermTab *TermMakeTab() noexcept {
 	TermSessionStart(s);
 	InvalidateRect(hwndTerm, nullptr, FALSE);
 	return tab;
+}
+
+static TermTab *TermMakeTab() noexcept {
+	return TermMakeTabEx(nullptr, nullptr);
 }
 
 static void TermCloseTabIndex(int index) noexcept {
@@ -1437,6 +1703,12 @@ static void TermSplitActive(bool vertical) noexcept {
 	if (leaf == nullptr || !leaf->leaf) return;
 
 	TermSession *ns = TermSessionNew();
+	TermSession *curSess = TermSessionById(tab->activeSessionId);
+	if (curSess != nullptr) {
+		// the new pane runs the same shell and starts in the same folder
+		lstrcpynW(ns->shell, curSess->shell, COUNTOF(ns->shell));
+		lstrcpynW(ns->startDir, curSess->startDir, COUNTOF(ns->startDir));
+	}
 	PaneNode *oldLeaf = TermMakeLeaf(leaf->sessionId);
 	oldLeaf->parent = leaf;
 	PaneNode *newLeaf = TermMakeLeaf(ns->id);
@@ -1623,6 +1895,12 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_KEYDOWN: {
 		TermSession *s = TermActiveSession();
 		if (s == nullptr) return 0;
+		if (s->dead) {
+			if (wParam == VK_RETURN) {
+				TermSessionRestart(s);	// Enter restarts an exited / failed pane
+			}
+			return 0;
+		}
 		const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
 		if (bCtrl && !bAlt) {
@@ -1697,7 +1975,7 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_CHAR: {
 		static uint32_t pendingHigh = 0;
 		TermSession *s = TermActiveSession();
-		if (s == nullptr) return 0;
+		if (s == nullptr || s->dead) return 0;
 		const uint32_t c = static_cast<uint32_t>(wParam);
 		if (c < 0x20) {
 			return 0;	// control characters are sent by WM_KEYDOWN
@@ -1735,7 +2013,12 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 
 	case WM_APP_TERM_EOF: {
 		TermSession *s = TermSessionById(static_cast<int>(wParam));
-		if (s != nullptr) s->dead = true;
+		if (s != nullptr && static_cast<int>(lParam) == s->gen && !s->dead) {
+			s->dead = true;
+			TermFeedText(s, UiText(
+				L"\r\n[Process exited. Press Enter to restart]\r\n",
+				L"\r\n[进程已退出，按 Enter 重新启动]\r\n"));
+		}
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	}
@@ -1806,7 +2089,9 @@ void TerminalSetShell(LPCWSTR lpszShell) noexcept {
 }
 
 LPCWSTR TerminalGetShell() noexcept {
-	return gShell[0] != L'\0' ? gShell : L"cmd.exe";
+	if (gShell[0] != L'\0') return gShell;
+	// no TerminalShell configured: use WSL when a distribution is installed
+	return TermHasWsl() ? L"wsl.exe" : L"cmd.exe";
 }
 
 bool TerminalIsCreated() noexcept {
@@ -1875,6 +2160,16 @@ void TerminalFocus() noexcept {
 void TerminalNewTab() noexcept {
 	if (hwndTerm == nullptr) return;
 	TermMakeTab();
+}
+
+void TerminalNewTabAt(LPCWSTR lpszDir) noexcept {
+	if (hwndTerm == nullptr) return;
+	TermMakeTabEx(nullptr, lpszDir);
+}
+
+void TerminalNewWslTab() noexcept {
+	if (hwndTerm == nullptr) return;
+	TermMakeTabEx(L"wsl.exe", nullptr);
 }
 
 void TerminalSplit(bool vertical) noexcept {

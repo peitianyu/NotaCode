@@ -1715,6 +1715,41 @@ HMODULE LoadLocalizedResourceDLL(UINT lang, LPCWSTR dllName) noexcept {
 }
 #endif // NP2_ENABLE_APP_LOCALIZATION_DLL
 
+bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept {
+	if (lpszWin == nullptr || lpszWsl == nullptr || cchWsl < 12 || lpszWin[0] == L'\0') {
+		return false;
+	}
+	WCHAR drive = lpszWin[0];
+	if (drive >= L'A' && drive <= L'Z') {
+		drive = static_cast<WCHAR>(drive - L'A' + L'a');
+	} else if (drive < L'a' || drive > L'z') {
+		return false;
+	}
+	if (lpszWin[1] != L':' || (lpszWin[2] != L'\\' && lpszWin[2] != L'/')) {
+		return false;
+	}
+	int len = 0;
+	lstrcpyW(lpszWsl, L"/mnt/");
+	len = 5;
+	lpszWsl[len++] = drive;
+	if (lpszWin[3] == L'\0') {
+		lpszWsl[len++] = L'/';
+		lpszWsl[len] = L'\0';
+		return true;
+	}
+	for (LPCWSTR p = lpszWin + 2; *p != L'\0'; p++) {
+		if (len >= cchWsl - 1) {
+			return false;
+		}
+		lpszWsl[len++] = (*p == L'\\' || *p == L'/') ? L'/' : *p;
+	}
+	while (len > 6 && lpszWsl[len - 1] == L'/') {
+		len--;
+	}
+	lpszWsl[len] = L'\0';
+	return true;
+}
+
 bool PathGetRealPath(HANDLE hFile, LPCWSTR lpszSrc, LPWSTR lpszDest) noexcept {
 	WCHAR path[8 + MAX_PATH] = L"";
 	if (IsVistaAndAbove()) {
