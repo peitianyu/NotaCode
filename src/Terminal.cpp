@@ -135,6 +135,14 @@ struct LeafRect {
 	RECT rc;
 };
 
+// divider strip between the two children of a split node
+struct SplitRect {
+	PaneNode *node;
+	RECT rc;		// the strip itself (visible handle)
+	RECT total;	// the node's whole area, for ratio math while dragging
+	bool vertical;	// true: pane divider is vertical (panes side by side)
+};
+
 struct TermIoMsg {
 	int sessionId;
 	int len;
@@ -150,6 +158,11 @@ static int gCellW, gCellH;
 static std::vector<TermSession *> gSessions;
 static std::vector<TermTab *> gTabs;
 static std::vector<LeafRect> gLeaves;
+static std::vector<SplitRect> gSplits;
+// pane divider drag state
+static PaneNode *gSplitDragNode;
+static RECT gSplitDragRect;
+static bool gSplitDragVertical;
 static int gActiveTab;
 static int gNextSessionId;
 static int gNextTabId;
@@ -1420,7 +1433,7 @@ static PaneNode *TermFindLeafBySession(PaneNode *n, int sessionId) noexcept {
 	return f != nullptr ? f : TermFindLeafBySession(n->b, sessionId);
 }
 
-static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out) noexcept {
+static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out, std::vector<SplitRect> &splits) noexcept {
 	if (n == nullptr) return;
 	if (n->leaf || n->a == nullptr || n->b == nullptr) {
 		LeafRect lr;
@@ -1447,8 +1460,17 @@ static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out) noex
 		rb.top = r.top;
 		rb.right = r.right;
 		rb.bottom = r.bottom;
-		TermLayoutNode(n->a, ra, out);
-		TermLayoutNode(n->b, rb, out);
+		SplitRect sr;
+		sr.node = n;
+		sr.total = r;
+		sr.vertical = true;
+		sr.rc.left = r.left + leftW;
+		sr.rc.top = r.top;
+		sr.rc.right = r.left + leftW + sp;
+		sr.rc.bottom = r.bottom;
+		splits.push_back(sr);
+		TermLayoutNode(n->a, ra, out, splits);
+		TermLayoutNode(n->b, rb, out, splits);
 	} else {
 		int topH = static_cast<int>((h - sp) * n->ratio);
 		if (topH < 20) topH = 20;
@@ -1464,9 +1486,30 @@ static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out) noex
 		rb.top = r.top + topH + sp;
 		rb.right = r.right;
 		rb.bottom = r.bottom;
-		TermLayoutNode(n->a, ra, out);
-		TermLayoutNode(n->b, rb, out);
+		SplitRect sr;
+		sr.node = n;
+		sr.total = r;
+		sr.vertical = false;
+		sr.rc.left = r.left;
+		sr.rc.top = r.top + topH;
+		sr.rc.right = r.right;
+		sr.rc.bottom = r.top + topH + sp;
+		splits.push_back(sr);
+		TermLayoutNode(n->a, ra, out, splits);
+		TermLayoutNode(n->b, rb, out, splits);
 	}
+}
+
+// divider under the point (with a small hit slop): index into gSplits, or -1
+static int TermSplitHitTest(int x, int y) noexcept {
+	const int slop = TermScale(2);
+	for (size_t i = 0; i < gSplits.size(); i++) {
+		const RECT &rc = gSplits[i].rc;
+		if (x >= rc.left - slop && x < rc.right + slop && y >= rc.top - slop && y < rc.bottom + slop) {
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
 }
 
 static void TermRelayout() noexcept {
@@ -1474,6 +1517,7 @@ static void TermRelayout() noexcept {
 	RECT rc;
 	GetClientRect(hwndTerm, &rc);
 	gLeaves.clear();
+	gSplits.clear();
 	const int barH = TermTabBarH();
 	const int contentW = rc.right - rc.left;
 	const int contentH = rc.bottom - rc.top - barH;
@@ -1481,7 +1525,7 @@ static void TermRelayout() noexcept {
 	TermTab *tab = TermActiveTab();
 	if (tab == nullptr || tab->root == nullptr) return;
 	RECT area = { 0, barH, contentW, rc.bottom };
-	TermLayoutNode(tab->root, area, gLeaves);
+	TermLayoutNode(tab->root, area, gLeaves, gSplits);
 	for (const LeafRect &lr : gLeaves) {
 		TermSession *s = TermSessionById(lr.node->sessionId);
 		if (s == nullptr) continue;
@@ -2191,6 +2235,28 @@ static void TermPaint(HWND hwnd) noexcept {
 				DeleteObject(hbrBorder);
 			}
 		}
+
+		// dividers between split panes: a clear bar with a handle line (draggable)
+		if (!gSplits.empty()) {
+			const COLORREF crDiv = bDark ? RGB(60, 60, 64) : RGB(214, 214, 214);
+			const COLORREF crDivLine = bDark ? RGB(118, 118, 124) : RGB(150, 150, 150);
+			for (const SplitRect &sr : gSplits) {
+				HBRUSH hbr = CreateSolidBrush(crDiv);
+				FillRect(mem, &sr.rc, hbr);
+				DeleteObject(hbr);
+				RECT line = sr.rc;
+				if (sr.vertical) {
+					line.left = (sr.rc.left + sr.rc.right) / 2;
+					line.right = line.left + 1;
+				} else {
+					line.top = (sr.rc.top + sr.rc.bottom) / 2;
+					line.bottom = line.top + 1;
+				}
+				hbr = CreateSolidBrush(crDivLine);
+				FillRect(mem, &line, hbr);
+				DeleteObject(hbr);
+			}
+		}
 	}
 
 	BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
@@ -2221,6 +2287,8 @@ static void TermCollectTabSessions(PaneNode *n, std::vector<int> &ids) noexcept 
 
 static void TermDestroyAll() noexcept {
 	gLeaves.clear();
+	gSplits.clear();
+	gSplitDragNode = nullptr;
 	gActiveTab = -1;
 	for (TermTab *tab : gTabs) {
 		std::vector<int> ids;
@@ -2485,7 +2553,16 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			POINT pt;
 			GetCursorPos(&pt);
 			ScreenToClient(hwnd, &pt);
-			SetCursor(LoadCursorW(nullptr, (pt.y < TermTabBarH()) ? IDC_ARROW : IDC_IBEAM));
+			if (pt.y < TermTabBarH()) {
+				SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+				return TRUE;
+			}
+			const int splitIndex = TermSplitHitTest(pt.x, pt.y);
+			if (splitIndex >= 0) {
+				SetCursor(LoadCursorW(nullptr, gSplits[static_cast<size_t>(splitIndex)].vertical ? IDC_SIZEWE : IDC_SIZENS));
+			} else {
+				SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+			}
 			return TRUE;
 		}
 		break;
@@ -2523,6 +2600,19 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 				}
 			}
 			return 0;
+		}
+		// drag the divider between two panes to resize them
+		{
+			const int splitIndex = TermSplitHitTest(pt.x, pt.y);
+			if (splitIndex >= 0) {
+				const SplitRect &sr = gSplits[static_cast<size_t>(splitIndex)];
+				gSplitDragNode = sr.node;
+				gSplitDragRect = sr.total;
+				gSplitDragVertical = sr.vertical;
+				SetFocus(hwnd);
+				SetCapture(hwnd);
+				return 0;
+			}
 		}
 		// click inside a pane -> focus that pane and start a text selection
 		SetFocus(hwnd);
@@ -2562,6 +2652,15 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 		pt.x = GET_X_LPARAM(lParam);
 		pt.y = GET_Y_LPARAM(lParam);
 		if (pt.y >= TermTabBarH()) {
+			const int splitIndex = TermSplitHitTest(pt.x, pt.y);
+			if (splitIndex >= 0) {
+				// double-click a divider: back to an even split
+				PaneNode *n = gSplits[static_cast<size_t>(splitIndex)].node;
+				n->ratio = 0.5f;
+				TermRelayout();
+				InvalidateRect(hwnd, nullptr, FALSE);
+				return 0;
+			}
 			int line = 0, col = 0;
 			TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
 			if (s != nullptr) {
@@ -2574,10 +2673,41 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	}
 
 	case WM_MOUSEMOVE: {
+		POINT pt;
+		pt.x = GET_X_LPARAM(lParam);
+		pt.y = GET_Y_LPARAM(lParam);
+		if (gSplitDragNode != nullptr) {
+			if ((wParam & MK_LBUTTON) == 0) {
+				gSplitDragNode = nullptr;
+				return 0;
+			}
+			const int sp = TermScale(kSplitPx);
+			float ratio = gSplitDragNode->ratio;
+			if (gSplitDragVertical) {
+				const int span = (gSplitDragRect.right - gSplitDragRect.left) - sp;
+				if (span > 40) {
+					int leftW = pt.x - gSplitDragRect.left;
+					if (leftW < 20) leftW = 20;
+					if (leftW > span - 20) leftW = span - 20;
+					ratio = static_cast<float>(leftW) / static_cast<float>(span);
+				}
+			} else {
+				const int span = (gSplitDragRect.bottom - gSplitDragRect.top) - sp;
+				if (span > 40) {
+					int topH = pt.y - gSplitDragRect.top;
+					if (topH < 20) topH = 20;
+					if (topH > span - 20) topH = span - 20;
+					ratio = static_cast<float>(topH) / static_cast<float>(span);
+				}
+			}
+			if (ratio != gSplitDragNode->ratio) {
+				gSplitDragNode->ratio = ratio;
+				TermRelayout();
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+			return 0;
+		}
 		if (gSelDragging && (wParam & MK_LBUTTON) != 0) {
-			POINT pt;
-			pt.x = GET_X_LPARAM(lParam);
-			pt.y = GET_Y_LPARAM(lParam);
 			if (pt.y < TermTabBarH()) return 0;
 			int line = 0, col = 0;
 			TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
@@ -2594,6 +2724,13 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	}
 
 	case WM_LBUTTONUP: {
+		if (gSplitDragNode != nullptr) {
+			gSplitDragNode = nullptr;
+			if (GetCapture() == hwnd) {
+				ReleaseCapture();
+			}
+			return 0;
+		}
 		if (gSelDragging) {
 			gSelDragging = false;
 			if (GetCapture() == hwnd) {
@@ -2605,6 +2742,7 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 
 	case WM_CAPTURECHANGED: {
 		gSelDragging = false;
+		gSplitDragNode = nullptr;
 		return 0;
 	}
 
