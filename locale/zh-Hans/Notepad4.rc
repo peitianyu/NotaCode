@@ -117,6 +117,7 @@ BEGIN
 		MENUITEM "打开(&O)...\tCtrl+O",				IDM_FILE_OPEN
 		MENUITEM "打开文件夹(&O)...",				IDM_FILE_OPENFOLDER
 		MENUITEM "快速打开(&Q)...\tCtrl+Alt+P",		IDM_FILE_QUICKOPEN
+		MENUITEM "资源管理器右键菜单：用 Notepad4 打开(&H)",	IDM_FILE_SHELLMENU
 		MENUITEM "保存(&S)\tCtrl+S",				IDM_FILE_SAVE
 		MENUITEM "另存为(&A)...\tF6",				IDM_FILE_SAVEAS
 		MENUITEM "保存备份(&U)",					IDM_FILE_SAVEBACKUP

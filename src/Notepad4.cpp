@@ -46,6 +46,7 @@
 #include "Search.h"
 #include "Tabs.h"
 #include "Results.h"
+#include "ShellMenu.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -189,6 +190,8 @@ int		iPrintZoom = 100;
 RECT	pageSetupMargin;
 static bool bSaveBeforeRunningTools;
 bool bOpenFolderWithMatepath;
+// Explorer context menu entries "Open with Notepad4" (ShellMenu.cpp)
+static bool bShellContextMenu;
 FileWatchingMode iFileWatchingMode;
 int iFileWatchingOption;
 bool	bResetFileWatching;
@@ -892,6 +895,11 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 		iSrcEncoding = Encoding_Match(lpEncodingArg);
 	}
 
+	// keep the Explorer context menu entries pointing at this executable
+	if (bShellContextMenu) {
+		ShellMenuInstall(true);
+	}
+
 	UpdateStatusBarCache(StatusItem_OvrMode);
 	UpdateStatusBarCache(StatusItem_Zoom);
 	bool bOpened = false;
@@ -901,13 +909,14 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 		// paint main window to avoid blank window while loading large file
 		UpdateWindow(hwnd);
 
-		// Open from Directory
+		// A folder on the command line (Explorer "Open with Notepad4" / dragging a folder)
+		// opens it as the workspace root, like VS Code's "Open with Code"
 		if (PathIsDirectory(lpFileArg)) {
-			WCHAR tchFile[MAX_PATH];
-			if (OpenFileDlg(tchFile, COUNTOF(tchFile), lpFileArg)) {
-				bOpened = FileLoad(FileLoadFlag_Default, tchFile);
-				bFileLoadCalled = true;
+			WorkspaceSetFolder(lpFileArg);
+			if (!PanelIsVisible(PanelSlot_Sidebar)) {
+				PanelToggle(PanelSlot_Sidebar, hwnd);
 			}
+			FileTreeFocus();
 		} else {
 			bOpened = FileLoad(FileLoadFlag_Default, lpFileArg);
 			bFileLoadCalled = bOpened;
@@ -1089,10 +1098,12 @@ void MsgDropFiles(HWND hwnd, UINT umsg, WPARAM wParam) {
 		}
 		//SetForegroundWindow(hwnd);
 		if (PathIsDirectory(path)) {
-			WCHAR tchFile[MAX_PATH];
-			if (OpenFileDlg(tchFile, COUNTOF(tchFile), path)) {
-				FileLoad(FileLoadFlag_Default, tchFile);
+			// dropped folder becomes the workspace root
+			WorkspaceSetFolder(path);
+			if (!PanelIsVisible(PanelSlot_Sidebar)) {
+				PanelToggle(PanelSlot_Sidebar, hwnd);
 			}
+			FileTreeFocus();
 		} else {
 			FileLoad(FileLoadFlag_Default, path);
 		}
@@ -1315,11 +1326,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				iSrcEncoding = params->iSrcEncoding;
 
 				if (PathIsDirectory(lpsz)) {
-					WCHAR tchFile[MAX_PATH];
-					bOpened = false;
-					if (OpenFileDlg(tchFile, COUNTOF(tchFile), lpsz)) {
-						bOpened = FileLoad(FileLoadFlag_Default, tchFile);
+					WorkspaceSetFolder(lpsz);
+					if (!PanelIsVisible(PanelSlot_Sidebar)) {
+						PanelToggle(PanelSlot_Sidebar, hwnd);
 					}
+					FileTreeFocus();
 				} else {
 					bOpened = FileLoad(FileLoadFlag_Default, lpsz);
 				}
@@ -2724,6 +2735,7 @@ void MsgInitMenu(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	CheckCmd(hmenu, IDM_VIEW_NOSAVEFINDREPL, bSaveFindReplace);
 	CheckCmd(hmenu, IDM_VIEW_SAVEBEFORERUNNINGTOOLS, bSaveBeforeRunningTools);
 	CheckCmd(hmenu, IDM_SET_OPEN_FOLDER_MATEPATH, bOpenFolderWithMatepath);
+	CheckCmd(hmenu, IDM_FILE_SHELLMENU, bShellContextMenu);
 
 	CheckCmd(hmenu, IDM_VIEW_CHANGENOTIFY, (iFileWatchingMode != FileWatchingMode_None));
 	CheckCmd(hmenu, IDM_SET_FILE_AUTOSAVE, (iAutoSaveOption & AutoSaveOption_Periodic) && dwAutoSavePeriod != 0);
@@ -4223,6 +4235,20 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		WorkspaceOpenFolderDlg(hwnd);
 		break;
 
+	case IDM_FILE_SHELLMENU: {
+		// Explorer right-click integration: "Open with Notepad4" for folders/drives/files
+		bShellContextMenu = !bShellContextMenu;
+		if (!ShellMenuInstall(bShellContextMenu)) {
+			bShellContextMenu = ShellMenuIsInstalled();
+			MessageBoxW(hwnd,
+				UiText(L"Failed to update the Explorer context menu (registry write failed).",
+					L"更新资源管理器右键菜单失败（写入注册表失败）。"),
+				L"Notepad4", MB_OK | MB_ICONWARNING);
+		}
+		SaveSettingsNow(false, true);
+		break;
+	}
+
 	case IDM_FILE_QUICKOPEN:
 		QuickOpenShow(hwnd);
 		break;
@@ -5605,6 +5631,7 @@ void LoadSettings() noexcept {
 
 	bSaveBeforeRunningTools = section.GetBool(L"SaveBeforeRunningTools", false);
 	bOpenFolderWithMatepath = section.GetBool(L"OpenFolderWithMatepath", true);
+	bShellContextMenu = section.GetBool(L"ShellContextMenu", true);
 
 	iValue = section.GetInt(L"FileWatchingMode", FileWatchingMode_AutoReload);
 	iFileWatchingMode = clamp(static_cast<FileWatchingMode>(iValue), FileWatchingMode_None, FileWatchingMode_AutoReload);
@@ -5876,6 +5903,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 
 	section.SetBoolEx(L"SaveBeforeRunningTools", bSaveBeforeRunningTools, false);
 	section.SetBoolEx(L"OpenFolderWithMatepath", bOpenFolderWithMatepath, true);
+	section.SetBoolEx(L"ShellContextMenu", bShellContextMenu, true);
 
 	section.SetIntEx(L"FileWatchingMode", iFileWatchingMode, FileWatchingMode_AutoReload);
 	section.SetIntEx(L"FileWatchingOption", iFileWatchingOption, FileWatchingOption_None);

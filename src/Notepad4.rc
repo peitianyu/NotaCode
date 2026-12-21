@@ -117,6 +117,7 @@ BEGIN
 		MENUITEM "&Open...\tCtrl+O",                               IDM_FILE_OPEN
 			MENUITEM "Open F&older...",                                 IDM_FILE_OPENFOLDER
 			MENUITEM "&Quick Open...\tCtrl+Alt+P",                      IDM_FILE_QUICKOPEN
+			MENUITEM "Explorer Right-click: Open with Notepad4",        IDM_FILE_SHELLMENU
 		MENUITEM "&Save\tCtrl+S",					IDM_FILE_SAVE
 		MENUITEM "Save &As...\tF6",					IDM_FILE_SAVEAS
 		MENUITEM "Save Back&up",					IDM_FILE_SAVEBACKUP
