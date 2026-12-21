@@ -126,6 +126,8 @@ struct TermTabBox {
 	RECT rc;
 	RECT rcClose;
 	bool plus;
+	bool splitV;	// split right (side by side)
+	bool splitH;	// split down (stacked)
 };
 
 struct LeafRect {
@@ -1516,7 +1518,7 @@ static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noex
 		widths[i] = w;
 		total += w;
 	}
-	const int avail = (width > plusW) ? (width - plusW) : minW;
+	const int avail = (width > plusW * 3) ? (width - plusW * 3) : minW;
 	if (n > 0 && total > avail) {
 		int per = avail / n;
 		if (per < minW) per = TermScale(32);
@@ -1533,6 +1535,8 @@ static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noex
 		TermTabBox b;
 		b.tabIndex = i;
 		b.plus = false;
+		b.splitV = false;
+		b.splitH = false;
 		b.rc.left = x;
 		b.rc.top = 0;
 		b.rc.right = x + w;
@@ -1544,15 +1548,22 @@ static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noex
 		out.push_back(b);
 		x += w;
 	}
-	TermTabBox pb;
-	pb.tabIndex = -1;
-	pb.plus = true;
-	pb.rc.left = x;
-	pb.rc.top = 0;
-	pb.rc.right = (x + plusW < width) ? (x + plusW) : width;
-	pb.rc.bottom = barH;
-	pb.rcClose = pb.rc;
-	out.push_back(pb);
+	// "+" new tab, then the two split buttons (right / down)
+	for (int k = 0; k < 3; k++) {
+		if (x >= width) break;
+		TermTabBox pb;
+		pb.tabIndex = -1;
+		pb.plus = (k == 0);
+		pb.splitV = (k == 1);
+		pb.splitH = (k == 2);
+		pb.rc.left = x;
+		pb.rc.top = 0;
+		pb.rc.right = (x + plusW < width) ? (x + plusW) : width;
+		pb.rc.bottom = barH;
+		pb.rcClose = pb.rc;
+		out.push_back(pb);
+		x += plusW;
+	}
 
 	SelectObject(hdc, hOldFont);
 }
@@ -1911,6 +1922,32 @@ static void TermTabLabel(const TermTab *tab, WCHAR *buf, int cch) noexcept {
 	(void)cch;
 }
 
+// icon for the split buttons: an outlined box cut by a vertical / horizontal line
+static void TermDrawSplitIcon(HDC hdc, const RECT &rc, bool vertical, COLORREF color) noexcept {
+	const int side = TermScale(13);
+	const int cx = (rc.left + rc.right) / 2;
+	const int cy = (rc.top + rc.bottom) / 2;
+	const RECT box = { cx - side / 2, cy - side / 2, cx - side / 2 + side, cy - side / 2 + side };
+	const HPEN hPen = CreatePen(PS_SOLID, 1, color);
+	const HGDIOBJ hOldPen = SelectObject(hdc, hPen);
+	const HGDIOBJ hOldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+	Rectangle(hdc, box.left, box.top, box.right, box.bottom);
+	RECT div = box;
+	if (vertical) {
+		div.left = (box.left + box.right) / 2;
+		div.right = div.left + 1;
+	} else {
+		div.top = (box.top + box.bottom) / 2;
+		div.bottom = div.top + 1;
+	}
+	const HBRUSH hbr = CreateSolidBrush(color);
+	FillRect(hdc, &div, hbr);
+	DeleteObject(hbr);
+	SelectObject(hdc, hOldBrush);
+	SelectObject(hdc, hOldPen);
+	DeleteObject(hPen);
+}
+
 static void TermPaint(HWND hwnd) noexcept {
 	PAINTSTRUCT ps;
 	HDC hdc = BeginPaint(hwnd, &ps);
@@ -1957,6 +1994,10 @@ static void TermPaint(HWND hwnd) noexcept {
 			SetTextColor(mem, crInactive);
 			RECT rcPlus = b.rc;
 			DrawTextW(mem, L"+", 1, &rcPlus, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			continue;
+		}
+		if (b.splitV || b.splitH) {
+			TermDrawSplitIcon(mem, b.rc, b.splitV, crInactive);
 			continue;
 		}
 		if (b.tabIndex < 0 || b.tabIndex >= static_cast<int>(gTabs.size())) continue;
@@ -2465,9 +2506,13 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 				if (pt.x >= b.rc.left && pt.x < b.rc.right) {
 					if (b.plus) {
 						TermMakeTab();
-					} else if (pt.x >= b.rcClose.left) {
+					} else if (b.splitV) {
+						TermSplitActive(true);	// side by side
+					} else if (b.splitH) {
+						TermSplitActive(false);	// stacked
+					} else if (b.tabIndex >= 0 && pt.x >= b.rcClose.left) {
 						TermCloseTabIndex(b.tabIndex);
-					} else if (gActiveTab != b.tabIndex) {
+					} else if (b.tabIndex >= 0 && gActiveTab != b.tabIndex) {
 						gActiveTab = b.tabIndex;
 						TermSelClear();
 						TermFindClear();

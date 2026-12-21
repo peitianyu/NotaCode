@@ -151,6 +151,48 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	const int slot = PanelSlotFromWindow(hwnd);
 	switch (umsg) {
+	// The splitter has no class background brush: without painting it keeps
+	// whatever pixels were on screen before (stale editor text, half glyphs
+	// next to a panel when the layout changed)
+	case WM_ERASEBKGND: {
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		const bool bDark = DarkMode_IsActive() != 0;
+		const HBRUSH hbr = CreateSolidBrush(bDark ? RGB(37, 37, 38) : GetSysColor(COLOR_BTNFACE));
+		FillRect(reinterpret_cast<HDC>(wParam), &rc, hbr);
+		DeleteObject(hbr);
+		return 1;
+	}
+
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hwnd, &ps);
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		const bool bDark = DarkMode_IsActive() != 0;
+		const HBRUSH hbr = CreateSolidBrush(bDark ? RGB(37, 37, 38) : GetSysColor(COLOR_BTNFACE));
+		FillRect(hdc, &rc, hbr);
+		DeleteObject(hbr);
+		const HBRUSH hbrLine = CreateSolidBrush(bDark ? RGB(77, 77, 82) : RGB(180, 180, 180));
+		RECT r = rc;
+		if (slot == PanelSlot_Bottom) {
+			r.top = (rc.top + rc.bottom) / 2;
+			r.bottom = r.top + 1;
+		} else {
+			r.left = (rc.left + rc.right) / 2;
+			r.right = r.left + 1;
+		}
+		FillRect(hdc, &r, hbrLine);
+		DeleteObject(hbrLine);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+
+	case WM_SIZE:
+	case WM_MOVE:
+		InvalidateRect(hwnd, nullptr, TRUE);
+		return 0;
+
 	case WM_SETCURSOR:
 		if (LOWORD(lParam) == HTCLIENT) {
 			SetCursor(LoadCursorW(nullptr, (slot == PanelSlot_Bottom) ? IDC_SIZENS : IDC_SIZEWE));
