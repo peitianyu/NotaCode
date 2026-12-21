@@ -56,6 +56,33 @@ build.bat Build x64 Release nopause
 
 其他编译器与平台见 `build/VisualStudio/build_*.bat` 与 [Wiki](https://github.com/zufuliu/notepad4/wiki/Build-Notepad4)。
 
+### AI Agent / API 配置
+
+Agent 使用内置的 hax 核心，配置保存在：
+
+- `%APPDATA%\hax\config.json` —— provider / model / base_url / api_key 等
+- `%LOCALAPPDATA%\hax\state.json` —— 交互选择记忆（不要手改）
+- 会话记录：`%LOCALAPPDATA%\hax\sessions\`
+
+`config.json` 示例（OpenAI 兼容接口）：
+
+```json
+{
+  "provider": "openai-compatible",
+  "model": "deepseek-chat",
+  "providers": {
+    "openai-compatible": {
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "sk-..."
+    }
+  }
+}
+```
+
+也支持环境变量：`HAX_PROVIDER`、`HAX_MODEL`、`HAX_API_KEY`（按 provider 也可用 `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` 等），优先级高于配置文件。
+
+Chat 面板右上角 `⋯` 可快速「打开 hax 配置文件」和「重新加载 Agent 配置」。首次打开面板或重新加载时读取配置。
+
 ---
 
 <details>

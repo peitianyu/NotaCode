@@ -181,6 +181,7 @@ struct Entry {
 	int action = 0;
 	bool active = false;
 	bool expanded = false;
+	bool collapsed = false;	// reasoning entries collapse after the turn ends
 	bool dirty = true;
 
 	std::vector<VisLine> vis;
@@ -269,9 +270,21 @@ static int g_viewH = 0;
 static int g_editH = 40;
 static int g_busyY = 0;
 
+struct SelPos {
+	int entry = -1;
+	int line = 0;
+	int ch = 0;
+};
+
+static bool g_hasSelection = false;
+static SelPos g_selAnchor;
+static SelPos g_selFocus;
+static bool g_mouseSelecting = false;
+
 // hit rectangles (computed in paint/layout)
 static RECT g_rcNew = { 0, 0, 0, 0 };
 static RECT g_rcResume = { 0, 0, 0, 0 };
+static RECT g_rcMore = { 0, 0, 0, 0 };
 static RECT g_rcSend = { 0, 0, 0, 0 };
 static RECT g_rcHeader = { 0, 0, 0, 0 };
 static RECT g_rcComposer = { 0, 0, 0, 0 };
@@ -692,6 +705,13 @@ static void HandleEvent(hax_event &ev) noexcept {
 	case HAX_EV_DONE: {
 		g_busy = false;
 		KillTimer(g_hwnd, IDT_AGENT_POLL);
+		// collapse the thinking process once the turn is over
+		for (Entry &re : g_entries) {
+			if (re.kind == K_Reasoning && !re.collapsed) {
+				re.collapsed = true;
+				re.dirty = true;
+			}
+		}
 		if (ev.sub == HAX_OUTCOME_COMPLETE) {
 			WCHAR buf[256];
 			swprintf_s(buf, COUNTOF(buf), L"✔ %s · %lld %s · %lld tokens · $%.4f",
@@ -750,6 +770,8 @@ static void ClearEntries() noexcept {
 	g_contentH = 0;
 	g_stickBottom = true;
 	g_needLayout = true;
+	g_hasSelection = false;
+	g_mouseSelecting = false;
 }
 
 static void AgentCancelInternal() noexcept {
@@ -793,6 +815,8 @@ static void SendFromComposer() noexcept {
 	e.text = utf8;
 	e.dirty = true;
 	g_stickBottom = true;
+	g_hasSelection = false;
+	g_mouseSelecting = false;
 	SetWindowTextW(g_hwndEdit, L"");
 	g_busy = true;
 	g_status = U(L"thinking…", L"思考中…");
@@ -818,6 +842,55 @@ void AgentPanelNewSession() noexcept {
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"new session", L"新会话");
 	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void OpenHaxConfig() noexcept {
+	WCHAR appData[MAX_PATH];
+	if (GetEnvironmentVariableW(L"APPDATA", appData, COUNTOF(appData)) == 0) return;
+	WCHAR dir[MAX_PATH];
+	PathCombineW(dir, appData, L"hax");
+	CreateDirectoryW(dir, nullptr);
+	WCHAR cfg[MAX_PATH];
+	PathCombineW(cfg, dir, L"config.json");
+	if (GetFileAttributesW(cfg) == INVALID_FILE_ATTRIBUTES) {
+		const char *sample =
+			"{\r\n"
+			"  \"provider\": \"openai-compatible\",\r\n"
+			"  \"model\": \"deepseek-chat\",\r\n"
+			"  \"providers\": {\r\n"
+			"    \"openai-compatible\": {\r\n"
+			"      \"base_url\": \"https://api.deepseek.com/v1\",\r\n"
+			"      \"api_key\": \"sk-REPLACE_ME\"\r\n"
+			"    }\r\n"
+			"  }\r\n"
+			"}\r\n";
+		HANDLE h = CreateFileW(cfg, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (h != INVALID_HANDLE_VALUE) {
+			DWORD written = 0;
+			WriteFile(h, sample, static_cast<DWORD>(strlen(sample)), &written, nullptr);
+			CloseHandle(h);
+		}
+	}
+	WCHAR args[MAX_PATH * 2];
+	wsprintfW(args, L"\"%s\"", cfg);
+	ShellExecuteW(g_hwnd, L"open", L"notepad.exe", args, nullptr, SW_SHOWNORMAL);
+}
+
+static void ReloadAgentConnection() noexcept;
+
+static void ShowMoreMenu() noexcept {
+	HMENU menu = CreatePopupMenu();
+	if (menu == nullptr) return;
+	const std::wstring openLabel = U(L"Open hax config (config.json)", L"打开 hax 配置文件 (config.json)");
+	const std::wstring reloadLabel = U(L"Reload agent config", L"重新加载 Agent 配置");
+	AppendMenuW(menu, MF_STRING, 1, openLabel.c_str());
+	AppendMenuW(menu, MF_STRING, 2, reloadLabel.c_str());
+	POINT pt;
+	GetCursorPos(&pt);
+	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
+	DestroyMenu(menu);
+	if (cmd == 1) OpenHaxConfig();
+	else if (cmd == 2) ReloadAgentConnection();
 }
 
 static void ResumeLastSession() noexcept {
@@ -995,8 +1068,15 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 		BuildAssistantVis(e, contentW);
 		break;
 	case K_Reasoning: {
-		std::wstring wide = Utf8ToWide(e.text);
-		AddWrappedLines(e.vis, wide, ST_MUTED, bodyMaxW);
+		VisLine header;
+		header.text = (e.collapsed ? L"▸ " : L"▾ ");
+		header.text += U(L"Reasoning", L"思考过程");
+		header.style = ST_MUTED;
+		e.vis.push_back(header);
+		if (!e.collapsed) {
+			std::wstring wide = Utf8ToWide(e.text);
+			AddWrappedLines(e.vis, wide, ST_MUTED, bodyMaxW);
+		}
 		break;
 	}
 	case K_Note:
@@ -1162,6 +1242,209 @@ static void DrawCenteredText(HDC dc, HFONT font, COLORREF color, const RECT &r, 
 	SelectObject(dc, oldFont);
 }
 
+//----------------------------------------------------------------------
+// text selection / copy
+//----------------------------------------------------------------------
+
+static int SelPosCompare(const SelPos &a, const SelPos &b) noexcept {
+	if (a.entry != b.entry) return a.entry < b.entry ? -1 : 1;
+	if (a.line != b.line) return a.line < b.line ? -1 : 1;
+	if (a.ch != b.ch) return a.ch < b.ch ? -1 : 1;
+	return 0;
+}
+
+static void SelectionOrdered(SelPos &a, SelPos &b) noexcept {
+	a = g_selAnchor;
+	b = g_selFocus;
+	if (SelPosCompare(a, b) > 0) {
+		const SelPos tmp = a;
+		a = b;
+		b = tmp;
+	}
+}
+
+// Intersect the current selection with one visual line. Returns false when
+// the line is not selected; otherwise [startCh, endCh) are byte-safe indices.
+static bool SelectionRangeForLine(int ei, int li, int len, int &startCh, int &endCh) noexcept {
+	if (!g_hasSelection) return false;
+	SelPos s, t;
+	SelectionOrdered(s, t);
+	if (s.entry < 0 || t.entry < 0) return false;
+	if (ei < s.entry || ei > t.entry) return false;
+	if (s.entry == t.entry) {
+		if (li < s.line || li > t.line) return false;
+		startCh = (li == s.line) ? s.ch : 0;
+		endCh = (li == t.line) ? t.ch : len;
+	} else if (ei == s.entry) {
+		if (li < s.line) return false;
+		startCh = (li == s.line) ? s.ch : 0;
+		endCh = len;
+	} else if (ei == t.entry) {
+		if (li > t.line) return false;
+		startCh = 0;
+		endCh = (li == t.line) ? t.ch : len;
+	} else {
+		startCh = 0;
+		endCh = len;
+	}
+	if (startCh < 0) startCh = 0;
+	if (endCh > len) endCh = len;
+	return startCh < endCh;
+}
+
+static void DrawSelectionForLine(HDC dc, int ei, int li, const VisLine &vl, int oy, COLORREF color) noexcept {
+	if (!g_hasSelection || vl.text.empty()) return;
+	int a = 0, b = 0;
+	const int len = static_cast<int>(vl.text.size());
+	if (!SelectionRangeForLine(ei, li, len, a, b)) return;
+	const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, vl.style));
+	SIZE s1 = { 0, 0 }, s2 = { 0, 0 };
+	if (a > 0) GetTextExtentPoint32W(dc, vl.text.c_str(), a, &s1);
+	GetTextExtentPoint32W(dc, vl.text.c_str(), b, &s2);
+	SelectObject(dc, oldFont);
+	RECT r = { vl.x + s1.cx, oy + vl.y, vl.x + s2.cx, oy + vl.y + (vl.h > 0 ? vl.h : g_fonts.hUI) };
+	const HBRUSH br = CreateSolidBrush(color);
+	FillRect(dc, &r, br);
+	DeleteObject(br);
+}
+
+static std::wstring BuildSelectedText(bool all) noexcept {
+	SelPos s, t;
+	if (all) {
+		s = { -1, 0, 0 };
+		t = { -1, 0, 0 };
+		for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
+			const Entry &e = g_entries[static_cast<size_t>(ei)];
+			if (e.vis.empty()) continue;
+			if (s.entry < 0) s = { ei, 0, 0 };
+			const int last = static_cast<int>(e.vis.size()) - 1;
+			t = { ei, last, static_cast<int>(e.vis[static_cast<size_t>(last)].text.size()) };
+		}
+		if (s.entry < 0) return std::wstring();
+	} else {
+		if (!g_hasSelection) return std::wstring();
+		SelectionOrdered(s, t);
+	}
+
+	std::wstring out;
+	bool firstLine = true;
+	for (int ei = s.entry; ei <= t.entry && ei < static_cast<int>(g_entries.size()); ++ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
+			const VisLine &vl = e.vis[static_cast<size_t>(li)];
+			const int len = static_cast<int>(vl.text.size());
+			int a = 0, b = len;
+			if (!all && !SelectionRangeForLine(ei, li, len, a, b)) continue;
+			if (!firstLine) out += L"\r\n";
+			out += vl.text.substr(static_cast<size_t>(a), static_cast<size_t>(b - a));
+			firstLine = false;
+		}
+	}
+	return out;
+}
+
+static bool CopyToClipboard(const std::wstring &text) noexcept {
+	if (text.empty()) return false;
+	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+	if (hMem == nullptr) return false;
+	void *dst = GlobalLock(hMem);
+	if (dst == nullptr) {
+		GlobalFree(hMem);
+		return false;
+	}
+	memcpy(dst, text.c_str(), bytes);
+	GlobalUnlock(hMem);
+	if (!OpenClipboard(g_hwnd)) {
+		GlobalFree(hMem);
+		return false;
+	}
+	EmptyClipboard();
+	const bool ok = SetClipboardData(CF_UNICODETEXT, hMem) != nullptr;
+	CloseClipboard();
+	if (!ok) GlobalFree(hMem);
+	return ok;
+}
+
+static void CopySelection(bool all) noexcept {
+	const std::wstring text = BuildSelectedText(all);
+	if (!text.empty()) {
+		CopyToClipboard(text);
+	}
+}
+
+static void SelectAllText() noexcept {
+	g_hasSelection = false;
+	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		if (e.vis.empty()) continue;
+		if (!g_hasSelection) {
+			g_selAnchor = { ei, 0, 0 };
+			g_hasSelection = true;
+		}
+		const int last = static_cast<int>(e.vis.size()) - 1;
+		g_selFocus = { ei, last, static_cast<int>(e.vis[static_cast<size_t>(last)].text.size()) };
+	}
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
+	if (g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(rc.bottom);
+	if (yClient < headerH || yClient >= compTop) return false;
+	const int cy = yClient - headerH + g_scrollY;
+	EnsureFonts();
+
+	int firstEntry = -1, firstLine = -1;
+	int lastEntry = -1, lastLine = -1;
+	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
+			if (firstEntry < 0) { firstEntry = ei; firstLine = li; }
+			lastEntry = ei;
+			lastLine = li;
+		}
+		const int bottom = e.top + e.height;
+		if (cy >= e.top && cy < bottom && !e.vis.empty()) {
+			int bestLine = 0;
+			int bestDist = 0x7FFFFFFF;
+			for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
+				const VisLine &vl = e.vis[static_cast<size_t>(li)];
+				const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
+				if (cy >= vl.y && cy < vl.y + lh) { bestLine = li; bestDist = 0; break; }
+				const int dist = cy < vl.y ? vl.y - cy : cy - (vl.y + lh);
+				if (dist < bestDist) { bestDist = dist; bestLine = li; }
+			}
+			const VisLine &vl = e.vis[static_cast<size_t>(bestLine)];
+			const int len = static_cast<int>(vl.text.size());
+			int ch = len;
+			const HGDIOBJ oldFont = SelectObject(g_layoutDC, FontForStyle(g_fonts, vl.style));
+			for (int i = 0; i < len; ++i) {
+				SIZE s0 = { 0, 0 }, s1 = { 0, 0 };
+				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), i, &s0);
+				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), i + 1, &s1);
+				const int mid = vl.x + (s0.cx + s1.cx) / 2;
+				if (x < mid) { ch = i; break; }
+			}
+			SelectObject(g_layoutDC, oldFont);
+			out = { ei, bestLine, ch };
+			return true;
+		}
+	}
+	// click above/below the messages: clamp to the document start/end so drags work
+	if (firstEntry < 0) return false;
+	if (cy < g_entries[static_cast<size_t>(firstEntry)].top) {
+		out = { firstEntry, firstLine < 0 ? 0 : firstLine, 0 };
+	} else {
+		const int len = static_cast<int>(g_entries[static_cast<size_t>(lastEntry)].vis[static_cast<size_t>(lastLine)].text.size());
+		out = { lastEntry, lastLine, len };
+	}
+	return true;
+}
+
 static void PaintAgent(HDC hdc) noexcept {
 	EnsureFonts();
 	if (g_needLayout) {
@@ -1200,11 +1483,16 @@ static void PaintAgent(HDC hdc) noexcept {
 		DeleteObject(brLine);
 
 		const int btn = AgentScale(28);
-		g_rcNew = { w - pad - btn, AgentScale(12), w - pad, AgentScale(12) + btn };
+		int right = w - pad;
+		g_rcNew = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
+		right -= btn + AgentScale(6);
 		g_rcResume = { 0, 0, 0, 0 };
 		if (g_canResume && !g_busy) {
-			g_rcResume = { g_rcNew.left - AgentScale(6) - btn, g_rcNew.top, g_rcNew.left - AgentScale(6), g_rcNew.bottom };
+			g_rcResume = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
+			right -= btn + AgentScale(6);
 		}
+		g_rcMore = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
+		right -= btn + AgentScale(6);
 
 		// title
 		{
@@ -1220,7 +1508,7 @@ static void PaintAgent(HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.muted);
-			RECT mr = { pad, AgentScale(26), (g_rcResume.left != 0 ? g_rcResume.left : g_rcNew.left) - AgentScale(6), headerH - AgentScale(4) };
+			RECT mr = { pad, AgentScale(26), g_rcMore.left - AgentScale(6), headerH - AgentScale(4) };
 			DrawTextW(mem, g_model.c_str(), -1, &mr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
@@ -1231,6 +1519,7 @@ static void PaintAgent(HDC hdc) noexcept {
 		};
 		drawHeaderBtn(g_rcNew, L"+");
 		if (g_rcResume.left != 0) drawHeaderBtn(g_rcResume, L"↺");
+		drawHeaderBtn(g_rcMore, L"⋯");
 	}
 
 	// ---------------- messages ----------------
@@ -1255,18 +1544,24 @@ static void PaintAgent(HDC hdc) noexcept {
 		SelectObject(mem, oldFont);
 	}
 
-	for (const Entry &e : g_entries) {
-		const int top = e.top - g_scrollY;
+	const int oy = headerH - g_scrollY;
+	const COLORREF selColor = DarkMode_IsActive() ? RGB(58, 94, 140) : RGB(190, 215, 255);
+
+	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		const int top = oy + e.top;
 		const int bottom = top + e.height;
 		if (bottom < headerH - 2 || top > compTop + 2) continue;
 
 		if (e.kind == K_User) {
 			RECT br = e.bubble;
-			OffsetRect(&br, 0, -g_scrollY);
+			OffsetRect(&br, 0, oy);
 			FillRoundRect(mem, br, AgentScale(10), pal.bubbleBg, pal.bubbleBg, false);
-			for (const VisLine &vl : e.vis) {
+			for (size_t li = 0; li < e.vis.size(); ++li) {
+				const VisLine &vl = e.vis[li];
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
 				DrawLineText(mem, FontForStyle(g_fonts, ST_BODY), pal.bubbleText, view,
-					vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+					vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		} else if (e.kind == K_Tool) {
 			RECT card = { AgentScale(10), top, w - AgentScale(10), top + e.height };
@@ -1291,32 +1586,36 @@ static void PaintAgent(HDC hdc) noexcept {
 			SelectObject(mem, oldFont);
 			DrawLineText(mem, g_fonts.smallFont, stColor, view, w - AgentScale(14) - sz.cx, top + AgentScale(7), st);
 			// expanded details
-			for (const VisLine &vl : e.vis) {
-				COLORREF col = vl.style == ST_TOOLOUT ? pal.muted : pal.text;
+			for (size_t li = 0; li < e.vis.size(); ++li) {
+				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_CODE_PAD) continue;
-				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
+				COLORREF col = vl.style == ST_TOOLOUT ? pal.muted : pal.text;
+				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		} else {
-			for (const VisLine &vl : e.vis) {
+			for (size_t li = 0; li < e.vis.size(); ++li) {
+				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
-					RECT cr = { AgentScale(10), vl.y - g_scrollY, w - AgentScale(10), vl.y - g_scrollY + vl.h };
+					RECT cr = { AgentScale(10), oy + vl.y, w - AgentScale(10), oy + vl.y + vl.h };
 					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
 					FillRect(mem, &cr, brCode);
 					DeleteObject(brCode);
 				}
 				if (vl.text.empty()) continue;
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
 				HFONT font = FontForStyle(g_fonts, vl.style);
 				COLORREF color = pal.text;
 				if (vl.style == ST_MUTED) color = pal.muted;
 				else if (vl.style == ST_ERROR) color = pal.error;
 				else if (vl.style == ST_CODE || vl.style == ST_TOOLOUT) color = pal.codeText;
-				DrawLineText(mem, font, color, view, vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+				DrawLineText(mem, font, color, view, vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		}
 	}
 
 	if (g_busy) {
-		const int y = g_busyY - g_scrollY;
+		const int y = oy + g_busyY;
 		const DWORD tick = GetTickCount();
 		const int dots = static_cast<int>((tick / 350) % 4);
 		std::wstring txt = U(L"Thinking", L"正在思考");
@@ -1395,18 +1694,39 @@ static void ScrollBy(int delta) noexcept {
 	}
 }
 
-static void ToggleToolAt(int mouseY) noexcept {
-	const int y = mouseY + g_scrollY;
-	for (Entry &e : g_entries) {
-		if (e.kind != K_Tool) continue;
-		if (y >= e.top && y < e.top + AgentScale(30)) {
-			e.expanded = !e.expanded;
-			e.dirty = true;
-			g_needLayout = true;
-			InvalidateRect(g_hwnd, nullptr, FALSE);
-			return;
+// Toggle a tool card header or a reasoning block header. Returns true when
+// the click was consumed (so it does not start a text selection).
+static bool ToggleHeaderAt(int mouseY) noexcept {
+	if (g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int yClient = mouseY;
+	const int y = yClient - HeaderHeight() + g_scrollY;
+	for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
+		Entry &e = g_entries[static_cast<size_t>(i)];
+		if (e.kind == K_Tool) {
+			if (y >= e.top && y < e.top + AgentScale(30)) {
+				e.expanded = !e.expanded;
+				e.dirty = true;
+				g_needLayout = true;
+				g_hasSelection = false;
+				InvalidateRect(g_hwnd, nullptr, FALSE);
+				return true;
+			}
+		} else if (e.kind == K_Reasoning) {
+			const int headH = e.vis.empty() ? e.height : (e.vis[0].h > 0 ? e.vis[0].h : AgentScale(18));
+			if (y >= e.top && y < e.top + headH) {
+				e.collapsed = !e.collapsed;
+				e.dirty = true;
+				g_needLayout = true;
+				g_hasSelection = false;
+				InvalidateRect(g_hwnd, nullptr, FALSE);
+				return true;
+			}
 		}
 	}
+	UNREFERENCED_PARAMETER(rc);
+	return false;
 }
 
 //----------------------------------------------------------------------
@@ -1593,6 +1913,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			ResumeLastSession();
 			return 0;
 		}
+		if (PtInRect(&g_rcMore, pt)) {
+			ShowMoreMenu();
+			return 0;
+		}
 		if (PtInRect(&g_rcSend, pt)) {
 			if (g_busy) {
 				AgentCancelInternal();
@@ -1603,10 +1927,96 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		}
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		if (pt.y > HeaderHeight() && pt.y < ComposerTop(rc.bottom)) {
-			ToggleToolAt(pt.y);
+		const int headerH = HeaderHeight();
+		const int compTop = ComposerTop(rc.bottom);
+		if (pt.y >= headerH && pt.y < compTop) {
+			SetFocus(hwnd);
+			if (ToggleHeaderAt(pt.y)) return 0;
+			SelPos pos;
+			if (HitTestText(pt.x, pt.y, pos)) {
+				g_selAnchor = pos;
+				g_selFocus = pos;
+				g_hasSelection = true;
+				g_mouseSelecting = true;
+				SetCapture(hwnd);
+			} else {
+				g_hasSelection = false;
+				g_mouseSelecting = false;
+			}
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
 		}
 		if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
+		return 0;
+	}
+
+	case WM_MOUSEMOVE: {
+		if (!g_mouseSelecting) break;
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		const int headerH = HeaderHeight();
+		const int compTop = ComposerTop(rc.bottom);
+		const int x = GET_X_LPARAM(lParam);
+		const int y = GET_Y_LPARAM(lParam);
+		const int yClamped = ClampI(y, headerH, compTop - 1);
+		SelPos pos;
+		if (HitTestText(x, yClamped, pos) && SelPosCompare(pos, g_selFocus) != 0) {
+			g_selFocus = pos;
+			g_stickBottom = false;
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		if (y < headerH + AgentScale(14)) {
+			ScrollBy(-AgentScale(22));
+		} else if (y > compTop - AgentScale(14)) {
+			ScrollBy(AgentScale(22));
+		}
+		return 0;
+	}
+
+	case WM_LBUTTONUP:
+		if (g_mouseSelecting) {
+			g_mouseSelecting = false;
+			ReleaseCapture();
+		}
+		return 0;
+
+	case WM_CAPTURECHANGED:
+		g_mouseSelecting = false;
+		return 0;
+
+	case WM_KEYDOWN:
+		if (GetKeyState(VK_CONTROL) & 0x8000) {
+			if (wParam == 'C') {
+				CopySelection(false);
+				return 0;
+			}
+			if (wParam == 'A') {
+				SelectAllText();
+				return 0;
+			}
+		}
+		break;
+
+	case WM_COPY:
+		CopySelection(false);
+		return 0;
+
+	case WM_RBUTTONUP: {
+		HMENU menu = CreatePopupMenu();
+		if (menu == nullptr) return 0;
+		const std::wstring copyLabel = U(L"Copy", L"复制");
+		const std::wstring copyAllLabel = U(L"Copy All", L"复制全部");
+		const std::wstring selectAllLabel = U(L"Select All", L"全选");
+		AppendMenuW(menu, MF_STRING | (g_hasSelection ? 0U : MF_GRAYED), 1, copyLabel.c_str());
+		AppendMenuW(menu, MF_STRING, 2, copyAllLabel.c_str());
+		AppendMenuW(menu, MF_STRING, 3, selectAllLabel.c_str());
+		POINT pt;
+		GetCursorPos(&pt);
+		const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+		DestroyMenu(menu);
+		if (cmd == 1) CopySelection(false);
+		else if (cmd == 2) CopySelection(true);
+		else if (cmd == 3) SelectAllText();
 		return 0;
 	}
 
@@ -1618,10 +2028,6 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			return 0;
 		}
 		break;
-
-	case WM_SETFOCUS:
-		if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
-		return 0;
 
 	case WM_DESTROY:
 		KillTimer(hwnd, IDT_AGENT_POLL);
@@ -1670,6 +2076,33 @@ void AgentPanelShow(HWND hwndMain) noexcept {
 	EnsureInit();
 	PositionEdit();
 	g_needLayout = true;
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void ReloadAgentConnection() noexcept {
+	if (g_hwnd == nullptr) return;
+	if (g_busy) {
+		AddNoteText(U(L"Agent is busy: wait or stop first.", L"Agent 正在运行：请等它结束或先停止。"), false);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	KillTimer(g_hwnd, IDT_AGENT_POLL);
+	if (g_inited && g_hax.shutdown != nullptr) {
+		g_hax.shutdown();
+	}
+	g_inited = false;
+	g_initFailed = false;
+	g_busy = false;
+	g_canResume = false;
+	g_status.clear();
+	g_model.clear();
+	g_agentCwd.clear();
+	g_hax.tried = false;
+	ClearEntries();
+	EnsureInit();
+	if (g_inited) {
+		g_status = U(L"config reloaded", L"配置已重新加载");
+	}
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
