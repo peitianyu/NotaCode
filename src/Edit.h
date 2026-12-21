@@ -311,6 +311,7 @@ struct EditMarkAll {
 	bool pending;
 	bool ignoreSelectionUpdate;
 	bool bookmarkForFindAll;
+	bool collectResults;		// feed the search results panel (Find All)
 	UINT markFlag;
 	int incrementSize;			// increment search size
 	Sci_Position textLength;	// length for pszText

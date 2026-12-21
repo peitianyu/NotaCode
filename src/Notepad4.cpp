@@ -38,6 +38,14 @@
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"
+#include "Panel.h"
+#include "Workspace.h"
+#include "FileTree.h"
+#include "Terminal.h"
+#include "QuickOpen.h"
+#include "Search.h"
+#include "Tabs.h"
+#include "Results.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -458,7 +466,7 @@ static void DispatchMessageMain(MSG *msg) noexcept {
 		}
 	}
 
-	if (!TranslateAccelerator(hwndMain, hAccMain, msg)) {
+	if (TerminalEatsKey(msg) || QuickOpenEatsKey(msg) || SearchEatsKey(msg) || !TranslateAccelerator(hwndMain, hAccMain, msg)) {
 		TranslateMessage(msg);
 		DispatchMessage(msg);
 	}
@@ -1037,7 +1045,7 @@ static inline void NP2RestoreWind(HWND hwnd) noexcept {
 }
 
 static inline void ExitApplication(HWND hwnd) {
-	if (FileSave(FileSaveFlag_Ask)) {
+	if (TabsSaveAllOnExit() && FileSave(FileSaveFlag_Ask)) {
 		DestroyWindow(hwnd);
 	}
 }
@@ -1668,9 +1676,11 @@ void UpdateWindowTitle() noexcept {
 	lstrcat(szTitle, szAppName);
 
 	SetWindowText(hwndMain, szTitle);
+	TabsRefresh();
 }
 
-static inline void UpdateDocumentModificationStatus() noexcept {
+static inline void UpdateDocumentModificationStatus
+() noexcept {
 	UpdateWindowTitle();
 	UpdateToolbar();
 }
@@ -1884,6 +1894,17 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 
 	// Create Toolbar and Statusbar
 	CreateBars(hwnd, hInstance);
+
+	// Create docked panel host: sidebar / bottom / chat slot
+	PanelCreate(hwnd);
+	FileTreeCreate(hwnd);
+	WorkspaceRefreshUI();
+	if (PanelIsVisible(PanelSlot_Bottom)) {
+		TerminalCreate(hwnd);
+	}
+
+	TabsInit(hwnd);
+	ResultsInit(hwnd);
 
 	// Window Initialization
 
@@ -2134,15 +2155,14 @@ void MsgThemeChanged(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 //
 //
 void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
-	UNREFERENCED_PARAMETER(hwnd);
 	if (wParam == SIZE_MINIMIZED) {
 		return;
 	}
 
-	constexpr int x = 0;
+	int x = 0;
 	int y = 0;
 
-	const int cx = LOWORD(lParam);
+	int cx = LOWORD(lParam);
 	int cy = HIWORD(lParam);
 
 	if (bShowToolbar) {
@@ -2171,6 +2191,42 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 		RECT rc;
 		GetWindowRect(hwndStatus, &rc);
 		cy -= (rc.bottom - rc.top);
+	}
+
+	// docked panels (sidebar / bottom / chat) shrink the edit area
+	PanelLayout(hwnd, &x, &y, &cx, &cy);
+
+	// search results panel sits at the bottom of the editor area
+	{
+		int resH = ResultsHeight();
+		if (resH > 0) {
+			const int minEditor = MulDiv(120, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+			const int maxH = cy - minEditor;
+			if (maxH <= 0) {
+				resH = 0;
+			} else if (resH > maxH) {
+				resH = maxH;
+			}
+		} else {
+			resH = 0;
+		}
+		if (resH > 0) {
+			cy -= resH;
+			ResultsLayout(x, y + cy, cx, resH);
+		} else if (ResultsIsVisible()) {
+			ResultsLayout(x, y + cy, cx, 0);
+		}
+	}
+
+	// document tab bar above the editor
+	if (TabsIsShown()) {
+		const int cyTabs = TabsBarHeight();
+		TabsBarLayout(x, y, cx);
+		y += cyTabs;
+		cy -= cyTabs;
+		if (cy < 0) {
+			cy = 0;
+		}
 	}
 
 	SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2204,6 +2260,18 @@ void UpdateStatusBarCache(int item) noexcept {
 		wsprintf(cachedStatusItem.tchZoom, L"%i%%", iZoomLevel);
 		break;
 	}
+}
+
+bool UiIsChinese() noexcept {
+#if NP2_ENABLE_APP_LOCALIZATION_DLL
+	LANGID lang = uiLanguage;
+	if (lang == LANG_USER_DEFAULT) {
+		lang = GetUserDefaultUILanguage();
+	}
+	return PRIMARYLANGID(lang) == LANG_CHINESE && !IsChineseTraditionalSubLang(SUBLANGID(lang));
+#else
+	return false;
+#endif
 }
 
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
@@ -2595,6 +2663,12 @@ void MsgInitMenu(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	CheckCmd(hmenu, IDM_VIEW_USE_LARGE_TOOLBAR, iAutoScaleToolbar > USER_DEFAULT_SCREEN_DPI);
 #endif
 	CheckCmd(hmenu, IDM_VIEW_STATUSBAR, bShowStatusbar);
+	CheckCmd(hmenu, IDM_VIEW_SIDEBAR, PanelIsVisible(PanelSlot_Sidebar));
+	CheckCmd(hmenu, IDM_VIEW_BOTTOMPANEL, PanelIsVisible(PanelSlot_Bottom));
+	CheckCmd(hmenu, IDM_VIEW_CHAT, PanelIsVisible(PanelSlot_Chat));
+	CheckCmd(hmenu, IDM_VIEW_TABBAR, TabsIsShown());
+	CheckCmd(hmenu, IDM_VIEW_RESULTS, ResultsIsVisible());
+	DisableCmd(hmenu, IDM_VIEW_CHAT, true);	// reserved for P7: needs hax_core.dll
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	CheckMenuRadioItem(hmenu, IDM_LANG_USER_DEFAULT, IDM_LANG_LAST_LANGUAGE, languageMenu, MF_BYCOMMAND);
 #endif
@@ -4135,6 +4209,86 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		break;
 #endif
 
+	case IDM_FILE_OPENFOLDER:
+		WorkspaceOpenFolderDlg(hwnd);
+		break;
+
+	case IDM_FILE_QUICKOPEN:
+		QuickOpenShow(hwnd);
+		break;
+
+	case IDM_FILE_SEARCH:
+		SearchShow(hwnd);
+		break;
+
+	case IDM_TERM_NEW:
+	case IDM_TERM_SPLIT_RIGHT:
+	case IDM_TERM_SPLIT_DOWN: {
+		if (!PanelIsVisible(PanelSlot_Bottom)) {
+			PanelSetVisible(PanelSlot_Bottom, true);
+			SendWMSize(hwnd);
+		}
+		if (!TerminalIsCreated()) {
+			TerminalCreate(hwnd);
+		} else if (LOWORD(wParam) == IDM_TERM_NEW) {
+			TerminalNewTab();
+		} else {
+			TerminalSplit(LOWORD(wParam) != IDM_TERM_SPLIT_DOWN);
+		}
+		TerminalFocus();
+	}
+	break;
+
+	case IDM_TERM_CLOSE:
+		TerminalCloseActive();
+		break;
+
+	case IDM_TERM_NEXT:
+		TerminalNext();
+		break;
+
+	case IDM_FILE_CLOSE:
+		TabsCloseCurrent();
+		if (hwndEdit != nullptr) {
+			SetFocus(hwndEdit);
+		}
+		break;
+
+	case IDM_TAB_NEXT:
+		TabsNext();
+		break;
+
+	case IDM_TAB_PREV:
+		TabsPrev();
+		break;
+
+	case IDM_VIEW_TABBAR:
+		TabsSetShown(!TabsIsShown());
+		break;
+
+	case IDM_VIEW_RESULTS:
+		ResultsToggle();
+		break;
+
+	case IDM_VIEW_SIDEBAR:
+		PanelToggle(PanelSlot_Sidebar, hwnd);
+		if (PanelIsVisible(PanelSlot_Sidebar)) {
+			FileTreeFocus();
+		}
+		break;
+
+	case IDM_VIEW_BOTTOMPANEL:
+		PanelToggle(PanelSlot_Bottom, hwnd);
+		if (PanelIsVisible(PanelSlot_Bottom)) {
+			TerminalCreate(hwnd);
+			TerminalFocus();
+		}
+		break;
+
+	case IDM_VIEW_CHAT:
+		PanelToggle(PanelSlot_Chat, hwnd);
+		break;
+
 	case IDM_VIEW_STATUSBAR:
 		bShowStatusbar = !bShowStatusbar;
 		if (bShowStatusbar) {
@@ -5348,6 +5502,16 @@ void LoadSettings() noexcept {
 	bShowToolbar = section.GetBool(L"ShowToolbar", true);
 	iAutoScaleToolbar = section.GetInt(L"AutoScaleToolbar", USER_DEFAULT_SCREEN_DPI);
 	bShowStatusbar = section.GetBool(L"ShowStatusbar", true);
+	TabsSetShown(section.GetBool(L"ShowTabs", true));
+
+	PanelSetVisible(PanelSlot_Sidebar, section.GetBool(L"SidebarVisible", false));
+	PanelSetSize(PanelSlot_Sidebar, clamp(section.GetInt(L"SidebarWidth", 260), 80, 2000));
+	PanelSetVisible(PanelSlot_Bottom, section.GetBool(L"BottomPanelVisible", false));
+	PanelSetSize(PanelSlot_Bottom, clamp(section.GetInt(L"BottomPanelHeight", 200), 60, 2000));
+	PanelSetVisible(PanelSlot_Chat, section.GetBool(L"ChatVisible", false));
+	PanelSetSize(PanelSlot_Chat, clamp(section.GetInt(L"ChatWidth", 380), 160, 2000));
+	WorkspaceLoad(section.GetValue(L"WorkspaceFolder"));
+	TerminalSetShell(section.GetValue(L"TerminalShell"));
 
 	iValue = section.GetInt(L"FullScreenMode", FullScreenMode_Default);
 	iFullScreenMode = iValue;
@@ -5586,6 +5750,15 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"ShowToolbar", bShowToolbar, true);
 	section.SetIntEx(L"AutoScaleToolbar", iAutoScaleToolbar, USER_DEFAULT_SCREEN_DPI);
 	section.SetBoolEx(L"ShowStatusbar", bShowStatusbar, true);
+	section.SetBoolEx(L"ShowTabs", TabsIsShown(), true);
+	section.SetBoolEx(L"SidebarVisible", PanelIsVisible(PanelSlot_Sidebar), false);
+	section.SetIntEx(L"SidebarWidth", PanelGetSize(PanelSlot_Sidebar), 260);
+	section.SetBoolEx(L"BottomPanelVisible", PanelIsVisible(PanelSlot_Bottom), false);
+	section.SetIntEx(L"BottomPanelHeight", PanelGetSize(PanelSlot_Bottom), 200);
+	section.SetBoolEx(L"ChatVisible", PanelIsVisible(PanelSlot_Chat), false);
+	section.SetIntEx(L"ChatWidth", PanelGetSize(PanelSlot_Chat), 380);
+	section.SetString(L"WorkspaceFolder", WorkspaceGetFolder());
+	section.SetStringEx(L"TerminalShell", TerminalGetShell(), L"cmd.exe");
 	section.SetIntEx(L"FullScreenMode", iFullScreenMode, FullScreenMode_Default);
 
 	SaveIniSection(INI_SECTION_NAME_SETTINGS, pIniSectionBuf);
@@ -6788,6 +6961,10 @@ bool FileIO(bool fLoad, LPWSTR pszFile, FileSaveFlag flag, EditFileIOStatus &sta
 //
 //
 bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
+	if (TabsIsEnabled() && !(loadFlag & FileLoadFlag_Reload)) {
+		// each tab keeps its own modification state, no cross-tab save prompt
+		loadFlag = static_cast<FileLoadFlag>(loadFlag | FileLoadFlag_DontSave);
+	}
 	WCHAR tchPath[MAX_PATH];
 	SetStrEmpty(tchPath);
 	bool fSuccess = false;
@@ -6826,6 +7003,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 	}
 
 	if (loadFlag & FileLoadFlag_New) {
+		TabsBeforeNewDocument();
 		SetStrEmpty(szCurFile);
 		SetDlgItemText(hwndMain, IDC_FILENAME, szCurFile);
 		if (!keepTitleExcerpt) {
@@ -6853,6 +7031,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 			iFileWatchingMode = FileWatchingMode_None;
 		}
 		InstallFileWatching(true);
+		TabsRefresh();
 		return true;
 	}
 
@@ -6884,6 +7063,12 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 	}
 	GetLongPathName(pszFile, pszFile, COUNTOF(szFile));
 	PathGetLnkPath(pszFile, pszFile);
+
+	if (TabsIsEnabled() && !(loadFlag & FileLoadFlag_Reload)) {
+		if (TabsBeforeOpenFile(pszFile)) {
+			return true;	// already open in another tab, just switched
+		}
+	}
 
 	EditFileIOStatus status{};
 	status.iEncoding = iCurrentEncoding;
@@ -7031,6 +7216,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		// notify binary file opened in read only mode
 		if (status.bBinaryFile) {
 			ShowNotificationMessage(SC_NOTIFICATIONPOSITION_BOTTOMRIGHT, IDS_BINARY_FILE_OPENED);
+			TabsRefresh();
 			return fSuccess;
 		}
 		// Show inconsistent line endings warning
@@ -7050,12 +7236,14 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		MsgBoxLastError(MB_OK, IDS_ERR_LOADFILE, pszFile);
 	}
 
+	TabsRefresh();
 	return fSuccess;
 }
 
 //=============================================================================
 //
 // FileSave()
+//
 //
 //
 bool FileSave(FileSaveFlag saveFlag) {
@@ -7291,6 +7479,8 @@ void SetupInitialOpenSaveDir(wchar_t (&tchInitialDir)[MAX_PATH], LPCWSTR lpstrIn
 	} else if (StrNotEmpty(szCurFile)) {
 		lstrcpy(tchInitialDir, szCurFile);
 		PathRemoveFileSpec(tchInitialDir);
+	} else if (StrNotEmpty(WorkspaceGetFolder())) {
+		lstrcpy(tchInitialDir, WorkspaceGetFolder());
 	} else if (StrNotEmpty(tchDefaultDir)) {
 		if (!ExpandEnvironmentStringsEx(tchDefaultDir, tchInitialDir)) {
 			lstrcpy(tchInitialDir, tchDefaultDir);
@@ -8272,4 +8462,85 @@ void AutoSave_DoWork(FileSaveFlag saveFlag) noexcept {
 	} else {
 		DeleteFile(tchPath);
 	}
+}
+
+//=============================================================================
+//
+// Tabs bridge: expose the static document state to Tabs.cpp
+//
+void TabBridgeCapture(TabDocState *st) noexcept {
+	st->doc = reinterpret_cast<HANDLE>(SendMessageW(hwndEdit, SCI_GETDOCPOINTER, 0, 0));
+	lstrcpynW(st->file, szCurFile, COUNTOF(st->file));
+	lstrcpynW(st->excerpt, szTitleExcerpt, COUNTOF(st->excerpt));
+	st->encoding = iCurrentEncoding;
+	st->originalEncoding = iOriginalEncoding;
+	st->eolMode = iCurrentEOLMode;
+	st->lexLangIndex = np2LexLangIndex;
+	st->lexer = pLexCurrent;
+	st->fv = fvCurFile;
+	st->cursorPos = static_cast<int>(SciCall_GetCurrentPos());
+	st->anchorPos = static_cast<int>(SciCall_GetAnchor());
+	st->firstVisibleLine = static_cast<int>(SciCall_GetFirstVisibleLine());
+	st->xOffset = SciCall_GetXOffset();
+	st->modified = IsDocumentModified();
+	st->readOnlyFile = bReadOnlyFile;
+	st->readOnlyMode = bReadOnlyMode;
+}
+
+LPCWSTR TabBridgeCurrentFile() noexcept {
+	return szCurFile;
+}
+
+void TabBridgeResetToNew() noexcept {
+	SetStrEmpty(szCurFile);
+	SetDlgItemText(hwndMain, IDC_FILENAME, szCurFile);
+	SetStrEmpty(szTitleExcerpt);
+	fvCurFile.Init(nullptr, 0);
+	bDocumentModified = false;
+	bReadOnlyFile = false;
+	bReadOnlyMode = false;
+	iCurrentEOLMode = GetScintillaEOLMode(iDefaultEOLMode);
+	SciCall_SetEOLMode(iCurrentEOLMode);
+	iCurrentEncoding = iDefaultEncoding;
+	iOriginalEncoding = iCurrentEncoding;
+	SciCall_SetCodePage((iCurrentEncoding == CPI_DEFAULT) ? iDefaultCodePage : SC_CP_UTF8);
+	SciCall_SetReadOnly(false);
+	Style_SetLexer(nullptr, true);
+}
+
+void TabBridgeActivate(const TabDocState *st) noexcept {
+	SciCall_SetDocPointer(st->doc);
+
+	lstrcpy(szCurFile, st->file);
+	lstrcpy(szTitleExcerpt, st->excerpt);
+	iCurrentEncoding = st->encoding;
+	iOriginalEncoding = st->originalEncoding;
+	iCurrentEOLMode = st->eolMode;
+	fvCurFile = st->fv;
+	pLexCurrent = static_cast<PEDITLEXER>(const_cast<void *>(st->lexer));
+	np2LexLangIndex = st->lexLangIndex;
+	bDocumentModified = st->modified;
+	bReadOnlyFile = st->readOnlyFile;
+	bReadOnlyMode = st->readOnlyMode;
+	SetDlgItemText(hwndMain, IDC_FILENAME, szCurFile);
+
+	SciCall_SetCodePage((iCurrentEncoding == CPI_DEFAULT) ? iDefaultCodePage : SC_CP_UTF8);
+	SciCall_SetEOLMode(iCurrentEOLMode);
+	SciCall_SetReadOnly(bReadOnlyMode);
+	Style_SetLexer(pLexCurrent, false);
+	fvCurFile.Apply();
+	UpdateLineNumberWidth();
+
+	SciCall_SetSel(st->anchorPos, st->cursorPos);
+	SciCall_EnsureVisible(SciCall_LineFromPosition(st->cursorPos));
+	const Sci_Line iNewTop = SciCall_GetFirstVisibleLine();
+	SciCall_LineScroll(0, st->firstVisibleLine - iNewTop);
+	SciCall_SetXOffset(st->xOffset);
+
+	if (bResetFileWatching) {
+		iFileWatchingMode = FileWatchingMode_None;
+	}
+	InstallFileWatching(false);
+	UpdateDocumentModificationStatus();
+	UpdateStatusbar();
 }

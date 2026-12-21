@@ -1135,6 +1135,13 @@ constexpr bool IsChineseTraditionalSubLang(UINT subLang) noexcept {
 		|| subLang == SUBLANG_CHINESE_MACAU;
 }
 
+// true when the UI language is Simplified Chinese, for built-in captions of
+// the panel modules (which are not part of the resource DLL)
+bool UiIsChinese() noexcept;
+inline LPCWSTR UiText(LPCWSTR pszEnglish, LPCWSTR pszChinese) noexcept {
+	return UiIsChinese() ? pszChinese : pszEnglish;
+}
+
 inline int GetString(UINT uID, LPWSTR lpBuffer, int cchBufferMax) noexcept {
 	return LoadString(g_hInstance, uID, lpBuffer, cchBufferMax);
 }

@@ -747,6 +747,24 @@
 #define IDM_TRAY_RESTORE				40540
 #define IDM_TRAY_EXIT					40541
 
+#define IDM_VIEW_SIDEBAR				40542	// Alt+Shift+E
+#define IDM_VIEW_BOTTOMPANEL			40543	// Ctrl+`
+#define IDM_VIEW_CHAT					40544	// Ctrl+Alt+A
+#define IDM_FILE_OPENFOLDER				40545
+
+#define IDM_TERM_NEW					40546	// Ctrl+Shift+`
+#define IDM_TERM_SPLIT_RIGHT			40547	// Ctrl+Shift+5
+#define IDM_TERM_SPLIT_DOWN				40548	// Alt+Shift+Plus
+#define IDM_TERM_CLOSE					40549	// Ctrl+Shift+Q
+#define IDM_TERM_NEXT					40590	// Ctrl+Alt+L
+#define IDM_FILE_QUICKOPEN				40591	// Ctrl+Alt+P
+#define IDM_FILE_CLOSE					40592	// Ctrl+Shift+F4
+#define IDM_TAB_NEXT					40593	// Ctrl+PgDn
+#define IDM_TAB_PREV					40594	// Ctrl+PgUp
+#define IDM_VIEW_TABBAR					40595
+#define IDM_FILE_SEARCH					40596	// Alt+Shift+F
+#define IDM_VIEW_RESULTS				40597
+
 #define CMD_ESCAPE						40550	// Esc					None/Min To Tray/Exit
 #define CMD_SHIFTESC					40551	// Shift+Esc			Exit
 #define CMD_CTRLENTER					40552	// Ctrl+Shift+Enter		Newline with toggled auto indent setting

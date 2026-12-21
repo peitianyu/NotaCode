@@ -1,0 +1,10 @@
+// This file is part of Notepad4.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// FileTree.h - lazy-loading folder tree for the sidebar panel (M2)
+//======================================================================
+#pragma once
+
+void FileTreeCreate(HWND hwndMain) noexcept;	// creates the tree inside PanelSlot_Sidebar
+void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept;
+void FileTreeFocus() noexcept;

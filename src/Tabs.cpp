@@ -1,0 +1,470 @@
+// This file is part of Notepad4.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// Tabs.cpp - lightweight document tabs (P8)
+//
+// A tab bar is drawn above the editor. Each tab owns a Scintilla document
+// plus a snapshot of the globals Notepad4 keeps per document.
+//======================================================================
+#include <windows.h>
+#include <windowsx.h>
+#include <shlwapi.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <uxtheme.h>
+#include <vector>
+#include "SciCall.h"
+#include "config.h"
+#include "Helpers.h"
+#include "DarkMode.h"
+#include "Notepad4.h"
+#include "Edit.h"
+#include "Styles.h"
+#include "Tabs.h"
+
+#define TABBAR_CLASS_NAME	L"NP4TabBar"
+
+extern HWND hwndMain;
+extern HWND hwndEdit;
+
+static const int kTabBarHeight = 26;		// px at 96 DPI
+static const int kTabMinWidth = 90;
+static const int kTabMaxWidth = 220;
+static const int kTabPadding = 10;
+static const int kTabCloseWidth = 18;
+
+static HWND hwndTabBar;
+static std::vector<TabDocState> g_tabs;
+static std::vector<RECT> g_tabRects;
+static int g_active = -1;
+static bool g_bTabBarShown = true;
+
+static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+
+static int TabScale(int v) noexcept {
+	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+}
+
+static bool TabsIsBlankTab(const TabDocState *st) noexcept {
+	return st->file[0] == L'\0' && st->excerpt[0] == L'\0' && !st->modified;
+}
+
+static void TabsSyncActive() noexcept {
+	if (g_active >= 0 && g_active < static_cast<int>(g_tabs.size())) {
+		TabBridgeCapture(&g_tabs[g_active]);
+	}
+}
+
+static void TabTitleOf(const TabDocState *st, WCHAR *pszTitle, int cchTitle) noexcept {
+	LPCWSTR name = UiText(L"Untitled", L"未命名");
+	if (st->file[0] != L'\0') {
+		LPCWSTR base = PathFindFileNameW(st->file);
+		name = (base != nullptr && *base != L'\0') ? base : st->file;
+	}
+	if (st->modified) {
+		wsprintfW(pszTitle, L"*%s", name);
+	} else {
+		lstrcpynW(pszTitle, name, cchTitle);
+	}
+}
+
+static void TabsRegisterClass() noexcept {
+	static bool bRegistered = false;
+	if (bRegistered) {
+		return;
+	}
+	WNDCLASSEXW wc;
+	ZeroMemory(&wc, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.hInstance = GetModuleHandleW(nullptr);
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.lpfnWndProc = TabBarWndProc;
+	wc.lpszClassName = TABBAR_CLASS_NAME;
+	RegisterClassExW(&wc);
+	bRegistered = true;
+}
+
+// Create a blank tab: new Scintilla document + fresh globals.
+static bool TabsCreateBlankTab() noexcept {
+	HANDLE hDoc = reinterpret_cast<HANDLE>(SendMessageW(hwndEdit, SCI_CREATEDOCUMENT, 0, SC_DOCUMENTOPTION_DEFAULT));
+	if (hDoc == nullptr) {
+		return false;
+	}
+	// SetDocPointer() adds a reference, the creator reference stays with the tab.
+	SciCall_SetDocPointer(hDoc);
+	TabBridgeResetToNew();
+
+	TabDocState st;
+	ZeroMemory(&st, sizeof(st));
+	TabBridgeCapture(&st);
+	g_tabs.push_back(st);
+	g_active = static_cast<int>(g_tabs.size()) - 1;
+	TabsRefresh();
+	return true;
+}
+
+static void TabsSwitchTo(int index) noexcept {
+	if (index < 0 || index >= static_cast<int>(g_tabs.size()) || index == g_active) {
+		return;
+	}
+	if (g_active >= 0) {
+		TabBridgeCapture(&g_tabs[g_active]);
+	}
+	g_active = index;
+	TabBridgeActivate(&g_tabs[g_active]);
+	TabsRefresh();
+}
+
+static bool TabsCloseAt(int index) noexcept {
+	if (index < 0 || index >= static_cast<int>(g_tabs.size())) {
+		return false;
+	}
+	if (index != g_active) {
+		TabsSwitchTo(index);
+	}
+	return TabsCloseCurrent();
+}
+
+static int TabHitTest(int x, bool *pbClose) noexcept {
+	if (pbClose != nullptr) {
+		*pbClose = false;
+	}
+	const int closeWidth = TabScale(kTabCloseWidth);
+	for (size_t i = 0; i < g_tabRects.size(); i++) {
+		if (x >= g_tabRects[i].left && x < g_tabRects[i].right) {
+			if (pbClose != nullptr && x >= g_tabRects[i].right - closeWidth) {
+				*pbClose = true;
+			}
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	switch (umsg) {
+	case WM_ERASEBKGND:
+		return 1;
+
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hwnd, &ps);
+		RECT rcClient;
+		GetClientRect(hwnd, &rcClient);
+
+		TabsSyncActive();
+
+		const bool bDark = DarkMode_IsActive() != 0;
+		const COLORREF crBack = bDark ? RGB(45, 45, 48) : RGB(236, 236, 236);
+		const COLORREF crActiveBack = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
+		const COLORREF crText = bDark ? RGB(225, 225, 225) : RGB(30, 30, 30);
+		const COLORREF crInactiveText = bDark ? RGB(140, 140, 140) : RGB(110, 110, 110);
+		const COLORREF crLine = bDark ? RGB(63, 63, 70) : RGB(200, 200, 200);
+
+		const HBRUSH hbrBack = CreateSolidBrush(crBack);
+		FillRect(hdc, &rcClient, hbrBack);
+		DeleteObject(hbrBack);
+
+		const HGDIOBJ hOldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+		SetBkMode(hdc, TRANSPARENT);
+
+		g_tabRects.clear();
+		int x = 0;
+		const int tabH = rcClient.bottom;
+		for (size_t i = 0; i < g_tabs.size(); i++) {
+			WCHAR szTitle[128];
+			TabTitleOf(&g_tabs[i], szTitle, COUNTOF(szTitle));
+			SIZE szText;
+			GetTextExtentPoint32W(hdc, szTitle, lstrlenW(szTitle), &szText);
+			int w = szText.cx + TabScale(kTabPadding * 2 + kTabCloseWidth);
+			if (w < TabScale(kTabMinWidth)) {
+				w = TabScale(kTabMinWidth);
+			}
+			if (w > TabScale(kTabMaxWidth)) {
+				w = TabScale(kTabMaxWidth);
+			}
+			if (x + w > rcClient.right) {
+				w = rcClient.right - x;
+			}
+			if (w <= 0) {
+				break;
+			}
+			RECT rcTab = { x, 0, x + w, tabH };
+			const bool bActive = (static_cast<int>(i) == g_active);
+
+			const HBRUSH hbr = CreateSolidBrush(bActive ? crActiveBack : crBack);
+			FillRect(hdc, &rcTab, hbr);
+			DeleteObject(hbr);
+
+			SetTextColor(hdc, bActive ? crText : crInactiveText);
+			RECT rcText = rcTab;
+			rcText.left += TabScale(kTabPadding);
+			rcText.right -= TabScale(kTabCloseWidth);
+			DrawTextW(hdc, szTitle, -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+			RECT rcClose = rcTab;
+			rcClose.left = rcTab.right - TabScale(kTabCloseWidth);
+			DrawTextW(hdc, L"\x00D7", 1, &rcClose, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+			g_tabRects.push_back(rcTab);
+			x += w;
+		}
+
+		// bottom border line
+		RECT rcBottom = { 0, rcClient.bottom - 1, rcClient.right, rcClient.bottom };
+		const HBRUSH hbrLine = CreateSolidBrush(crLine);
+		FillRect(hdc, &rcBottom, hbrLine);
+		DeleteObject(hbrLine);
+
+		SelectObject(hdc, hOldFont);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+
+	case WM_LBUTTONDOWN: {
+		const int x = GET_X_LPARAM(lParam);
+		bool bClose = false;
+		const int index = TabHitTest(x, &bClose);
+		if (index >= 0) {
+			if (bClose) {
+				TabsCloseAt(index);
+			} else {
+				TabsSwitchTo(index);
+			}
+			if (hwndEdit != nullptr) {
+				SetFocus(hwndEdit);
+			}
+		}
+		return 0;
+	}
+
+	case WM_MBUTTONDOWN: {
+		const int x = GET_X_LPARAM(lParam);
+		const int index = TabHitTest(x, nullptr);
+		if (index >= 0) {
+			TabsCloseAt(index);
+			if (hwndEdit != nullptr) {
+				SetFocus(hwndEdit);
+			}
+		}
+		return 0;
+	}
+
+	default:
+		break;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+bool TabsIsEnabled() noexcept {
+	return hwndTabBar != nullptr;
+}
+
+int TabsCount() noexcept {
+	return static_cast<int>(g_tabs.size());
+}
+
+void TabsInit(HWND hwndParent) noexcept {
+	if (hwndTabBar != nullptr) {
+		return;
+	}
+	TabsRegisterClass();
+	hwndTabBar = CreateWindowExW(0, TABBAR_CLASS_NAME, nullptr,
+		WS_CHILD | WS_CLIPSIBLINGS | (g_bTabBarShown ? WS_VISIBLE : 0),
+		0, 0, 0, 0, hwndParent,
+		reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7A20)),
+		GetModuleHandleW(nullptr), nullptr);
+	if (hwndTabBar == nullptr) {
+		return;
+	}
+
+	// the first tab takes the document created by EditCreate()
+	TabDocState st;
+	ZeroMemory(&st, sizeof(st));
+	TabBridgeCapture(&st);
+	// own a reference so the document survives when the tab is not active
+	SendMessageW(hwndEdit, SCI_ADDREFDOCUMENT, 0, reinterpret_cast<LPARAM>(st.doc));
+	g_tabs.push_back(st);
+	g_active = 0;
+}
+
+bool TabsIsShown() noexcept {
+	return g_bTabBarShown;
+}
+
+void TabsSetShown(bool bShow) noexcept {
+	g_bTabBarShown = bShow;
+	if (hwndTabBar != nullptr) {
+		ShowWindow(hwndTabBar, bShow ? SW_SHOWNA : SW_HIDE);
+		if (hwndMain != nullptr) {
+			SendWMSize(hwndMain);
+		}
+	}
+}
+
+int TabsBarHeight() noexcept {
+	return (g_bTabBarShown && hwndTabBar != nullptr) ? TabScale(kTabBarHeight) : 0;
+}
+
+void TabsBarLayout(int x, int y, int cx) noexcept {
+	if (hwndTabBar != nullptr) {
+		const int h = TabScale(kTabBarHeight);
+		SetWindowPos(hwndTabBar, nullptr, x, y, (cx > 0) ? cx : 0, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+}
+
+void TabsRefresh() noexcept {
+	if (hwndTabBar != nullptr) {
+		InvalidateRect(hwndTabBar, nullptr, TRUE);
+	}
+}
+
+void TabsBeforeNewDocument() noexcept {
+	if (!TabsIsEnabled()) {
+		return;
+	}
+	TabsSyncActive();
+	if (g_active >= 0 && TabsIsBlankTab(&g_tabs[g_active])) {
+		return;	// reuse the blank tab
+	}
+	TabsCreateBlankTab();
+}
+
+bool TabsBeforeOpenFile(LPCWSTR path) noexcept {
+	if (!TabsIsEnabled() || path == nullptr || *path == L'\0') {
+		return false;
+	}
+	TabsSyncActive();
+	for (int i = 0; i < static_cast<int>(g_tabs.size()); i++) {
+		if (g_tabs[i].file[0] != L'\0' && _wcsicmp(g_tabs[i].file, path) == 0) {
+			TabsSwitchTo(i);
+			return true;	// already open, just activate it
+		}
+	}
+	if (g_active >= 0 && TabsIsBlankTab(&g_tabs[g_active])) {
+		return false;	// reuse the blank tab
+	}
+	TabsCreateBlankTab();
+	return false;
+}
+
+bool TabsCloseCurrent() noexcept {
+	if (!TabsIsEnabled() || g_active < 0 || g_active >= static_cast<int>(g_tabs.size())) {
+		return false;
+	}
+	TabsSyncActive();
+	if (g_tabs[g_active].modified) {
+		if (!FileSave(FileSaveFlag_Ask)) {
+			return false;	// cancelled by the user
+		}
+		TabsSyncActive();
+	}
+
+	HANDLE hDoc = g_tabs[g_active].doc;
+	const int oldActive = g_active;
+	g_tabs.erase(g_tabs.begin() + g_active);
+
+	if (g_tabs.empty()) {
+		g_active = -1;
+		TabsCreateBlankTab();
+	} else {
+		int next = oldActive;
+		if (next >= static_cast<int>(g_tabs.size())) {
+			next = static_cast<int>(g_tabs.size()) - 1;
+		}
+		g_active = next;
+		TabBridgeActivate(&g_tabs[g_active]);
+	}
+	SciCall_ReleaseDocument(hDoc);
+	TabsRefresh();
+	return true;
+}
+
+void TabsNext() noexcept {
+	if (g_tabs.size() < 2) {
+		return;
+	}
+	TabsSyncActive();
+	TabsSwitchTo((g_active + 1) % static_cast<int>(g_tabs.size()));
+}
+
+void TabsPrev() noexcept {
+	if (g_tabs.size() < 2) {
+		return;
+	}
+	TabsSyncActive();
+	int next = g_active - 1;
+	if (next < 0) {
+		next = static_cast<int>(g_tabs.size()) - 1;
+	}
+	TabsSwitchTo(next);
+}
+
+int TabsGetOpenDocs(TabOpenDoc *out, int maxCount) noexcept {
+	if (out == nullptr || maxCount <= 0 || !TabsIsEnabled()) {
+		return 0;
+	}
+	TabsSyncActive();
+	int n = 0;
+	auto add = [&](int i) {
+		if (n >= maxCount || i < 0 || i >= static_cast<int>(g_tabs.size())) {
+			return;
+		}
+		out[n].doc = g_tabs[i].doc;
+		lstrcpynW(out[n].file, g_tabs[i].file, COUNTOF(out[n].file));
+		out[n].active = (i == g_active);
+		n++;
+	};
+	add(g_active);
+	for (int i = 0; i < static_cast<int>(g_tabs.size()); i++) {
+		if (i != g_active) {
+			add(i);
+		}
+	}
+	return n;
+}
+
+bool TabsActivateDoc(HANDLE doc) noexcept {
+	if (!TabsIsEnabled() || doc == nullptr) {
+		return false;
+	}
+	TabsSyncActive();
+	for (int i = 0; i < static_cast<int>(g_tabs.size()); i++) {
+		if (g_tabs[i].doc == doc) {
+			if (i != g_active) {
+				TabsSwitchTo(i);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+bool TabsSaveAllOnExit() noexcept {
+	if (!TabsIsEnabled() || g_tabs.empty()) {
+		return true;
+	}
+	TabsSyncActive();
+	const int original = g_active;
+	for (int i = 0; i < static_cast<int>(g_tabs.size()); i++) {
+		if (!g_tabs[i].modified) {
+			continue;
+		}
+		if (i != g_active) {
+			TabsSwitchTo(i);
+		}
+		if (!FileSave(FileSaveFlag_Ask)) {
+			if (g_active != original) {
+				TabsSwitchTo(original);
+			}
+			return false;
+		}
+	}
+	if (g_active != original) {
+		TabsSwitchTo(original);
+	}
+	return true;
+}

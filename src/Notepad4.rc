@@ -114,11 +114,14 @@ BEGIN
 	BEGIN
 		MENUITEM "&New\tCtrl+N",					IDM_FILE_NEW
 		MENUITEM "New &Window\tAlt+N",				IDM_FILE_NEWWINDOW
-		MENUITEM "&Open...\tCtrl+O",				IDM_FILE_OPEN
+		MENUITEM "&Open...\tCtrl+O",                               IDM_FILE_OPEN
+			MENUITEM "Open F&older...",                                 IDM_FILE_OPENFOLDER
+			MENUITEM "&Quick Open...\tCtrl+Alt+P",                      IDM_FILE_QUICKOPEN
 		MENUITEM "&Save\tCtrl+S",					IDM_FILE_SAVE
 		MENUITEM "Save &As...\tF6",					IDM_FILE_SAVEAS
 		MENUITEM "Save Back&up",					IDM_FILE_SAVEBACKUP
 		MENUITEM "Save Cop&y...\tCtrl+F6",			IDM_FILE_SAVECOPY
+		MENUITEM "&Close Tab\tCtrl+Shift+F4",			IDM_FILE_CLOSE
 		MENUITEM "Save with O&riginal Time",			IDM_FILE_SAVEORIGINALTIMESTAMP
 		MENUITEM SEPARATOR
 		POPUP "File &Mode"
@@ -366,6 +369,7 @@ BEGIN
 		MENUITEM "Find &Previous\tShift+F3",		IDM_EDIT_FINDPREV
 		MENUITEM "R&eplace...\tCtrl+H",				IDM_EDIT_REPLACE
 		MENUITEM "Repl&ace Next\tF4",				IDM_EDIT_REPLACENEXT
+		MENUITEM "Search in Open &Files...\tAlt+Shift+F",	IDM_FILE_SEARCH
 		MENUITEM SEPARATOR
 		MENUITEM "Find Matching &Brace\tCtrl+B",				IDM_EDIT_FINDMATCHINGBRACE
 		MENUITEM "Select to Matching B&race\tCtrl+Shift+B",		IDM_EDIT_SELTOMATCHINGBRACE
@@ -607,6 +611,11 @@ BEGIN
 			MENUITEM "Use Lar&ge Toolbar",			IDM_VIEW_USE_LARGE_TOOLBAR
 #endif
 			MENUITEM "Show Stat&usbar\tShift+F11",	IDM_VIEW_STATUSBAR
+			MENUITEM "Show Side&bar\tAlt+Shift+E",	IDM_VIEW_SIDEBAR
+			MENUITEM "Show Bottom &Panel\tCtrl+`",	IDM_VIEW_BOTTOMPANEL
+			MENUITEM "Show &Chat Panel\tCtrl+Alt+A",	IDM_VIEW_CHAT
+		MENUITEM "Show Tab &Bar",			IDM_VIEW_TABBAR
+		MENUITEM "Show Search &Results",	IDM_VIEW_RESULTS
 			MENUITEM SEPARATOR
 			MENUITEM "&Transparent Mode\tCtrl+0",	IDM_VIEW_TRANSPARENT
 			MENUITEM "Transparent on Los&ing Focus",IDM_VIEW_TRANSPARENT_INACTIVE
@@ -973,6 +982,20 @@ BEGIN
     VK_F11,         IDM_VIEW_TOOLBAR,           VIRTKEY, CONTROL, NOINVERT
     VK_F11,         IDM_VIEW_MENU,              VIRTKEY, ALT, NOINVERT
     VK_F11,         IDM_VIEW_STATUSBAR,         VIRTKEY, SHIFT, NOINVERT
+    "E",            IDM_VIEW_SIDEBAR,           VIRTKEY, ALT, SHIFT, NOINVERT
+    VK_OEM_3,       IDM_VIEW_BOTTOMPANEL,       VIRTKEY, CONTROL, NOINVERT
+    "A",            IDM_VIEW_CHAT,              VIRTKEY, CONTROL, ALT, NOINVERT
+    VK_OEM_3,       IDM_TERM_NEW,               VIRTKEY, CONTROL, SHIFT, NOINVERT
+    "5",            IDM_TERM_SPLIT_RIGHT,       VIRTKEY, CONTROL, SHIFT, NOINVERT
+    VK_ADD,         IDM_TERM_SPLIT_DOWN,        VIRTKEY, ALT, SHIFT, NOINVERT
+    VK_SUBTRACT,    IDM_TERM_SPLIT_RIGHT,       VIRTKEY, ALT, SHIFT, NOINVERT
+    "Q",            IDM_TERM_CLOSE,             VIRTKEY, CONTROL, SHIFT, NOINVERT
+    "L",            IDM_TERM_NEXT,              VIRTKEY, CONTROL, ALT, NOINVERT
+    "F",            IDM_FILE_SEARCH,            VIRTKEY, ALT, SHIFT, NOINVERT
+    "P",            IDM_FILE_QUICKOPEN,         VIRTKEY, CONTROL, ALT, NOINVERT
+    VK_F4,          IDM_FILE_CLOSE,             VIRTKEY, CONTROL, SHIFT, NOINVERT
+    VK_NEXT,        IDM_TAB_NEXT,               VIRTKEY, CONTROL, NOINVERT
+    VK_PRIOR,       IDM_TAB_PREV,               VIRTKEY, CONTROL, NOINVERT
     VK_F12,         IDM_VIEW_SCHEME,            VIRTKEY, NOINVERT
     VK_F12,         IDM_VIEW_SCHEME_CONFIG,     VIRTKEY, CONTROL, NOINVERT
     VK_F12,         IDM_VIEW_DEFAULT_CODE_FONT, VIRTKEY, ALT, NOINVERT
