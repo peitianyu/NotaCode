@@ -597,6 +597,7 @@
     <ClCompile Include="..\..\src\Results.cpp" />
     <ClCompile Include="..\..\src\Tabs.cpp" />
     <ClCompile Include="..\..\src\Update.cpp" />
+    <ClCompile Include="..\..\src\AgentPanel.cpp" />
     <ClCompile Include="..\..\src\Dlapi.cpp" />
     <ClCompile Include="..\..\src\Edit.cpp" />
     <ClCompile Include="..\..\src\EditAutoC.cpp" />
@@ -771,6 +772,7 @@
     <ClInclude Include="..\..\src\Results.h" />
     <ClInclude Include="..\..\src\Tabs.h" />
     <ClInclude Include="..\..\src\Update.h" />
+    <ClInclude Include="..\..\src\AgentPanel.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />
     <ClInclude Include="..\..\src\EditLexer.h" />
@@ -782,6 +784,7 @@
     <ClInclude Include="..\..\src\SciCall.h" />
     <ClInclude Include="..\..\src\Styles.h" />
     <ClInclude Include="..\..\src\Version.h" />
+    <ClInclude Include="..\..\src\HaxHost\hax_api.h" />
     <ClInclude Include="..\..\src\VersionRev.h" />
   </ItemGroup>
   <ItemGroup>

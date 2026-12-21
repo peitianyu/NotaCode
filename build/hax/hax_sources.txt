@@ -1,0 +1,136 @@
+# hax_core.dll 的源清单（MinGW gcc 编译）
+# hax 库保留集 + 宿主层 + jansson
+# paths are relative to the repository root
+
+# ---- hax core ----
+3rd/hax/src/agent_core.c
+3rd/hax/src/agent_env.c
+3rd/hax/src/agent_loop.c
+3rd/hax/src/agent_stats.c
+3rd/hax/src/agent_stream.c
+3rd/hax/src/agent_tool.c
+3rd/hax/src/agent_usage.c
+3rd/hax/src/buf.c
+3rd/hax/src/catalog.c
+3rd/hax/src/compact.c
+3rd/hax/src/compact_text.c
+3rd/hax/src/config.c
+3rd/hax/src/cred_store.c
+3rd/hax/src/diag.c
+3rd/hax/src/effort.c
+3rd/hax/src/file_mention.c
+3rd/hax/src/item.c
+3rd/hax/src/model_meta.c
+3rd/hax/src/model_sort.c
+3rd/hax/src/provider.c
+3rd/hax/src/session.c
+3rd/hax/src/tool_schema.c
+3rd/hax/src/trace.c
+3rd/hax/src/turn.c
+3rd/hax/src/xalloc.c
+
+# ---- providers ----
+3rd/hax/src/providers/anthropic_body.c
+3rd/hax/src/providers/anthropic_events.c
+3rd/hax/src/providers/anthropic_models.c
+3rd/hax/src/providers/chat_body.c
+3rd/hax/src/providers/chat_events.c
+3rd/hax/src/providers/codex.c
+3rd/hax/src/providers/codex_auth.c
+3rd/hax/src/providers/codex_settings.c
+3rd/hax/src/providers/deepseek.c
+3rd/hax/src/providers/http_provider.c
+3rd/hax/src/providers/llamacpp.c
+3rd/hax/src/providers/mock.c
+3rd/hax/src/providers/openai_models.c
+3rd/hax/src/providers/opencode.c
+3rd/hax/src/providers/openrouter.c
+3rd/hax/src/providers/provider_config.c
+3rd/hax/src/providers/registry.c
+3rd/hax/src/providers/responses_body.c
+3rd/hax/src/providers/responses_events.c
+3rd/hax/src/providers/stream_retry.c
+3rd/hax/src/providers/usage_fetch.c
+3rd/hax/src/providers/wire.c
+
+# ---- render / terminal pure functions ----
+3rd/hax/src/render/ctrl_strip.c
+3rd/hax/src/terminal/width.c
+
+# ---- system ----
+3rd/hax/src/system/bg_job.c
+3rd/hax/src/system/browser.c
+3rd/hax/src/system/clock.c
+3rd/hax/src/system/fd.c
+3rd/hax/src/system/fs.c
+3rd/hax/src/system/git.c
+3rd/hax/src/system/locale.c
+3rd/hax/src/system/os.c
+3rd/hax/src/system/path.c
+3rd/hax/src/system/rand.c
+3rd/hax/src/system/tempfiles.c
+3rd/hax/win/hax_win_compat.c
+3rd/hax/win/spawn_win.c
+3rd/hax/win/keepawake_win.c
+
+# ---- text ----
+3rd/hax/src/text/base64.c
+3rd/hax/src/text/completion.c
+3rd/hax/src/text/diff.c
+3rd/hax/src/text/display_safe.c
+3rd/hax/src/text/fmt.c
+3rd/hax/src/text/frontmatter.c
+3rd/hax/src/text/json_scan.c
+3rd/hax/src/text/placeholder.c
+3rd/hax/src/text/sha256.c
+3rd/hax/src/text/shell_quote.c
+3rd/hax/src/text/trim.c
+3rd/hax/src/text/url.c
+3rd/hax/src/text/utf8.c
+3rd/hax/src/text/utf8_sanitize.c
+3rd/hax/src/text/width.c
+
+# ---- tools ----
+3rd/hax/src/tools/bash.c
+3rd/hax/src/tools/bash_cd_strip.c
+3rd/hax/src/tools/bash_classify.c
+3rd/hax/src/tools/bash_env.c
+3rd/hax/src/tools/bash_output.c
+3rd/hax/src/tools/bash_shell.c
+3rd/hax/src/tools/edit.c
+3rd/hax/src/tools/image_sniff.c
+3rd/hax/src/tools/output_cap.c
+3rd/hax/src/tools/path_preprocess.c
+3rd/hax/src/tools/read.c
+3rd/hax/src/tools/task_wait.c
+3rd/hax/src/tools/write.c
+3rd/hax/win/bash_process_win.c
+3rd/hax/win/task_registry_win.c
+
+# ---- transport ----
+3rd/hax/src/transport/api_error.c
+3rd/hax/src/transport/ca.c
+3rd/hax/src/transport/http.c
+3rd/hax/src/transport/retry.c
+3rd/hax/src/transport/sse.c
+
+# ---- jansson ----
+3rd/jansson/dump.c
+3rd/jansson/error.c
+3rd/jansson/hashtable.c
+3rd/jansson/hashtable_seed.c
+3rd/jansson/load.c
+3rd/jansson/memory.c
+3rd/jansson/pack_unpack.c
+3rd/jansson/strbuffer.c
+3rd/jansson/strconv.c
+3rd/jansson/utf.c
+3rd/jansson/value.c
+3rd/jansson/version.c
+
+# ---- HaxHost ----
+src/HaxHost/event_queue.c
+src/HaxHost/hax_api.c
+src/HaxHost/hax_hooks.c
+src/HaxHost/hax_host.c
+src/HaxHost/hax_stubs.c

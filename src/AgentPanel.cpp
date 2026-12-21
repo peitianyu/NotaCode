@@ -1,0 +1,1737 @@
+// This file is part of NotaCode.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// AgentPanel.cpp - Copilot-style AI chat panel (right side slot)
+//
+//  - loads hax_core.dll dynamically (missing DLL = panel still shows a hint)
+//  - converts the hax event stream into chat entries
+//  - custom drawn message view: user bubbles, assistant markdown-ish text
+//    with fenced code blocks, collapsible tool cards, muted notes/errors
+//  - composer: multiline edit + Send / Stop button (Enter sends,
+//    Shift+Enter newline)
+//======================================================================
+#include <windows.h>
+#include <windowsx.h>
+#include <shlwapi.h>
+#include <shellapi.h>
+#include <commctrl.h>
+#include <uxtheme.h>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include "config.h"
+#include "Helpers.h"
+#include "DarkMode.h"
+#include "Workspace.h"
+#include "Panel.h"
+#include "AgentPanel.h"
+#include "HaxHost/hax_api.h"
+
+#define AGENT_CLASS_NAME	L"NP4AgentPanel"
+#define IDC_AGENT_EDIT		0x7B00
+#define IDT_AGENT_POLL		1
+#define WM_AGENT_WAKE		(WM_APP + 0x51)
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4244)
+#endif
+
+//----------------------------------------------------------------------
+// small helpers
+//----------------------------------------------------------------------
+
+static int ClampI(int v, int lo, int hi) noexcept {
+	return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static int AgentScale(int v) noexcept {
+	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+}
+
+static std::wstring Utf8ToWide(const char *s, int len = -1) noexcept {
+	if (s == nullptr) return std::wstring();
+	if (len < 0) len = static_cast<int>(lstrlenA(s));
+	if (len <= 0) return std::wstring();
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, len, nullptr, 0);
+	if (n <= 0) return std::wstring();
+	std::wstring out(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s, len, &out[0], n);
+	return out;
+}
+
+static std::wstring Utf8ToWide(const std::string &s) noexcept {
+	return Utf8ToWide(s.data(), static_cast<int>(s.size()));
+}
+
+static std::string WideToUtf8(const std::wstring &s) noexcept {
+	if (s.empty()) return std::string();
+	int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+	if (n <= 0) return std::string();
+	std::string out(static_cast<size_t>(n), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n, nullptr, nullptr);
+	return out;
+}
+
+static std::wstring U(const WCHAR *en, const WCHAR *zh) noexcept {
+	return UiText(en, zh);
+}
+
+//----------------------------------------------------------------------
+// hax_core.dll loader
+//----------------------------------------------------------------------
+
+struct HaxApi {
+	HMODULE hMod = nullptr;
+	int (*init)(const char *) = nullptr;
+	int (*set_selection)(const char *, const char *) = nullptr;
+	int (*send)(const char *) = nullptr;
+	void (*cancel)() = nullptr;
+	int (*busy)() = nullptr;
+	int (*poll)(hax_event *) = nullptr;
+	void (*event_free)(hax_event *) = nullptr;
+	void (*set_notify)(void (*)(void *), void *) = nullptr;
+	void (*shutdown)() = nullptr;
+	int (*has_previous_session)() = nullptr;
+	int (*resume_last)() = nullptr;
+	int (*session_new)() = nullptr;
+	const char *(*provider_name)() = nullptr;
+	const char *(*model_name)() = nullptr;
+	const char *(*last_error)() = nullptr;
+	const char *(*version)() = nullptr;
+	bool tried = false;
+
+	bool EnsureLoaded() noexcept {
+		if (tried) return hMod != nullptr;
+		tried = true;
+		WCHAR exeDir[MAX_PATH];
+		GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir));
+		PathRemoveFileSpecW(exeDir);
+		WCHAR dllPath[MAX_PATH];
+		PathCombineW(dllPath, exeDir, L"hax_core.dll");
+		hMod = LoadLibraryW(dllPath);
+		if (hMod == nullptr) {
+			hMod = LoadLibraryW(L"hax_core.dll");
+		}
+		if (hMod == nullptr) return false;
+		init = reinterpret_cast<decltype(init)>(GetProcAddress(hMod, "hax_init"));
+		set_selection = reinterpret_cast<decltype(set_selection)>(GetProcAddress(hMod, "hax_set_selection"));
+		send = reinterpret_cast<decltype(send)>(GetProcAddress(hMod, "hax_send"));
+		cancel = reinterpret_cast<decltype(cancel)>(GetProcAddress(hMod, "hax_cancel"));
+		busy = reinterpret_cast<decltype(busy)>(GetProcAddress(hMod, "hax_busy"));
+		poll = reinterpret_cast<decltype(poll)>(GetProcAddress(hMod, "hax_poll"));
+		event_free = reinterpret_cast<decltype(event_free)>(GetProcAddress(hMod, "hax_event_free"));
+		set_notify = reinterpret_cast<decltype(set_notify)>(GetProcAddress(hMod, "hax_set_notify"));
+		shutdown = reinterpret_cast<decltype(shutdown)>(GetProcAddress(hMod, "hax_shutdown"));
+		has_previous_session = reinterpret_cast<decltype(has_previous_session)>(GetProcAddress(hMod, "hax_has_previous_session"));
+		resume_last = reinterpret_cast<decltype(resume_last)>(GetProcAddress(hMod, "hax_resume_last"));
+		session_new = reinterpret_cast<decltype(session_new)>(GetProcAddress(hMod, "hax_session_new"));
+		provider_name = reinterpret_cast<decltype(provider_name)>(GetProcAddress(hMod, "hax_provider_name"));
+		model_name = reinterpret_cast<decltype(model_name)>(GetProcAddress(hMod, "hax_model_name"));
+		last_error = reinterpret_cast<decltype(last_error)>(GetProcAddress(hMod, "hax_last_error"));
+		version = reinterpret_cast<decltype(version)>(GetProcAddress(hMod, "hax_version"));
+		if (!init || !send || !cancel || !busy || !poll || !event_free || !set_notify || !shutdown
+			|| !provider_name || !model_name || !last_error) {
+			FreeLibrary(hMod);
+			hMod = nullptr;
+			return false;
+		}
+		return true;
+	}
+};
+
+//----------------------------------------------------------------------
+// entries / state
+//----------------------------------------------------------------------
+
+enum EKind {
+	K_User = 0,
+	K_Assistant,
+	K_Reasoning,
+	K_Tool,
+	K_Note,
+	K_Error,
+	K_Done,
+};
+
+enum EStyle {
+	ST_BODY = 0,
+	ST_HEADING,
+	ST_CODE,
+	ST_CODE_PAD,
+	ST_MUTED,
+	ST_ERROR,
+	ST_TOOLOUT,
+};
+
+struct VisLine {
+	std::wstring text;
+	int style = ST_BODY;
+	int x = 0, y = 0, w = 0, h = 0;
+};
+
+struct Entry {
+	int kind = K_Note;
+	std::string text;		// UTF-8
+	std::string output;		// tool live output (UTF-8)
+	std::string name;
+	std::string args;
+	std::string callId;
+	int action = 0;
+	bool active = false;
+	bool expanded = false;
+	bool dirty = true;
+
+	std::vector<VisLine> vis;
+	int top = 0;
+	int height = 0;
+	RECT bubble = { 0, 0, 0, 0 };
+};
+
+struct Fonts {
+	UINT dpi = 0;
+	HFONT ui = nullptr, bold = nullptr, smallFont = nullptr, mono = nullptr;
+	HFONT title = nullptr, heading = nullptr, icon = nullptr, send = nullptr;
+	int hUI = 14, hSmall = 13, hMono = 14, hHeading = 18;
+};
+
+struct Palette {
+	COLORREF bg, header, border, text, muted, accent, accentText;
+	COLORREF bubbleBg, bubbleText, cardBg, codeBg, codeText, error, success, warn, editBg;
+};
+
+static Palette GetPalette() noexcept {
+	const bool dark = DarkMode_IsActive() != 0;
+	Palette p;
+	if (dark) {
+		p.bg = RGB(30, 30, 32);
+		p.header = RGB(37, 37, 40);
+		p.border = RGB(62, 62, 66);
+		p.text = RGB(220, 220, 224);
+		p.muted = RGB(145, 145, 152);
+		p.accent = RGB(46, 125, 200);
+		p.accentText = RGB(255, 255, 255);
+		p.bubbleBg = RGB(38, 79, 120);
+		p.bubbleText = RGB(236, 244, 252);
+		p.cardBg = RGB(45, 45, 48);
+		p.codeBg = RGB(40, 40, 44);
+		p.codeText = RGB(210, 210, 214);
+		p.error = RGB(240, 110, 110);
+		p.success = RGB(115, 200, 130);
+		p.warn = RGB(225, 180, 90);
+		p.editBg = RGB(37, 37, 39);
+	} else {
+		p.bg = RGB(249, 249, 249);
+		p.header = RGB(243, 243, 243);
+		p.border = RGB(214, 214, 214);
+		p.text = RGB(30, 30, 30);
+		p.muted = RGB(110, 110, 115);
+		p.accent = RGB(0, 122, 204);
+		p.accentText = RGB(255, 255, 255);
+		p.bubbleBg = RGB(219, 232, 247);
+		p.bubbleText = RGB(20, 40, 70);
+		p.cardBg = RGB(240, 240, 243);
+		p.codeBg = RGB(238, 238, 242);
+		p.codeText = RGB(40, 40, 45);
+		p.error = RGB(190, 45, 45);
+		p.success = RGB(30, 130, 60);
+		p.warn = RGB(160, 100, 15);
+		p.editBg = RGB(255, 255, 255);
+	}
+	return p;
+}
+
+static HWND g_hwndMain = nullptr;
+static HWND g_hwnd = nullptr;
+static HWND g_hwndEdit = nullptr;
+static WNDPROC g_editOldProc = nullptr;
+
+static HaxApi g_hax;
+static bool g_inited = false;
+static bool g_initFailed = false;
+static bool g_busy = false;
+static bool g_canResume = false;
+static std::wstring g_model;
+static std::wstring g_status;
+static std::vector<Entry> g_entries;
+
+static Fonts g_fonts;
+static HDC g_layoutDC = nullptr;
+static HBRUSH g_brEdit = nullptr;
+static bool g_brEditDark = false;
+
+static bool g_needLayout = true;
+static bool g_stickBottom = true;
+static int g_scrollY = 0;
+static int g_contentH = 0;
+static int g_viewH = 0;
+static int g_editH = 40;
+static int g_busyY = 0;
+
+// hit rectangles (computed in paint/layout)
+static RECT g_rcNew = { 0, 0, 0, 0 };
+static RECT g_rcResume = { 0, 0, 0, 0 };
+static RECT g_rcSend = { 0, 0, 0, 0 };
+static RECT g_rcHeader = { 0, 0, 0, 0 };
+static RECT g_rcComposer = { 0, 0, 0, 0 };
+
+static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+
+//----------------------------------------------------------------------
+// fonts
+//----------------------------------------------------------------------
+
+static HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
+	return CreateFontW(-AgentScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+		DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+static int MeasureFontHeight(HDC dc, HFONT font) noexcept {
+	const HGDIOBJ old = SelectObject(dc, font);
+	TEXTMETRICW tm;
+	GetTextMetricsW(dc, &tm);
+	SelectObject(dc, old);
+	return tm.tmHeight + tm.tmExternalLeading;
+}
+
+static void DestroyFonts() noexcept {
+	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.mono,
+		&g_fonts.title, &g_fonts.heading, &g_fonts.icon, &g_fonts.send }) {
+		if (*f != nullptr) {
+			DeleteObject(*f);
+			*f = nullptr;
+		}
+	}
+	g_fonts.dpi = 0;
+}
+
+static void EnsureFonts() noexcept {
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	DestroyFonts();
+	if (g_layoutDC == nullptr) {
+		g_layoutDC = CreateCompatibleDC(nullptr);
+	}
+	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
+	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
+	g_fonts.smallFont = MakeFont(11, false, L"Segoe UI");
+	g_fonts.mono = MakeFont(12, false, L"Consolas");
+	g_fonts.title = MakeFont(12, true, L"Segoe UI");
+	g_fonts.heading = MakeFont(15, true, L"Segoe UI");
+	g_fonts.icon = MakeFont(17, false, L"Segoe UI Symbol");
+	g_fonts.send = MakeFont(14, true, L"Segoe UI");
+	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.hUI = MeasureFontHeight(g_layoutDC, g_fonts.ui);
+	g_fonts.hSmall = MeasureFontHeight(g_layoutDC, g_fonts.smallFont);
+	g_fonts.hMono = MeasureFontHeight(g_layoutDC, g_fonts.mono);
+	g_fonts.hHeading = MeasureFontHeight(g_layoutDC, g_fonts.heading);
+	if (g_hwndEdit != nullptr) {
+		SendMessageW(g_hwndEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fonts.ui), TRUE);
+	}
+}
+
+static HFONT FontForStyle(const Fonts &f, int style, int *height = nullptr) noexcept {
+	HFONT font = f.ui;
+	int h = f.hUI;
+	switch (style) {
+	case ST_HEADING: font = f.heading; h = f.hHeading; break;
+	case ST_CODE:
+	case ST_CODE_PAD:
+	case ST_TOOLOUT: font = f.mono; h = f.hMono; break;
+	case ST_MUTED: font = f.smallFont; h = f.hSmall; break;
+	case ST_ERROR: font = f.ui; h = f.hUI; break;
+	default: break;
+	}
+	if (height != nullptr) *height = h;
+	return font;
+}
+
+//----------------------------------------------------------------------
+// text wrapping
+//----------------------------------------------------------------------
+
+static void WrapWide(HDC dc, HFONT font, const std::wstring &text, int maxWidth,
+	std::vector<std::wstring> &outLines) noexcept {
+	const HGDIOBJ old = SelectObject(dc, font);
+	const int maxW = maxWidth > 20 ? maxWidth : 20;
+
+	// split into logical lines first
+	size_t start = 0;
+	while (start <= text.size()) {
+		size_t end = text.find(L'\n', start);
+		if (end == std::wstring::npos) end = text.size();
+		std::wstring line = text.substr(start, end - start);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		start = end + 1;
+
+		if (line.empty()) {
+			outLines.push_back(std::wstring());
+			if (end == text.size()) break;
+			continue;
+		}
+
+		std::wstring buf;
+		size_t lastSpace = std::wstring::npos;
+		for (size_t i = 0; i < line.size(); ++i) {
+			const WCHAR ch = line[i] == L'\t' ? L' ' : line[i];
+			std::wstring cand = buf;
+			cand.push_back(ch);
+			SIZE sz;
+			GetTextExtentPoint32W(dc, cand.c_str(), static_cast<int>(cand.size()), &sz);
+			if (sz.cx > maxW && !buf.empty()) {
+				if (lastSpace != std::wstring::npos && lastSpace > 0 && ch != L' ') {
+					outLines.push_back(buf.substr(0, lastSpace));
+					buf = buf.substr(lastSpace + 1);
+					buf.push_back(ch);
+				} else {
+					outLines.push_back(buf);
+					buf.clear();
+					if (ch != L' ') buf.push_back(ch);
+				}
+				lastSpace = std::wstring::npos;
+				continue;
+			}
+			if (ch == L' ') lastSpace = buf.size();
+			buf.push_back(ch);
+		}
+		if (!buf.empty()) outLines.push_back(buf);
+		if (end == text.size()) break;
+	}
+	SelectObject(dc, old);
+}
+
+//----------------------------------------------------------------------
+// placeholder helper - replaced below
+//----------------------------------------------------------------------
+
+static std::wstring CleanInline(const std::wstring &s) noexcept {
+	std::wstring out;
+	out.reserve(s.size());
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] == L'*' && i + 1 < s.size() && s[i + 1] == L'*') { ++i; continue; }
+		if (s[i] == L'_' && i + 1 < s.size() && s[i + 1] == L'_') { ++i; continue; }
+		if (s[i] == L'`') continue;
+		out.push_back(s[i]);
+	}
+	return out;
+}
+
+static std::wstring TrimW(const std::wstring &s) noexcept {
+	size_t a = 0;
+	while (a < s.size() && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r')) ++a;
+	size_t b = s.size();
+	while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r')) --b;
+	return s.substr(a, b - a);
+}
+
+//----------------------------------------------------------------------
+// entry building
+//----------------------------------------------------------------------
+
+static Entry &AddEntry(int kind) noexcept {
+	g_entries.emplace_back();
+	Entry &e = g_entries.back();
+	e.kind = kind;
+	e.dirty = true;
+	g_needLayout = true;
+	return e;
+}
+
+static void AppendUtf8(std::string &dst, const char *src, int len) noexcept {
+	if (src == nullptr || len == 0) return;
+	if (len < 0) len = static_cast<int>(lstrlenA(src));
+	if (len <= 0) return;
+	dst.append(src, static_cast<size_t>(len));
+}
+
+static Entry *LastOfKind(int kind) noexcept {
+	if (g_entries.empty()) return nullptr;
+	Entry &e = g_entries.back();
+	return e.kind == kind ? &e : nullptr;
+}
+
+static Entry *ActiveTool() noexcept {
+	for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
+		Entry &e = g_entries[static_cast<size_t>(i)];
+		if (e.kind == K_Tool && e.active) return &e;
+	}
+	return nullptr;
+}
+
+static void FindPathInArgs(const std::string &args, std::wstring &out) noexcept {
+	size_t pos = args.find("\"path\"");
+	if (pos == std::string::npos) return;
+	pos = args.find(':', pos + 6);
+	if (pos == std::string::npos) return;
+	++pos;
+	while (pos < args.size() && (args[pos] == ' ' || args[pos] == '\t')) ++pos;
+	if (pos >= args.size() || args[pos] != '"') return;
+	++pos;
+	std::string path;
+	while (pos < args.size() && args[pos] != '"') {
+		if (args[pos] == '\\' && pos + 1 < args.size()) {
+			++pos;
+			char c = args[pos];
+			if (c == 'n') c = '\n';
+			else if (c == 't') c = '\t';
+			path.push_back(c);
+		} else {
+			path.push_back(args[pos]);
+		}
+		++pos;
+	}
+	if (!path.empty()) out = Utf8ToWide(path);
+}
+
+static std::wstring OutcomeText(int sub) noexcept {
+	switch (sub) {
+	case HAX_OUTCOME_COMPLETE: return U(L"completed", L"完成");
+	case HAX_OUTCOME_PROVIDER_ERROR: return U(L"provider error", L"Provider 错误");
+	case HAX_OUTCOME_INTERRUPTED: return U(L"cancelled", L"已取消");
+	case HAX_OUTCOME_PAUSED: return U(L"paused", L"已暂停");
+	case HAX_OUTCOME_MAX_TURNS: return U(L"max turns reached", L"达到最大轮数");
+	default: return U(L"failed", L"失败");
+	}
+}
+
+static void AddNoteText(const std::wstring &text, bool error) noexcept {
+	Entry &e = AddEntry(error ? K_Error : K_Note);
+	e.text = WideToUtf8(text);
+	e.dirty = true;
+}
+
+static std::wstring StatusFromHax() noexcept {
+	if (!g_inited || g_hax.provider_name == nullptr) return std::wstring();
+	std::wstring provider = Utf8ToWide(g_hax.provider_name());
+	std::wstring model = g_hax.model_name ? Utf8ToWide(g_hax.model_name()) : std::wstring();
+	if (provider.empty()) provider = L"hax_core";
+	if (model.empty()) model = U(L"(no model)", L"(未选择模型)");
+	return provider + L"  ·  " + model;
+}
+
+static void RefreshModelLabel() noexcept {
+	if (g_inited) {
+		g_model = StatusFromHax();
+	} else if (g_initFailed) {
+		g_model = U(L"hax_core · not configured", L"hax_core · 未配置");
+	} else {
+		g_model = L"hax_core";
+	}
+}
+
+static void HaxNotify(void *user) noexcept {
+	PostMessageW(reinterpret_cast<HWND>(user), WM_AGENT_WAKE, 0, 0);
+}
+
+static std::wstring g_agentCwd;
+
+static void EnsureInit() noexcept {
+	if (g_hax.tried) return;
+	if (!g_hax.EnsureLoaded()) {
+		g_initFailed = true;
+		AddNoteText(U(L"hax_core.dll was not found next to NotaCode.exe. Build it with build\\hax\\build_hax_core.ps1 and copy it (with cacert.pem) beside the exe.",
+			L"未找到 hax_core.dll。请运行 build\\hax\\build_hax_core.ps1 生成，并和 cacert.pem 一起放到 NotaCode.exe 同目录。"), true);
+		RefreshModelLabel();
+		return;
+	}
+	if (g_inited || g_initFailed) return;
+
+	WCHAR dir[MAX_PATH];
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && *ws != L'\0') {
+		lstrcpynW(dir, ws, COUNTOF(dir));
+	} else {
+		GetCurrentDirectoryW(COUNTOF(dir), dir);
+	}
+	const std::string cwd = WideToUtf8(dir);
+	g_agentCwd = dir;
+	const int initRc = g_hax.init(cwd.c_str());
+	if (initRc != 0) {
+		g_initFailed = true;
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : U(L"unknown error", L"未知错误");
+		AddNoteText(err, true);
+		AddNoteText(U(
+			L"Set HAX_PROVIDER / HAX_API_KEY / HAX_MODEL or configure %APPDATA%\\hax\\config.json, then reopen this panel.",
+			L"请设置环境变量 HAX_PROVIDER / HAX_API_KEY / HAX_MODEL，或编辑 %APPDATA%\\hax\\config.json 后重新打开面板。"), false);
+		RefreshModelLabel();
+		g_status.clear();
+		return;
+	}
+	g_inited = true;
+	g_initFailed = false;
+	if (g_hax.set_notify) {
+		g_hax.set_notify(HaxNotify, g_hwnd);
+	}
+	if (g_hax.has_previous_session) {
+		g_canResume = g_hax.has_previous_session() != 0;
+	}
+	RefreshModelLabel();
+	g_status = U(L"ready", L"就绪");
+	g_needLayout = true;
+}
+
+static void HandleEvent(hax_event &ev) noexcept {
+	switch (ev.kind) {
+	case HAX_EV_USER: {
+		Entry &e = AddEntry(K_User);
+		AppendUtf8(e.text, ev.text, ev.text_len);
+		g_stickBottom = true;
+		break;
+	}
+	case HAX_EV_TEXT: {
+		if (ev.text == nullptr || ev.text_len <= 0) break;
+		Entry *e = LastOfKind(K_Assistant);
+		if (e == nullptr) e = &AddEntry(K_Assistant);
+		AppendUtf8(e->text, ev.text, ev.text_len);
+		e->dirty = true;
+		g_stickBottom = true;
+		break;
+	}
+	case HAX_EV_REASONING: {
+		if (ev.text == nullptr || ev.text_len <= 0) break;
+		Entry *e = LastOfKind(K_Reasoning);
+		if (e == nullptr) e = &AddEntry(K_Reasoning);
+		AppendUtf8(e->text, ev.text, ev.text_len);
+		e->dirty = true;
+		g_stickBottom = true;
+		break;
+	}
+	case HAX_EV_TOOL_START: {
+		Entry &e = AddEntry(K_Tool);
+		e.name = ev.text ? std::string(ev.text, ev.text_len > 0 ? ev.text_len : lstrlenA(ev.text)) : std::string("tool");
+		e.callId = ev.text2 ? std::string(ev.text2) : std::string();
+		e.active = true;
+		g_stickBottom = true;
+		break;
+	}
+	case HAX_EV_TOOL_SEEN: {
+		Entry *e = ActiveTool();
+		if (e != nullptr && ev.text2 != nullptr) {
+			e->args.assign(ev.text2, ev.text2_len > 0 ? static_cast<size_t>(ev.text2_len) : strlen(ev.text2));
+			if (e->expanded) e->dirty = true;
+		}
+		break;
+	}
+	case HAX_EV_TOOL_DISPLAY: {
+		Entry *e = ActiveTool();
+		if (e != nullptr && ev.text != nullptr && ev.text_len > 0) {
+			AppendUtf8(e->output, ev.text, ev.text_len);
+			if (e->expanded) e->dirty = true;
+			g_stickBottom = true;
+		}
+		break;
+	}
+	case HAX_EV_TOOL_END: {
+		Entry *e = nullptr;
+		for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
+			Entry &c = g_entries[static_cast<size_t>(i)];
+			if (c.kind != K_Tool || !c.active) continue;
+			if (ev.text2 != nullptr && (!c.callId.empty()) && c.callId == ev.text2) { e = &c; break; }
+			if (e == nullptr) e = &c;
+		}
+		if (e == nullptr) e = ActiveTool();
+		if (e != nullptr) {
+			e->active = false;
+			e->action = static_cast<int>(ev.v1);
+			e->dirty = true;
+		}
+		// write/edit modified a workspace file: let the main window reload it if open
+		if (e != nullptr && e->action == 0 && ev.d1 == 0.0 && (e->name == "write" || e->name == "edit")) {
+			std::wstring path;
+			FindPathInArgs(e->args, path);
+			if (!path.empty() && g_hwndMain != nullptr) {
+				// custom main-window message handled in NotaCode.cpp (WM_COPYDATA-free)
+				PostMessageW(g_hwndMain, WM_APP + 0x52, 0, reinterpret_cast<LPARAM>(new std::wstring(path)));
+			}
+		}
+		break;
+	}
+	case HAX_EV_RETRY:
+	case HAX_EV_NOTE: {
+		if (ev.text != nullptr && *ev.text) {
+			Entry &e = AddEntry(K_Note);
+			AppendUtf8(e.text, ev.text, ev.text_len);
+		}
+		break;
+	}
+	case HAX_EV_DIAG: {
+		if (ev.text != nullptr && *ev.text) {
+			Entry &e = AddEntry(ev.sub == 1 ? K_Error : K_Note);
+			AppendUtf8(e.text, ev.text, ev.text_len);
+		}
+		break;
+	}
+	case HAX_EV_ERROR: {
+		Entry &e = AddEntry(K_Error);
+		AppendUtf8(e.text, ev.text, ev.text_len);
+		g_status = U(L"error", L"出错");
+		break;
+	}
+	case HAX_EV_PROGRESS: {
+		WCHAR buf[128];
+		swprintf_s(buf, COUNTOF(buf), U(L"prefilling context %lld / %lld", L"预填充上下文 %lld / %lld").c_str(), ev.v1, ev.v2);
+		g_status = buf;
+		break;
+	}
+	case HAX_EV_STATE: {
+		const bool busy = ev.v1 != 0;
+		if (busy != g_busy) {
+			g_busy = busy;
+			if (g_busy) {
+				SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
+				g_status = U(L"thinking…", L"思考中…");
+			} else {
+				KillTimer(g_hwnd, IDT_AGENT_POLL);
+			}
+			g_needLayout = true;
+		}
+		break;
+	}
+	case HAX_EV_DONE: {
+		g_busy = false;
+		KillTimer(g_hwnd, IDT_AGENT_POLL);
+		if (ev.sub == HAX_OUTCOME_COMPLETE) {
+			WCHAR buf[256];
+			swprintf_s(buf, COUNTOF(buf), L"✔ %s · %lld %s · %lld tokens · $%.4f",
+				OutcomeText(ev.sub).c_str(), ev.v1,
+				U(L"turns", L"轮").c_str(),
+				ev.v2 < 0 ? 0LL : ev.v2, ev.d1);
+			Entry &e = AddEntry(K_Done);
+			e.text = WideToUtf8(buf);
+			WCHAR st[128];
+			swprintf_s(st, COUNTOF(st), U(L"done · %lld turns", L"完成 · %lld 轮").c_str(), ev.v1);
+			g_status = st;
+		} else {
+			const std::wstring outcome = OutcomeText(ev.sub);
+			WCHAR buf[256];
+			swprintf_s(buf, COUNTOF(buf), L"■ %s · %lld %s", outcome.c_str(), ev.v1, U(L"turns", L"轮").c_str());
+			Entry &e = AddEntry(K_Done);
+			e.text = WideToUtf8(buf);
+			g_status = outcome;
+			if (ev.text != nullptr && *ev.text) {
+				Entry &ee = AddEntry(K_Error);
+				AppendUtf8(ee.text, ev.text, ev.text_len);
+			}
+		}
+		g_needLayout = true;
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+static void DrainEvents() noexcept {
+	if (!g_inited || g_hax.poll == nullptr) return;
+	hax_event ev;
+	int budget = 512;
+	bool changed = false;
+	while (budget-- > 0 && g_hax.poll(&ev)) {
+		HandleEvent(ev);
+		g_hax.event_free(&ev);
+		changed = true;
+	}
+	if (changed) {
+		RefreshModelLabel();
+		g_needLayout = true;
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+}
+
+//----------------------------------------------------------------------
+// action helpers
+//----------------------------------------------------------------------
+
+static void ClearEntries() noexcept {
+	g_entries.clear();
+	g_scrollY = 0;
+	g_contentH = 0;
+	g_stickBottom = true;
+	g_needLayout = true;
+}
+
+static void AgentCancelInternal() noexcept {
+	if (g_inited && g_busy && g_hax.cancel != nullptr) {
+		g_hax.cancel();
+		g_status = U(L"cancelling…", L"正在取消…");
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+}
+
+void AgentPanelCancel() noexcept {
+	AgentCancelInternal();
+}
+
+static void SendFromComposer() noexcept {
+	if (g_hwndEdit == nullptr) return;
+	if (!g_inited) {
+		EnsureInit();
+		if (!g_inited) return;
+	}
+	if (g_busy) return;
+	const int len = GetWindowTextLengthW(g_hwndEdit);
+	if (len <= 0) return;
+	std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+	GetWindowTextW(g_hwndEdit, &text[0], len + 1);
+	text.resize(static_cast<size_t>(len));
+	// trim trailing whitespace
+	while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' ' || text.back() == L'\t')) {
+		text.pop_back();
+	}
+	if (text.empty()) return;
+
+	const std::string utf8 = WideToUtf8(text);
+	if (g_hax.send(utf8.c_str()) != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(U(L"Send failed: ", L"发送失败：") + err, true);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	Entry &e = AddEntry(K_User);
+	e.text = utf8;
+	e.dirty = true;
+	g_stickBottom = true;
+	SetWindowTextW(g_hwndEdit, L"");
+	g_busy = true;
+	g_status = U(L"thinking…", L"思考中…");
+	if (g_hwnd != nullptr) SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
+	g_needLayout = true;
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void AgentPanelNewSession() noexcept {
+	if (!g_inited) return;
+	if (g_busy) {
+		AddNoteText(U(L"Agent is busy: wait or stop first.", L"Agent 正在运行：请等它结束或先停止。"), false);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	if (g_hax.session_new && g_hax.session_new() != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(err, true);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	ClearEntries();
+	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
+	g_status = U(L"new session", L"新会话");
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void ResumeLastSession() noexcept {
+	if (!g_inited || g_busy || g_hax.resume_last == nullptr) return;
+	ClearEntries();
+	if (g_hax.resume_last() != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(err, true);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
+	g_status = U(L"restored last session", L"已恢复上次会话");
+	DrainEvents();
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+//----------------------------------------------------------------------
+// layout helpers
+//----------------------------------------------------------------------
+
+static int HeaderHeight() noexcept {
+	return AgentScale(52);
+}
+
+static int ComposerHeight(int h) noexcept {
+	UNREFERENCED_PARAMETER(h);
+	return g_editH + AgentScale(58);
+}
+
+static int ComposerTop(int h) noexcept {
+	return h - ComposerHeight(h);
+}
+
+static void UpdateScrollBar() noexcept {
+	if (g_hwnd == nullptr) return;
+	SCROLLINFO si;
+	memset(&si, 0, sizeof(si));
+	si.cbSize = sizeof(si);
+	si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+	si.nMin = 0;
+	si.nMax = g_contentH > 0 ? g_contentH : 1;
+	si.nPage = static_cast<UINT>(g_viewH > 0 ? g_viewH : 1);
+	si.nPos = g_scrollY;
+	SetScrollInfo(g_hwnd, SB_VERT, &si, TRUE);
+}
+
+static void AdjustEditHeight() noexcept {
+	if (g_hwndEdit == nullptr) return;
+	int lines = static_cast<int>(SendMessageW(g_hwndEdit, EM_GETLINECOUNT, 0, 0));
+	if (lines < 1) lines = 1;
+	if (lines > 5) lines = 5;
+	const int lineH = g_fonts.hUI > 0 ? g_fonts.hUI : AgentScale(16);
+	g_editH = ClampI(lines * lineH + AgentScale(16), AgentScale(42), AgentScale(132));
+}
+
+static void PositionEdit() noexcept {
+	if (g_hwnd == nullptr || g_hwndEdit == nullptr) return;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int pad = AgentScale(10);
+	const int compTop = ComposerTop(rc.bottom);
+	MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+}
+
+//----------------------------------------------------------------------
+// building visual lines
+//----------------------------------------------------------------------
+
+static void AddWrappedLines(std::vector<VisLine> &vis, const std::wstring &text, int style,
+	int maxWidth) noexcept {
+	if (text.empty()) return;
+	HFONT font = FontForStyle(g_fonts, style);
+	std::vector<std::wstring> lines;
+	WrapWide(g_layoutDC, font, text, maxWidth, lines);
+	for (const std::wstring &line : lines) {
+		VisLine vl;
+		vl.text = line;
+		vl.style = style;
+		vis.push_back(std::move(vl));
+	}
+}
+
+static void BuildAssistantVis(Entry &e, int contentW) noexcept {
+	const std::wstring wide = Utf8ToWide(e.text);
+	const int codeMaxW = contentW - AgentScale(14);
+	const int bodyMaxW = contentW;
+
+	bool inCode = false;
+	std::wstring codeBuf;
+	std::vector<VisLine> codeLines;
+
+	auto flushCode = [&]() {
+		if (codeLines.empty()) return;
+		VisLine pad;
+		pad.style = ST_CODE_PAD;
+		e.vis.push_back(pad);
+		for (VisLine &vl : codeLines) e.vis.push_back(vl);
+		e.vis.push_back(pad);
+		codeLines.clear();
+	};
+
+	size_t start = 0;
+	while (start <= wide.size()) {
+		size_t end = wide.find(L'\n', start);
+		if (end == std::wstring::npos) end = wide.size();
+		std::wstring line = wide.substr(start, end - start);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		start = end + 1;
+
+		const std::wstring trimmed = TrimW(line);
+		if (trimmed.size() >= 3 && trimmed[0] == L'`' && trimmed[1] == L'`' && trimmed[2] == L'`') {
+			if (!inCode) {
+				inCode = true;
+				codeBuf.clear();
+				codeLines.clear();
+			} else {
+				inCode = false;
+				flushCode();
+			}
+			if (end == wide.size()) break;
+			continue;
+		}
+
+		if (inCode) {
+			AddWrappedLines(codeLines, line, ST_CODE, codeMaxW);
+		} else {
+			if (line.empty()) {
+				VisLine blank;
+				blank.style = ST_BODY;
+				e.vis.push_back(blank);
+			} else {
+				int style = ST_BODY;
+				std::wstring out = line;
+				// heading?
+				size_t h = 0;
+				while (h < line.size() && line[h] == L'#') ++h;
+				if (h > 0 && h < line.size() && line[h] == L' ') {
+					style = ST_HEADING;
+					out = TrimW(line.substr(h + 1));
+				} else {
+					const std::wstring t = TrimW(line);
+					if (t.size() >= 2 && (t[0] == L'-' || t[0] == L'*') && t[1] == L' ') {
+						out = L"• " + t.substr(2);
+					} else if (t.size() >= 2 && t[0] == L'>' && t[1] == L' ') {
+						out = L"│ " + t.substr(2);
+					}
+				}
+				out = CleanInline(out);
+				AddWrappedLines(e.vis, out, style, bodyMaxW);
+			}
+		}
+		if (end == wide.size()) break;
+	}
+	if (inCode) flushCode();
+	if (e.vis.empty()) {
+		VisLine vl;
+		vl.style = ST_BODY;
+		e.vis.push_back(vl);
+	}
+}
+
+static void BuildVis(Entry &e, int contentW) noexcept {
+	e.vis.clear();
+	const int bodyMaxW = contentW;
+	switch (e.kind) {
+	case K_User: {
+		const int maxBubble = contentW * 88 / 100;
+		const int inner = maxBubble - AgentScale(24);
+		std::wstring wide = Utf8ToWide(e.text);
+		AddWrappedLines(e.vis, wide, ST_BODY, inner > 40 ? inner : 40);
+		break;
+	}
+	case K_Assistant:
+		BuildAssistantVis(e, contentW);
+		break;
+	case K_Reasoning: {
+		std::wstring wide = Utf8ToWide(e.text);
+		AddWrappedLines(e.vis, wide, ST_MUTED, bodyMaxW);
+		break;
+	}
+	case K_Note:
+	case K_Done: {
+		std::wstring wide = Utf8ToWide(e.text);
+		AddWrappedLines(e.vis, wide, ST_MUTED, bodyMaxW);
+		break;
+	}
+	case K_Error: {
+		std::wstring wide = Utf8ToWide(e.text);
+		AddWrappedLines(e.vis, wide, ST_ERROR, bodyMaxW);
+		break;
+	}
+	case K_Tool: {
+		if (e.expanded) {
+			const int maxW = contentW - AgentScale(20);
+			if (!e.args.empty()) {
+				AddWrappedLines(e.vis, Utf8ToWide(e.args), ST_TOOLOUT, maxW);
+			}
+			if (!e.output.empty()) {
+				if (!e.vis.empty()) {
+					VisLine blank;
+					blank.style = ST_CODE_PAD;
+					e.vis.push_back(blank);
+				}
+				AddWrappedLines(e.vis, Utf8ToWide(e.output), ST_TOOLOUT, maxW);
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+static void RebuildLayout() noexcept {
+	EnsureFonts();
+	if (g_hwnd == nullptr) return;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int w = rc.right;
+	const int h = rc.bottom;
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(h);
+	g_viewH = compTop - headerH;
+	if (g_viewH < 1) g_viewH = 1;
+
+	const int margin = AgentScale(14);
+	const int contentW = ClampI(w - 2 * margin, 80, 4000);
+	int y = AgentScale(10);
+
+	for (Entry &e : g_entries) {
+		e.top = y;
+		if (e.dirty) {
+			BuildVis(e, contentW);
+			e.dirty = false;
+		}
+		if (e.kind == K_User) {
+			int textW = 0;
+			const HGDIOBJ oldFont = SelectObject(g_layoutDC, g_fonts.ui);
+			for (const VisLine &vl : e.vis) {
+				SIZE sz;
+				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), static_cast<int>(vl.text.size()), &sz);
+				if (sz.cx > textW) textW = sz.cx;
+			}
+			SelectObject(g_layoutDC, oldFont);
+			const int bubbleW = ClampI(textW + AgentScale(24), AgentScale(40), contentW * 88 / 100);
+			const int lines = e.vis.empty() ? 1 : static_cast<int>(e.vis.size());
+			const int bubbleH = lines * g_fonts.hUI + AgentScale(16);
+			e.bubble.left = w - margin - bubbleW;
+			e.bubble.top = y;
+			e.bubble.right = w - margin;
+			e.bubble.bottom = y + bubbleH;
+			for (size_t i = 0; i < e.vis.size(); ++i) {
+				VisLine &vl = e.vis[i];
+				vl.x = e.bubble.left + AgentScale(12);
+				vl.y = y + AgentScale(8) + static_cast<int>(i) * g_fonts.hUI;
+				vl.w = bubbleW - AgentScale(24);
+				vl.h = g_fonts.hUI;
+			}
+			e.height = bubbleH;
+		} else if (e.kind == K_Tool) {
+			const int headH = AgentScale(30);
+			int cur = y + headH;
+			for (VisLine &vl : e.vis) {
+				int lh = g_fonts.hUI;
+				FontForStyle(g_fonts, vl.style, &lh);
+				if (vl.style == ST_CODE_PAD) lh = AgentScale(4);
+				vl.x = margin + AgentScale(10);
+				vl.y = cur;
+				vl.w = contentW - AgentScale(20);
+				vl.h = lh;
+				cur += lh;
+			}
+			e.height = (cur - y) + (e.expanded ? AgentScale(8) : 0);
+		} else {
+			int cur = y;
+			for (VisLine &vl : e.vis) {
+				int lh = g_fonts.hUI;
+				FontForStyle(g_fonts, vl.style, &lh);
+				if (vl.style == ST_CODE_PAD) lh = AgentScale(5);
+				vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? AgentScale(8) : 0);
+				vl.y = cur;
+				vl.w = contentW - AgentScale(8);
+				vl.h = lh;
+				cur += lh;
+			}
+			e.height = cur - y;
+			if (e.height <= 0) e.height = AgentScale(6);
+		}
+		y += e.height + AgentScale(8);
+	}
+
+	if (g_busy) {
+		g_busyY = y;
+		y += AgentScale(26);
+	} else {
+		g_busyY = y;
+	}
+	g_contentH = y + AgentScale(10);
+
+	const int maxScroll = g_contentH > g_viewH ? g_contentH - g_viewH : 0;
+	if (g_stickBottom) g_scrollY = maxScroll;
+	g_scrollY = ClampI(g_scrollY, 0, maxScroll);
+	UpdateScrollBar();
+}
+
+//----------------------------------------------------------------------
+// painting
+//----------------------------------------------------------------------
+
+static void FillRoundRect(HDC dc, const RECT &r, int radius, COLORREF fill, COLORREF border, bool drawBorder) noexcept {
+	const HBRUSH br = CreateSolidBrush(fill);
+	const HPEN pen = drawBorder ? CreatePen(PS_SOLID, 1, border) : CreatePen(PS_NULL, 0, fill);
+	const HGDIOBJ oldBr = SelectObject(dc, br);
+	const HGDIOBJ oldPen = SelectObject(dc, pen);
+	RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+	SelectObject(dc, oldPen);
+	SelectObject(dc, oldBr);
+	DeleteObject(pen);
+	DeleteObject(br);
+}
+
+static void DrawLineText(HDC dc, HFONT font, COLORREF color, const RECT &clip, int x, int y,
+	const std::wstring &text, UINT flags = 0) noexcept {
+	const HGDIOBJ oldFont = SelectObject(dc, font);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, color);
+	RECT r = clip;
+	r.left = x;
+	r.top = y;
+	DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &r,
+		flags | DT_LEFT | DT_TOP | DT_SINGLELINE);
+	SelectObject(dc, oldFont);
+}
+
+static void DrawCenteredText(HDC dc, HFONT font, COLORREF color, const RECT &r, const std::wstring &text) noexcept {
+	const HGDIOBJ oldFont = SelectObject(dc, font);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, color);
+	RECT rr = r;
+	DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	SelectObject(dc, oldFont);
+}
+
+static void PaintAgent(HDC hdc) noexcept {
+	EnsureFonts();
+	if (g_needLayout) {
+		RebuildLayout();
+		g_needLayout = false;
+	}
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int w = rc.right;
+	const int h = rc.bottom;
+	const Palette pal = GetPalette();
+
+	HDC mem = CreateCompatibleDC(hdc);
+	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+	const HGDIOBJ oldBitmap = SelectObject(mem, bmp);
+
+	const HBRUSH brBg = CreateSolidBrush(pal.bg);
+	FillRect(mem, &rc, brBg);
+	DeleteObject(brBg);
+
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(h);
+	const int pad = AgentScale(11);
+
+	// ---------------- header ----------------
+	g_rcHeader = { 0, 0, w, headerH };
+	{
+		const HBRUSH brHeader = CreateSolidBrush(pal.header);
+		RECT hr = { 0, 0, w, headerH };
+		FillRect(mem, &hr, brHeader);
+		DeleteObject(brHeader);
+		const int lineY = headerH - AgentScale(3);
+		const HBRUSH brLine = CreateSolidBrush(pal.border);
+		RECT lr = { 0, lineY, w, lineY + 1 };
+		FillRect(mem, &lr, brLine);
+		DeleteObject(brLine);
+
+		const int btn = AgentScale(28);
+		g_rcNew = { w - pad - btn, AgentScale(12), w - pad, AgentScale(12) + btn };
+		g_rcResume = { 0, 0, 0, 0 };
+		if (g_canResume && !g_busy) {
+			g_rcResume = { g_rcNew.left - AgentScale(6) - btn, g_rcNew.top, g_rcNew.left - AgentScale(6), g_rcNew.bottom };
+		}
+
+		// title
+		{
+			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.title);
+			SetBkMode(mem, TRANSPARENT);
+			SetTextColor(mem, pal.text);
+			RECT tr = { pad, AgentScale(6), w - btn * 2 - pad, AgentScale(26) };
+			DrawTextW(mem, L"CHAT", -1, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			SelectObject(mem, oldFont);
+		}
+		// model / status line
+		{
+			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
+			SetBkMode(mem, TRANSPARENT);
+			SetTextColor(mem, pal.muted);
+			RECT mr = { pad, AgentScale(26), (g_rcResume.left != 0 ? g_rcResume.left : g_rcNew.left) - AgentScale(6), headerH - AgentScale(4) };
+			DrawTextW(mem, g_model.c_str(), -1, &mr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+			SelectObject(mem, oldFont);
+		}
+		// buttons
+		auto drawHeaderBtn = [&](const RECT &r, const WCHAR *glyph) {
+			FillRoundRect(mem, r, AgentScale(6), pal.cardBg, pal.border, true);
+			DrawCenteredText(mem, g_fonts.bold, pal.text, r, glyph);
+		};
+		drawHeaderBtn(g_rcNew, L"+");
+		if (g_rcResume.left != 0) drawHeaderBtn(g_rcResume, L"↺");
+	}
+
+	// ---------------- messages ----------------
+	RECT view = { 0, headerH, w, compTop };
+	SaveDC(mem);
+	IntersectClipRect(mem, 0, headerH, w, compTop);
+
+	if (g_entries.empty() && !g_busy) {
+		// empty state
+		int cy = headerH + (compTop - headerH) / 2 - AgentScale(30);
+		RECT titleR = { AgentScale(20), cy, w - AgentScale(20), cy + AgentScale(26) };
+		DrawCenteredText(mem, g_fonts.heading, pal.text, titleR, U(L"What can I help you with?", L"有什么可以帮你的？"));
+		std::wstring sub = g_initFailed
+			? U(L"hax_core is not ready. See the note below.", L"hax_core 尚未就绪，请查看下方提示。")
+			: U(L"Describe a task — the agent can read and edit workspace files and run commands.",
+				L"用自然语言描述任务，Agent 会读取/修改工作区文件并运行命令。");
+		RECT subR = { AgentScale(24), cy + AgentScale(32), w - AgentScale(24), cy + AgentScale(120) };
+		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
+		SetBkMode(mem, TRANSPARENT);
+		SetTextColor(mem, pal.muted);
+		DrawTextW(mem, sub.c_str(), -1, &subR, DT_CENTER | DT_TOP | DT_WORDBREAK);
+		SelectObject(mem, oldFont);
+	}
+
+	for (const Entry &e : g_entries) {
+		const int top = e.top - g_scrollY;
+		const int bottom = top + e.height;
+		if (bottom < headerH - 2 || top > compTop + 2) continue;
+
+		if (e.kind == K_User) {
+			RECT br = e.bubble;
+			OffsetRect(&br, 0, -g_scrollY);
+			FillRoundRect(mem, br, AgentScale(10), pal.bubbleBg, pal.bubbleBg, false);
+			for (const VisLine &vl : e.vis) {
+				DrawLineText(mem, FontForStyle(g_fonts, ST_BODY), pal.bubbleText, view,
+					vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+			}
+		} else if (e.kind == K_Tool) {
+			RECT card = { AgentScale(10), top, w - AgentScale(10), top + e.height };
+			FillRoundRect(mem, card, AgentScale(8), pal.cardBg, pal.border, true);
+			const int headH = AgentScale(30);
+			// arrow
+			const std::wstring arrow = e.expanded ? L"▾" : L"▸";
+			DrawLineText(mem, g_fonts.smallFont, pal.muted, view, AgentScale(16), top + AgentScale(6), arrow);
+			// tool name
+			const std::wstring name = Utf8ToWide(e.name.empty() ? std::string("tool") : e.name);
+			DrawLineText(mem, g_fonts.mono, pal.text, view, AgentScale(32), top + AgentScale(6), name, DT_END_ELLIPSIS);
+			// status on the right
+			std::wstring st;
+			COLORREF stColor = pal.success;
+			if (e.active) { st = U(L"running…", L"运行中…"); stColor = pal.accent; }
+			else if (e.action == 1) { st = U(L"denied", L"已拒绝"); stColor = pal.warn; }
+			else if (e.action == 2) { st = U(L"skipped", L"已跳过"); stColor = pal.muted; }
+			else { st = U(L"done", L"完成"); stColor = pal.success; }
+			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
+			SIZE sz;
+			GetTextExtentPoint32W(mem, st.c_str(), static_cast<int>(st.size()), &sz);
+			SelectObject(mem, oldFont);
+			DrawLineText(mem, g_fonts.smallFont, stColor, view, w - AgentScale(14) - sz.cx, top + AgentScale(7), st);
+			// expanded details
+			for (const VisLine &vl : e.vis) {
+				COLORREF col = vl.style == ST_TOOLOUT ? pal.muted : pal.text;
+				if (vl.style == ST_CODE_PAD) continue;
+				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+			}
+		} else {
+			for (const VisLine &vl : e.vis) {
+				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
+					RECT cr = { AgentScale(10), vl.y - g_scrollY, w - AgentScale(10), vl.y - g_scrollY + vl.h };
+					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
+					FillRect(mem, &cr, brCode);
+					DeleteObject(brCode);
+				}
+				if (vl.text.empty()) continue;
+				HFONT font = FontForStyle(g_fonts, vl.style);
+				COLORREF color = pal.text;
+				if (vl.style == ST_MUTED) color = pal.muted;
+				else if (vl.style == ST_ERROR) color = pal.error;
+				else if (vl.style == ST_CODE || vl.style == ST_TOOLOUT) color = pal.codeText;
+				DrawLineText(mem, font, color, view, vl.x, vl.y - g_scrollY, vl.text, DT_END_ELLIPSIS);
+			}
+		}
+	}
+
+	if (g_busy) {
+		const int y = g_busyY - g_scrollY;
+		const DWORD tick = GetTickCount();
+		const int dots = static_cast<int>((tick / 350) % 4);
+		std::wstring txt = U(L"Thinking", L"正在思考");
+		for (int i = 0; i < dots; ++i) txt.push_back(L'•');
+		DrawLineText(mem, g_fonts.smallFont, pal.muted, view, AgentScale(14), y, txt);
+	}
+
+	RestoreDC(mem, -1);
+
+	// ---------------- composer ----------------
+	g_rcComposer = { 0, compTop, w, h };
+	{
+		const HBRUSH brBdr = CreateSolidBrush(pal.border);
+		RECT lr = { 0, compTop, w, compTop + 1 };
+		FillRect(mem, &lr, brBdr);
+		const HBRUSH brComp = CreateSolidBrush(pal.bg);
+		RECT cr = { 0, compTop + 1, w, h };
+		FillRect(mem, &cr, brComp);
+		DeleteObject(brComp);
+		DeleteObject(brBdr);
+	}
+	// edit border around the child edit control
+	{
+		RECT er = { pad - 1, compTop + AgentScale(8) - 1, w - pad + 1, compTop + AgentScale(8) + g_editH + 1 };
+		const HBRUSH brBdr = CreateSolidBrush(pal.border);
+		FrameRect(mem, &er, brBdr);
+		DeleteObject(brBdr);
+	}
+	// footer: status/hint + send button
+	{
+		const int footerTop = compTop + AgentScale(8) + g_editH + AgentScale(6);
+		const std::wstring hint = g_status.empty()
+			? U(L"Enter to send · Shift+Enter for a new line", L"Enter 发送 · Shift+Enter 换行")
+			: g_status;
+		RECT hr = { pad, footerTop, w - AgentScale(46), footerTop + AgentScale(26) };
+		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
+		SetBkMode(mem, TRANSPARENT);
+		SetTextColor(mem, pal.muted);
+		DrawTextW(mem, hint.c_str(), -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+		SelectObject(mem, oldFont);
+
+		const int btnSize = AgentScale(28);
+		g_rcSend = { w - pad - btnSize, footerTop + AgentScale(1), w - pad, footerTop + AgentScale(1) + btnSize };
+		const bool hasText = g_hwndEdit != nullptr && GetWindowTextLengthW(g_hwndEdit) > 0;
+		const COLORREF fill = g_busy ? pal.warn : ((g_inited && hasText) ? pal.accent : pal.border);
+		const HBRUSH brBtn = CreateSolidBrush(fill);
+		const HPEN penBtn = CreatePen(PS_NULL, 0, fill);
+		const HGDIOBJ ob = SelectObject(mem, brBtn);
+		const HGDIOBJ op = SelectObject(mem, penBtn);
+		Ellipse(mem, g_rcSend.left, g_rcSend.top, g_rcSend.right, g_rcSend.bottom);
+		SelectObject(mem, op);
+		SelectObject(mem, ob);
+		DeleteObject(penBtn);
+		DeleteObject(brBtn);
+		DrawCenteredText(mem, g_fonts.send, pal.accentText, g_rcSend, g_busy ? L"■" : L"↑");
+	}
+
+	BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+	SelectObject(mem, oldBitmap);
+	DeleteObject(bmp);
+	DeleteDC(mem);
+}
+
+//----------------------------------------------------------------------
+// mouse / keyboard handling
+//----------------------------------------------------------------------
+
+static void ScrollBy(int delta) noexcept {
+	const int maxScroll = g_contentH > g_viewH ? g_contentH - g_viewH : 0;
+	const int next = ClampI(g_scrollY + delta, 0, maxScroll);
+	if (next != g_scrollY) {
+		g_scrollY = next;
+		g_stickBottom = (g_scrollY >= maxScroll);
+		UpdateScrollBar();
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+}
+
+static void ToggleToolAt(int mouseY) noexcept {
+	const int y = mouseY + g_scrollY;
+	for (Entry &e : g_entries) {
+		if (e.kind != K_Tool) continue;
+		if (y >= e.top && y < e.top + AgentScale(30)) {
+			e.expanded = !e.expanded;
+			e.dirty = true;
+			g_needLayout = true;
+			InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+	}
+}
+
+//----------------------------------------------------------------------
+// edit subclass
+//----------------------------------------------------------------------
+
+static void PaintEditPlaceholder(HWND hwnd) noexcept {
+	if (GetWindowTextLengthW(hwnd) > 0) return;
+	const Palette pal = GetPalette();
+	const std::wstring hint = U(
+		L"Ask NotaCode to build, fix or explain…",
+		L"描述你要做的修改，例如：帮我给这个项目加个功能…");
+	HDC dc = GetDC(hwnd);
+	if (dc != nullptr) {
+		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.ui);
+		SetBkMode(dc, TRANSPARENT);
+		SetTextColor(dc, pal.muted);
+		RECT rc = { AgentScale(6), AgentScale(6), 2000, AgentScale(40) };
+		DrawTextW(dc, hint.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+		SelectObject(dc, oldFont);
+		ReleaseDC(hwnd, dc);
+	}
+}
+
+static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	switch (umsg) {
+	case WM_KEYDOWN:
+		if (wParam == VK_RETURN) {
+			const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+			if (!shift) {
+				SendFromComposer();
+				return 0;
+			}
+		} else if (wParam == VK_ESCAPE) {
+			if (g_busy) AgentCancelInternal();
+			return 0;
+		}
+		break;
+	case WM_CHAR:
+		if (wParam == L'\r') {
+			const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+			if (!shift) return 0;
+		}
+		break;
+	case WM_PAINT: {
+		const LRESULT r = CallWindowProcW(g_editOldProc, hwnd, umsg, wParam, lParam);
+		PaintEditPlaceholder(hwnd);
+		return r;
+	}
+	default:
+		break;
+	}
+	return CallWindowProcW(g_editOldProc, hwnd, umsg, wParam, lParam);
+}
+
+//----------------------------------------------------------------------
+// window procedure
+//----------------------------------------------------------------------
+
+static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	switch (umsg) {
+	case WM_CREATE: {
+		EnsureFonts();
+		g_hwndEdit = CreateWindowExW(0, L"EDIT", L"",
+			WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL,
+			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_AGENT_EDIT)),
+			GetModuleHandleW(nullptr), nullptr);
+		if (g_hwndEdit != nullptr) {
+			g_editOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_hwndEdit, GWLP_WNDPROC,
+				reinterpret_cast<LONG_PTR>(AgentEditProc)));
+			SendMessageW(g_hwndEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fonts.ui), TRUE);
+			SendMessageW(g_hwndEdit, EM_SETLIMITTEXT, 32000, 0);
+		}
+		AdjustEditHeight();
+		PositionEdit();
+		EnsureInit();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+
+	case WM_SIZE: {
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		AdjustEditHeight();
+		PositionEdit();
+		g_needLayout = true;
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+
+	case WM_ERASEBKGND:
+		return 1;
+
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hwnd, &ps);
+		if (hdc != nullptr) PaintAgent(hdc);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+
+	case WM_PRINT:
+	case WM_PRINTCLIENT: {
+		HDC hdc = reinterpret_cast<HDC>(wParam);
+		if (hdc != nullptr) PaintAgent(hdc);
+		return 0;
+	}
+
+	case WM_CTLCOLOREDIT: {
+		const bool dark = DarkMode_IsActive() != 0;
+		if (g_brEdit == nullptr || g_brEditDark != dark) {
+			if (g_brEdit != nullptr) DeleteObject(g_brEdit);
+			const Palette pal = GetPalette();
+			g_brEdit = CreateSolidBrush(pal.editBg);
+			g_brEditDark = dark;
+		}
+		const Palette pal = GetPalette();
+		HDC dc = reinterpret_cast<HDC>(wParam);
+		SetTextColor(dc, pal.text);
+		SetBkColor(dc, pal.editBg);
+		return reinterpret_cast<LRESULT>(g_brEdit);
+	}
+
+	case WM_COMMAND:
+		if (LOWORD(wParam) == IDC_AGENT_EDIT && HIWORD(wParam) == EN_CHANGE) {
+			const int oldH = g_editH;
+			AdjustEditHeight();
+			if (oldH != g_editH) {
+				PositionEdit();
+			}
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		break;
+
+	case WM_TIMER:
+		if (wParam == IDT_AGENT_POLL) {
+			DrainEvents();
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		break;
+
+	case WM_AGENT_WAKE:
+		DrainEvents();
+		if (g_busy && g_hwnd != nullptr) SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
+		return 0;
+
+	case WM_VSCROLL: {
+		SCROLLINFO si;
+		memset(&si, 0, sizeof(si));
+		si.cbSize = sizeof(si);
+		si.fMask = SIF_ALL;
+		GetScrollInfo(hwnd, SB_VERT, &si);
+		int pos = g_scrollY;
+		switch (LOWORD(wParam)) {
+		case SB_LINEUP: pos -= AgentScale(24); break;
+		case SB_LINEDOWN: pos += AgentScale(24); break;
+		case SB_PAGEUP: pos -= g_viewH; break;
+		case SB_PAGEDOWN: pos += g_viewH; break;
+		case SB_THUMBTRACK:
+		case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+		case SB_TOP: pos = 0; break;
+		case SB_BOTTOM: pos = g_contentH; break;
+		default: break;
+		}
+		ScrollBy(pos - g_scrollY);
+		return 0;
+	}
+
+	case WM_MOUSEWHEEL: {
+		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+		ScrollBy(-(delta / WHEEL_DELTA) * AgentScale(24) * 3);
+		return 0;
+	}
+
+	case WM_LBUTTONDOWN: {
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		if (PtInRect(&g_rcNew, pt)) {
+			AgentPanelNewSession();
+			return 0;
+		}
+		if (g_rcResume.left != 0 && PtInRect(&g_rcResume, pt)) {
+			ResumeLastSession();
+			return 0;
+		}
+		if (PtInRect(&g_rcSend, pt)) {
+			if (g_busy) {
+				AgentCancelInternal();
+			} else {
+				SendFromComposer();
+			}
+			return 0;
+		}
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		if (pt.y > HeaderHeight() && pt.y < ComposerTop(rc.bottom)) {
+			ToggleToolAt(pt.y);
+		}
+		if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
+		return 0;
+	}
+
+	case WM_CHAR:
+		// when the panel itself has focus, typing jumps to the composer
+		if (g_hwndEdit != nullptr && wParam >= L' ') {
+			SetFocus(g_hwndEdit);
+			SendMessageW(g_hwndEdit, WM_CHAR, wParam, lParam);
+			return 0;
+		}
+		break;
+
+	case WM_SETFOCUS:
+		if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
+		return 0;
+
+	case WM_DESTROY:
+		KillTimer(hwnd, IDT_AGENT_POLL);
+		return 0;
+
+	default:
+		break;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+//----------------------------------------------------------------------
+// public entry points
+//----------------------------------------------------------------------
+
+void AgentPanelCreate(HWND hwndMain) noexcept {
+	g_hwndMain = hwndMain;
+	if (g_hwnd != nullptr) return;
+
+	HWND hSlot = PanelGetSlotWindow(PanelSlot_Chat);
+	if (hSlot == nullptr) return;
+
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.lpfnWndProc = AgentWndProc;
+	wc.hInstance = GetModuleHandleW(nullptr);
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.lpszClassName = AGENT_CLASS_NAME;
+	RegisterClassExW(&wc);
+
+	g_hwnd = CreateWindowExW(0, AGENT_CLASS_NAME, nullptr,
+		WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_VSCROLL,
+		0, 0, 0, 0, hSlot, nullptr, GetModuleHandleW(nullptr), nullptr);
+	if (g_hwnd == nullptr) return;
+	PanelSetSlotContent(PanelSlot_Chat, g_hwnd);
+}
+
+HWND AgentPanelGetHwnd() noexcept {
+	return g_hwnd;
+}
+
+void AgentPanelShow(HWND hwndMain) noexcept {
+	AgentPanelCreate(hwndMain);
+	if (g_hwnd == nullptr) return;
+	EnsureInit();
+	PositionEdit();
+	g_needLayout = true;
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void AgentPanelOnWorkspaceChanged() noexcept {
+	if (g_hwnd == nullptr) return;
+	if (!g_hax.tried) {
+		// not initialised yet: will use the new folder on first open
+		return;
+	}
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && g_agentCwd == ws) {
+		return;
+	}
+	if (g_busy) {
+		AddNoteText(U(L"Workspace changed — start a new session after this turn.",
+			L"工作区已切换：当前对话结束后请新建会话。"), false);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	KillTimer(g_hwnd, IDT_AGENT_POLL);
+	if (g_inited && g_hax.shutdown != nullptr) {
+		g_hax.shutdown();
+	}
+	g_inited = false;
+	g_initFailed = false;
+	g_busy = false;
+	g_canResume = false;
+	g_status.clear();
+	g_model.clear();
+	g_hax.tried = false;
+	ClearEntries();
+	EnsureInit();
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void AgentPanelDestroy() noexcept {
+	if (g_hwnd != nullptr) {
+		KillTimer(g_hwnd, IDT_AGENT_POLL);
+	}
+	if (g_inited && g_hax.shutdown != nullptr) {
+		g_hax.shutdown();
+	}
+	g_inited = false;
+	g_hwndEdit = nullptr;
+	g_editOldProc = nullptr;
+	if (g_brEdit != nullptr) {
+		DeleteObject(g_brEdit);
+		g_brEdit = nullptr;
+	}
+	DestroyFonts();
+	if (g_layoutDC != nullptr) {
+		DeleteDC(g_layoutDC);
+		g_layoutDC = nullptr;
+	}
+	if (g_hwnd != nullptr) {
+		HWND h = g_hwnd;
+		g_hwnd = nullptr;
+		DestroyWindow(h);
+	}
+	g_entries.clear();
+}
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif

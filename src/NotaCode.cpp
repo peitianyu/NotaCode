@@ -29,6 +29,7 @@
 // #include <dbghelp.h>
 #include <cstdio>
 #include <cinttypes>
+#include <string>
 #include "SciCall.h"
 #include "VectorISA.h"
 #include "config.h"
@@ -48,6 +49,7 @@
 #include "Results.h"
 #include "ShellMenu.h"
 #include "Update.h"
+#include "AgentPanel.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -1172,6 +1174,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 		return DefWindowProc(hwnd, umsg, wParam, lParam);
 	}
 
+	case WM_AGENT_FILE_CHANGED: {
+		std::wstring *changed = reinterpret_cast<std::wstring *>(lParam);
+		if (changed != nullptr) {
+			const bool same = szCurFile[0] != L'\0' && _wcsicmp(changed->c_str(), szCurFile) == 0;
+			delete changed;
+			if (same && !IsDocumentModified()) {
+				FileLoad(static_cast<FileLoadFlag>(FileLoadFlag_DontSave | FileLoadFlag_Reload), szCurFile);
+			}
+		}
+		return 0;
+	}
+
 	case WM_CREATE:
 		return MsgCreate(hwnd, wParam, lParam);
 
@@ -1193,6 +1207,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 			if (hDlgFindReplace != nullptr) {
 				DestroyWindow(hDlgFindReplace);
 			}
+
+			// stop the AI agent worker and unload hax_core.dll
+			AgentPanelDestroy();
 
 			// call SaveSettings() when hwndToolbar is still valid
 			SaveAllSettings(true);
@@ -1925,9 +1942,13 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	// Create docked panel host: sidebar / bottom / chat slot
 	PanelCreate(hwnd);
 	FileTreeCreate(hwnd);
+	AgentPanelCreate(hwnd);
 	WorkspaceRefreshUI();
 	if (PanelIsVisible(PanelSlot_Bottom)) {
 		TerminalCreate(hwnd);
+	}
+	if (PanelIsVisible(PanelSlot_Chat)) {
+		AgentPanelShow(hwnd);
 	}
 
 	TabsInit(hwnd);
@@ -2702,7 +2723,6 @@ void MsgInitMenu(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	CheckCmd(hmenu, IDM_VIEW_CHAT, PanelIsVisible(PanelSlot_Chat));
 	CheckCmd(hmenu, IDM_VIEW_TABBAR, TabsIsShown());
 	CheckCmd(hmenu, IDM_VIEW_RESULTS, ResultsIsVisible());
-	DisableCmd(hmenu, IDM_VIEW_CHAT, true);	// reserved for P7: needs hax_core.dll
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	CheckMenuRadioItem(hmenu, IDM_LANG_USER_DEFAULT, IDM_LANG_LAST_LANGUAGE, languageMenu, MF_BYCOMMAND);
 #endif
@@ -4391,6 +4411,14 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	case IDM_VIEW_CHAT:
 		PanelToggle(PanelSlot_Chat, hwnd);
+		if (PanelIsVisible(PanelSlot_Chat)) {
+			AgentPanelShow(hwnd);
+			if (g_uCurrentDPI != 0) {
+				SendWMSize(hwnd);
+			}
+		} else if (AgentPanelGetHwnd() != nullptr) {
+			SetFocus(hwndEdit);
+		}
 		break;
 
 	case IDM_VIEW_STATUSBAR:

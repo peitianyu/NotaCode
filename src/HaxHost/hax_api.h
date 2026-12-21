@@ -1,0 +1,109 @@
+/* hax_api.h —— hax_core.dll 对外接口（只含 C99 基础类型，tcc 一侧也能直接包含）。
+ *
+ * 边界约定：
+ *   - DLL 内部持有 hax 的 agent_session / provider / 工作线程；exe 只看到事件。
+ *   - 所有字符串由 DLL 分配（heap 与 exe 的 CRT 不同，但都用 UCRT 的 malloc，hax_edit 与
+ *     hax_core.dll 都由同一 mingw 运行时环境构建时可直接 free；为稳妥，释放统一走
+ *     hax_event_free）。
+ *   - 工作线程投递事件后调用 notify 回调（exe 在回调里 cui_app_wake），主线程每帧 hax_poll。
+ */
+#ifndef HAX_EDIT_HAX_API_H
+#define HAX_EDIT_HAX_API_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32) && defined(HAX_CORE_BUILD)
+#define HAX_API __declspec(dllexport)
+#else
+#define HAX_API
+#endif
+
+/* hax_event.kind */
+enum hax_event_kind {
+    HAX_EV_NONE = 0,
+    HAX_EV_TEXT = 1,        /* 助手正文增量: text/text_len */
+    HAX_EV_REASONING = 2,   /* 思考增量（可空 = 仅表示活动）*/
+    HAX_EV_TOOL_START = 3,  /* text = 工具名, text2 = call_id */
+    HAX_EV_TOOL_DISPLAY = 4,/* 工具实时输出字节: text/text_len */
+    HAX_EV_TOOL_SEEN = 5,   /* 历史里记录的工具调用: text = 工具名, text2 = 参数 JSON */
+    HAX_EV_TOOL_END = 6,    /* text = 工具名, text2 = call_id, v1 = action(0 run,1 refuse,2 skip) */
+    HAX_EV_RETRY = 7,       /* text = 描述; v1 = attempt, v2 = max_attempts */
+    HAX_EV_PROGRESS = 8,    /* v1 = processed, v2 = total */
+    HAX_EV_NOTE = 9,        /* 提示/备注: text */
+    HAX_EV_DIAG = 10,       /* ui_error / ui_note: sub 0 = note, 1 = error; text */
+    HAX_EV_ERROR = 11,      /* 流内错误: text */
+    HAX_EV_STATE = 12,      /* v1 = 1 忙 / 0 空闲 */
+    HAX_EV_DONE = 13,       /* 一轮结束: sub = outcome, v1 = turns, v2 = context_tokens, d1 = spend */
+    HAX_EV_USER = 14        /* 用户消息（恢复历史会话时回放）: text */
+};
+
+/* hax_event.sub for HAX_EV_DONE */
+enum hax_outcome {
+    HAX_OUTCOME_COMPLETE = 0,
+    HAX_OUTCOME_PROVIDER_ERROR = 1,
+    HAX_OUTCOME_INTERRUPTED = 2,
+    HAX_OUTCOME_PAUSED = 3,
+    HAX_OUTCOME_MAX_TURNS = 4,
+    HAX_OUTCOME_FAILED = 5 /* 启动失败（无 provider / 无模型等） */
+};
+
+typedef struct hax_event {
+    int kind;
+    int sub;
+    long long v1;
+    long long v2;
+    double d1;
+    char *text;       /* 可能为 NULL；text_len 为字节数（可含 '\0'）*/
+    int text_len;
+    char *text2;
+    int text2_len;
+} hax_event;
+
+typedef struct hax_queue hax_queue; /* event_queue.h */
+
+/* ---- 生命周期 ---- */
+/* 启动：记录工作目录、初始化 locale/config/libcurl/CA、选择 provider 并建立会话。
+ * 返回 0 成功，-1 失败（详情见 hax_last_error）。 */
+HAX_API int hax_init(const char *cwd);
+/* 可选：指定 provider / model（NULL 表示按配置自动）。返回 0 成功，-1 失败。 */
+HAX_API int hax_set_selection(const char *provider, const char *model);
+/* 发送一条用户消息；忙碌时返回 -1。0 = 已受理。 */
+HAX_API int hax_send(const char *prompt);
+/* 请求取消当前运行（等价 Esc）。 */
+HAX_API void hax_cancel(void);
+/* 1 = 正在跑一轮；0 = 空闲。 */
+HAX_API int hax_busy(void);
+/* 取一个事件：1 = 有事件（*out 的所有权随事件转移，用完调 hax_event_free），0 = 队列空。 */
+HAX_API int hax_poll(hax_event *out);
+HAX_API void hax_event_free(hax_event *ev);
+/* 工作线程入队事件后调用的唤醒回调（在 worker 线程里调用，必须轻量、线程安全）。 */
+HAX_API void hax_set_notify(void (*fn)(void *), void *user);
+/* 收尾：取消 + 等线程结束 + 释放会话与 provider。可重复调用。 */
+HAX_API void hax_shutdown(void);
+
+/* ---- 会话持久化（M7）----
+ * 每轮对话会自动追加写入会话文件（%LOCALAPPDATA%\hax\sessions\<cwd 桶>\*.jsonl）。
+ * 恢复时把记录灌回会话，并以事件回放给 UI：USER 一条 / TEXT / REASONING / 工具三连，
+ * 最后一条 NOTE 作总结。忙碌或有对话内容时拒绝恢复。 */
+/* 1 = 当前工作目录还有可恢复的历史会话。 */
+HAX_API int hax_has_previous_session(void);
+/* 恢复当前目录最新的一份会话。0 成功，-1 失败（原因见 hax_last_error）。 */
+HAX_API int hax_resume_last(void);
+/* 新会话：清空会话内容并换一份新的会话文件（旧文件留在磁盘）。0 成功，-1 忙碌。 */
+HAX_API int hax_session_new(void);
+/* 当前会话文件路径（未写入时为 NULL）；DLL 持有。 */
+HAX_API const char *hax_session_path(void);
+
+/* ---- 只读信息（UI 显示用；返回的字符串由 DLL 持有，直到下一次 hax_shutdown）---- */
+HAX_API const char *hax_provider_name(void);
+HAX_API const char *hax_model_name(void);
+HAX_API const char *hax_last_error(void);
+HAX_API const char *hax_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HAX_EDIT_HAX_API_H */

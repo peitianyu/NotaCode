@@ -1,0 +1,639 @@
+/* hax_host.c —— hax_core.dll 的宿主：进程初始化、provider/会话生命周期、工作线程。
+ *
+ * 线程模型：UI 线程调 hax_init / hax_set_selection / hax_send / hax_poll / hax_shutdown；
+ * 每次 hax_send 起一个 worker 线程跑 agent_loop_run，事件经 event_queue 回到 UI 线程，
+ * 入队后通过 notify 回调（exe 侧 = cui_app_wake）唤醒事件循环。 */
+#define _CRT_SECURE_NO_WARNINGS
+#define WIN32_LEAN_AND_MEAN
+
+#include <windows.h>
+
+#include <curl/curl.h>
+#include <direct.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "event_queue.h"
+#include "hax_api.h"
+#include "hax_host_internal.h"
+
+#include "agent_core.h"
+#include "agent_loop.h"
+#include "agent_stats.h"
+#include "catalog.h"
+#include "config.h"
+#include "diag.h"
+#include "item.h"
+#include "provider.h"
+#include "providers/registry.h"
+#include "session.h"
+#include "system/clock.h"
+#include "system/locale.h"
+#include "transport/ca.h"
+
+struct hax_host {
+    hax_queue queue;
+    void (*notify)(void *);
+    void *notify_user;
+
+    volatile LONG cancel; /* 取消请求（hax_cancel → interrupt_abort_requested）*/
+    volatile LONG busy;   /* 1 = worker 正在跑一轮 */
+    volatile LONG stop;
+
+    int inited;
+    int session_inited;
+
+    struct provider *provider;
+    struct agent_session session;
+    struct session_log *slog; /* 会话记录：每轮自动追加写盘（NULL = 未启用）*/
+
+    HANDLE worker;
+
+    char *cwd;
+    char *prompt; /* 待 worker 取走的用户输入 */
+    char *override_provider;
+    char *override_model;
+
+    char provider_name[128];
+    char model_name[200];
+    char last_error[600];
+};
+
+static struct hax_host g;
+
+/* ------------------------------------------------------------ 内部小工具 */
+
+static char *dup_str(const char *s)
+{
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char *out = malloc(n + 1);
+    if (out) memcpy(out, s, n + 1);
+    return out;
+}
+
+void hax__emit(int kind, int sub, long long v1, long long v2, double d1, const char *text,
+               int text_len, const char *text2, int text2_len)
+{
+    hax_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = kind;
+    ev.sub = sub;
+    ev.v1 = v1;
+    ev.v2 = v2;
+    ev.d1 = d1;
+    if (text) {
+        if (text_len < 0) text_len = (int)strlen(text);
+        ev.text = malloc((size_t)text_len + 1);
+        if (ev.text) {
+            memcpy(ev.text, text, (size_t)text_len);
+            ev.text[text_len] = '\0';
+            ev.text_len = text_len;
+        }
+    }
+    if (text2) {
+        if (text2_len < 0) text2_len = (int)strlen(text2);
+        ev.text2 = malloc((size_t)text2_len + 1);
+        if (ev.text2) {
+            memcpy(ev.text2, text2, (size_t)text2_len);
+            ev.text2[text2_len] = '\0';
+            ev.text2_len = text2_len;
+        }
+    }
+    hax_queue_push(&g.queue, &ev);
+    if (g.notify) g.notify(g.notify_user);
+}
+
+int hax__cancel_requested(void)
+{
+    return InterlockedCompareExchange(&g.cancel, 0, 0) != 0;
+}
+
+void hax__clear_cancel(void)
+{
+    InterlockedExchange(&g.cancel, 0);
+}
+
+struct provider *hax__provider(void)
+{
+    return g.provider;
+}
+
+struct agent_session *hax__session(void)
+{
+    return &g.session;
+}
+
+void hax__note(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, buf, -1, NULL, 0);
+}
+
+void hax__fail(const char *fmt, ...)
+{
+    char buf[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    snprintf(g.last_error, sizeof g.last_error, "%s", buf);
+    hax__emit(HAX_EV_ERROR, 0, 0, 0, 0, buf, -1, NULL, 0);
+}
+
+/* ------------------------------------------------------------ provider / 会话 */
+
+static int provider_select(void)
+{
+    const char *name = (g.override_provider && *g.override_provider) ? g.override_provider
+                                                                     : config_str("provider");
+    if (g.override_model && *g.override_model) config_set_override("model", g.override_model);
+
+    if (name && *name) {
+        const struct provider_def *def = provider_find(name);
+        if (def) g.provider = provider_construct(def);
+    }
+    if (!g.provider) {
+        const struct provider_def *def = provider_default();
+        if (def) g.provider = provider_construct(def);
+    }
+    if (!g.provider) {
+        size_t n = 0;
+        const struct provider_def *const *all = provider_all(&n);
+        for (size_t i = 0; i < n && !g.provider; i++) g.provider = provider_construct(all[i]);
+    }
+    if (!g.provider) {
+        snprintf(g.last_error, sizeof g.last_error,
+                 "没有可用的 provider：请设置 HAX_PROVIDER/HAX_API_KEY 或配置 hax 配置文件");
+        return -1;
+    }
+    const char *pname = g.provider->id ? g.provider->id : (g.provider->name ? g.provider->name : "?");
+    snprintf(g.provider_name, sizeof g.provider_name, "%s", pname);
+    return 0;
+}
+
+static int session_start(void)
+{
+    struct hax_opts opts;
+    memset(&opts, 0, sizeof opts);
+    agent_session_init(&g.session, g.provider, &opts);
+    g.session_inited = 1;
+    if (!g.session.model || !*g.session.model) {
+        snprintf(g.last_error, sizeof g.last_error,
+                 "provider '%s' 尚未选择模型：请设置 HAX_MODEL 或在配置里指定 model",
+                 g.provider_name);
+        return -1;
+    }
+    snprintf(g.model_name, sizeof g.model_name, "%s", g.session.model);
+
+    /* 会话记录（hax 自带 JSONL 持久化）：每轮结束把新条目追加进会话文件。 */
+    if (agent_recording_enabled(g.provider))
+        g.slog = session_log_open(agent_provider_log_name(g.provider), g.session.model,
+                                  g.session.model_label, g.session.effort, config_str("preset"));
+    return 0;
+}
+
+static void session_log_restart(void)
+{
+    if (g.slog) session_log_close(g.slog);
+    g.slog = NULL;
+    if (!g.session_inited || !g.provider || !agent_recording_enabled(g.provider)) return;
+    g.slog = session_log_open(agent_provider_log_name(g.provider), g.session.model,
+                              g.session.model_label, g.session.effort, config_str("preset"));
+}
+
+static void session_stop(void)
+{
+    if (g.slog) {
+        session_log_close(g.slog);
+        g.slog = NULL;
+    }
+    if (g.session_inited) {
+        agent_session_free(&g.session);
+        g.session_inited = 0;
+    }
+    if (g.provider) {
+        if (g.provider->destroy) g.provider->destroy(g.provider);
+        g.provider = NULL;
+    }
+}
+
+/* ------------------------------------------------------------ 工作线程 */
+
+static DWORD WINAPI worker_main(LPVOID arg)
+{
+    (void)arg;
+    char *prompt = g.prompt;
+    g.prompt = NULL;
+
+    size_t items_before = g.session.n_items;
+    long started_ms = monotonic_ms();
+
+    agent_session_add_user(&g.session, prompt ? prompt : "");
+    free(prompt);
+
+    struct agent_loop_params params;
+    memset(&params, 0, sizeof params);
+    params.session = &g.session;
+    params.provider = g.provider;
+    params.tlog = NULL;
+    params.slog = g.slog;
+    params.max_turns = 0;
+    params.continued = 0;
+    hax__hooks_fill(&params.hooks);
+
+    struct agent_loop_result result;
+    memset(&result, 0, sizeof result);
+    agent_loop_run(&params, &result);
+    hax__hooks_reset();
+
+    long elapsed_ms = monotonic_ms() - started_ms;
+    (void)elapsed_ms;
+
+    struct agent_stats stats;
+    memset(&stats, 0, sizeof stats);
+    agent_stats_collect(&g.session, items_before, 0, g.provider, &stats);
+
+    int sub = HAX_OUTCOME_FAILED;
+    switch (result.outcome) {
+    case AGENT_LOOP_COMPLETE: sub = HAX_OUTCOME_COMPLETE; break;
+    case AGENT_LOOP_PROVIDER_ERROR: sub = HAX_OUTCOME_PROVIDER_ERROR; break;
+    case AGENT_LOOP_INTERRUPTED: sub = HAX_OUTCOME_INTERRUPTED; break;
+    case AGENT_LOOP_PAUSED: sub = HAX_OUTCOME_PAUSED; break;
+    case AGENT_LOOP_MAX_TURNS: sub = HAX_OUTCOME_MAX_TURNS; break;
+    }
+    hax__emit(HAX_EV_DONE, sub, result.turns, result.last_context_tokens, stats.total.spend,
+              result.error_message, -1, NULL, 0);
+    agent_loop_result_destroy(&result);
+
+    InterlockedExchange(&g.busy, 0);
+    hax__emit(HAX_EV_STATE, 0, 0, 0, 0, NULL, -1, NULL, 0);
+    return 0;
+}
+
+/* ------------------------------------------------------------ 环境（CA 证书 / 系统代理）
+ * 静态链接的 OpenSSL 没有内置 CA 路径；MinGW 运行时 getenv() 读的是 CRT 缓存，
+ * 因此必须在 DLL 内部用 _putenv_s 设置，才来得及让 libcurl 看到。 */
+
+static void host_setup_env(void)
+{
+    if (!getenv("CURL_CA_BUNDLE") && !getenv("SSL_CERT_FILE")) {
+        char dll[MAX_PATH];
+        HMODULE hm = GetModuleHandleA("hax_core.dll");
+        if (GetModuleFileNameA(hm, dll, sizeof dll)) {
+            char *slash = strrchr(dll, '\\');
+            if (slash) {
+                *slash = '\0';
+                const char *names[] = { "cacert.pem", "ca-bundle.crt" };
+                for (int i = 0; i < 2; i++) {
+                    char path[MAX_PATH];
+                    snprintf(path, sizeof path, "%s\\%s", dll, names[i]);
+                    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+                        _putenv_s("CURL_CA_BUNDLE", path);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!getenv("HTTPS_PROXY") && !getenv("https_proxy")) {
+        HKEY key = NULL;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            DWORD enabled = 0, size = sizeof enabled, type = 0;
+            if (RegQueryValueExA(key, "ProxyEnable", NULL, &type, (BYTE *)&enabled, &size) == ERROR_SUCCESS
+                && type == REG_DWORD && enabled != 0) {
+                char server[512];
+                size = sizeof server;
+                if (RegQueryValueExA(key, "ProxyServer", NULL, &type, (BYTE *)server, &size) == ERROR_SUCCESS
+                    && (type == REG_SZ || type == REG_EXPAND_SZ) && server[0]) {
+                    char proxy[512];
+                    const char *https = strstr(server, "https=");
+                    if (https) {
+                        const char *p = https + 6;
+                        const char *end = strchr(p, ';');
+                        size_t n = end ? (size_t)(end - p) : strlen(p);
+                        if (n >= sizeof proxy) n = sizeof proxy - 1;
+                        memcpy(proxy, p, n);
+                        proxy[n] = '\0';
+                    } else if (strchr(server, '=')) {
+                        proxy[0] = '\0';
+                    } else {
+                        snprintf(proxy, sizeof proxy, "%s", server);
+                    }
+                    if (proxy[0]) {
+                        char url[560];
+                        if (!strstr(proxy, "://"))
+                            snprintf(url, sizeof url, "http://%s", proxy);
+                        else
+                            snprintf(url, sizeof url, "%s", proxy);
+                        _putenv_s("HTTPS_PROXY", url);
+                        _putenv_s("HTTP_PROXY", url);
+                    }
+                }
+            }
+            RegCloseKey(key);
+        }
+    }
+}
+
+/* ------------------------------------------------------------ 对外生命周期 */
+
+int hax_init(const char *cwd)
+{
+    if (g.inited) return 0;
+    hax_queue_init(&g.queue);
+    if (cwd && *cwd) {
+        g.cwd = dup_str(cwd);
+        SetCurrentDirectoryA(cwd);
+    }
+
+    host_setup_env();
+    locale_init_utf8();
+    config_init();
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "curl_global_init failed");
+        return -1;
+    }
+    ca_init();
+
+    if (provider_select() != 0) {
+        curl_global_cleanup();
+        return -1;
+    }
+    if (session_start() != 0) {
+        session_stop();
+        curl_global_cleanup();
+        return -1;
+    }
+    g.inited = 1;
+    return 0;
+}
+
+int hax_set_selection(const char *provider, const char *model)
+{
+    if (g.busy) return -1;
+    free(g.override_provider);
+    free(g.override_model);
+    g.override_provider = dup_str(provider);
+    g.override_model = dup_str(model);
+    if (!g.inited) return 0;
+    session_stop();
+    if (provider_select() != 0 || session_start() != 0) {
+        session_stop();
+        return -1;
+    }
+    /* 记住这次选择（写 state.json，层级高于 config.json）：下次启动沿用。 */
+    config_persist_selection(g.provider_name, g.model_name, NULL);
+    return 0;
+}
+
+void hax_shutdown(void)
+{
+    InterlockedExchange(&g.cancel, 1);
+    if (g.worker) {
+        WaitForSingleObject(g.worker, INFINITE);
+        CloseHandle(g.worker);
+        g.worker = NULL;
+    }
+    session_stop();
+    if (g.inited) {
+        catalog_shutdown();
+        curl_global_cleanup();
+        config_free();
+    }
+    hax_queue_destroy(&g.queue);
+    free(g.cwd);
+    free(g.prompt);
+    free(g.override_provider);
+    free(g.override_model);
+    memset(&g, 0, sizeof g);
+}
+
+/* 供 hax_api.c 调用：起 worker（prompt 的所有权转移给 host）。 */
+int hax__start_worker(char *prompt);
+int hax__start_worker(char *prompt)
+{
+    if (!g.inited) {
+        free(prompt);
+        return -1;
+    }
+    if (g.worker) {
+        CloseHandle(g.worker); /* 上一轮的句柄，线程早已结束（busy 已清零才会进来）*/
+        g.worker = NULL;
+    }
+    free(g.prompt);
+    g.prompt = prompt;
+    InterlockedExchange(&g.cancel, 0);
+    InterlockedExchange(&g.busy, 1);
+    g.worker = CreateThread(NULL, 0, worker_main, NULL, 0, NULL);
+    if (!g.worker) {
+        InterlockedExchange(&g.busy, 0);
+        free(g.prompt);
+        g.prompt = NULL;
+        snprintf(g.last_error, sizeof g.last_error, "CreateThread failed");
+        return -1;
+    }
+    return 0;
+}
+
+char *hax__dup_prompt(const char *prompt)
+{
+    return dup_str(prompt ? prompt : "");
+}
+
+int hax__is_inited(void)
+{
+    return g.inited;
+}
+
+int hax__is_busy(void)
+{
+    return InterlockedCompareExchange(&g.busy, 0, 0) != 0;
+}
+
+void hax__set_cancel(void)
+{
+    InterlockedExchange(&g.cancel, 1);
+}
+
+void hax__set_notify(void (*fn)(void *), void *user)
+{
+    g.notify = fn;
+    g.notify_user = user;
+}
+
+int hax__poll_one(hax_event *out)
+{
+    return hax_queue_pop(&g.queue, out);
+}
+
+void hax__event_free(hax_event *ev)
+{
+    if (!ev) return;
+    free(ev->text);
+    free(ev->text2);
+    ev->text = NULL;
+    ev->text2 = NULL;
+    ev->text_len = 0;
+    ev->text2_len = 0;
+}
+
+const char *hax__provider_name(void)
+{
+    return g.provider_name;
+}
+
+const char *hax__model_name(void)
+{
+    return g.model_name;
+}
+
+const char *hax__last_error_text(void)
+{
+    return g.last_error;
+}
+
+/* ------------------------------------------------------------ 会话持久化（M7） */
+
+static int host_cwd(char *out, size_t cap)
+{
+    return _getcwd(out, (int)cap) ? 0 : -1;
+}
+
+/* 把会话条目回放成 UI 事件：与实时事件同一套（USER / TEXT / REASONING / TOOL_*）。
+ * 工具按「开始 → 参数 → 输出 → 结束」的顺序发；TOOL_END 的 d1 = 1 标记这是历史，
+ * UI 不会据此重载编辑器里的文件。 */
+static void replay_history(const struct item *items, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const struct item *it = &items[i];
+        switch (it->kind) {
+        case ITEM_USER_MESSAGE:
+            if (it->origin == ITEM_ORIGIN_NONE) {
+                hax__emit(HAX_EV_USER, 0, 0, 0, 0, it->text ? it->text : "", -1, NULL, 0);
+            } else if (it->origin == ITEM_ORIGIN_COMPACT_SEED) {
+                hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, "（更早的对话已被压缩成摘要）", -1, NULL, 0);
+            }
+            break;
+        case ITEM_ASSISTANT_MESSAGE:
+            if (it->text && *it->text) hax__emit(HAX_EV_TEXT, 0, 0, 0, 0, it->text, -1, NULL, 0);
+            break;
+        case ITEM_REASONING:
+            if (it->reasoning_text && *it->reasoning_text)
+                hax__emit(HAX_EV_REASONING, 0, 0, 0, 0, it->reasoning_text, -1, NULL, 0);
+            break;
+        case ITEM_TOOL_CALL: {
+            const char *name = (it->tool_name && *it->tool_name) ? it->tool_name : "tool";
+            hax__emit(HAX_EV_TOOL_START, 0, 0, 0, 0, name, -1, it->call_id ? it->call_id : "", -1);
+            hax__emit(HAX_EV_TOOL_SEEN, 0, 0, 0, 0, name, -1,
+                      it->tool_arguments_json ? it->tool_arguments_json : "{}", -1);
+            break;
+        }
+        case ITEM_TOOL_RESULT: {
+            int action = it->origin == ITEM_ORIGIN_REFUSED ? 1
+                         : it->origin == ITEM_ORIGIN_SKIPPED ? 2
+                                                             : 0;
+            const char *out = it->output ? it->output : "";
+            size_t len = strlen(out);
+            if (it->output_hidden_tail < len) len -= it->output_hidden_tail;
+            if (len > 0) hax__emit(HAX_EV_TOOL_DISPLAY, 0, 0, 0, 0, out, (int)len, NULL, 0);
+            hax__emit(HAX_EV_TOOL_END, 0, action, 0, 1.0, "", -1, it->call_id ? it->call_id : "", -1);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+int hax__has_previous_session(void)
+{
+    if (!g.inited) return 0;
+    char cwd[1024];
+    if (host_cwd(cwd, sizeof cwd) != 0) return 0;
+    struct session_entry *entries = NULL;
+    size_t count = 0;
+    if (session_list(cwd, &entries, &count) != 0) return 0;
+    int has = count > 0;
+    session_list_free(entries, count);
+    return has;
+}
+
+int hax__resume_last(void)
+{
+    if (!g.inited) return -1;
+    if (InterlockedCompareExchange(&g.busy, 0, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "hax 正在运行：先等它结束或取消");
+        return -1;
+    }
+    if (g.session.n_items > 0) {
+        snprintf(g.last_error, sizeof g.last_error, "当前会话已有内容：先「新会话」再恢复历史");
+        return -1;
+    }
+    char cwd[1024];
+    if (host_cwd(cwd, sizeof cwd) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "无法取得当前目录");
+        return -1;
+    }
+    struct session_entry *entries = NULL;
+    size_t count = 0;
+    session_list(cwd, &entries, &count);
+    if (count == 0) {
+        session_list_free(entries, count);
+        snprintf(g.last_error, sizeof g.last_error, "这个目录下还没有历史会话");
+        return -1;
+    }
+    char *path = dup_str(entries[0].path); /* 新的在前 */
+    session_list_free(entries, count);
+
+    struct session_loaded loaded;
+    memset(&loaded, 0, sizeof loaded);
+    if (!path || session_load_all(path, &loaded) != 0) {
+        session_loaded_free(&loaded);
+        free(path);
+        snprintf(g.last_error, sizeof g.last_error, "会话文件读不出来");
+        return -1;
+    }
+    agent_session_adopt(&g.session, &loaded); /* 接管 items 数组 */
+    if (g.slog) session_log_close(g.slog);
+    g.slog = session_log_resume(path, loaded.meta.provider, loaded.meta.model, loaded.meta.effort,
+                                loaded.meta.preset, g.session.n_items);
+    /* 之后的新记录按当前 provider/model 写；没发消息前不改动文件。 */
+    session_log_set_meta(g.slog, agent_provider_log_name(g.provider), g.session.model,
+                         g.session.model_label, g.session.effort, config_str("preset"));
+
+    char summary[256];
+    snprintf(summary, sizeof summary, "已恢复上次会话（%zu 条记录），可以接着聊。", g.session.n_items);
+    replay_history(g.session.items, g.session.n_items);
+    hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, summary, -1, NULL, 0);
+
+    session_loaded_free(&loaded); /* 内含 session_meta_free；items 已被 adopt 接管 */
+    free(path);
+    return 0;
+}
+
+int hax__session_new(void)
+{
+    if (!g.inited) return -1;
+    if (InterlockedCompareExchange(&g.busy, 0, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "hax 正在运行：先等它结束或取消");
+        return -1;
+    }
+    agent_session_reset(&g.session);
+    session_log_restart();
+    return 0;
+}
+
+const char *hax__session_path(void)
+{
+    return g.slog ? session_log_path(g.slog) : NULL;
+}
+
+

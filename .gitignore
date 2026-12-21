@@ -3,6 +3,7 @@
 .vs
 bin
 build/bin
+build/hax/obj
 build/temp*
 build/*.zip
 build/CodeLite/*.mk

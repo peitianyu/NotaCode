@@ -26,6 +26,7 @@
 #include "Workspace.h"
 #include "FileTree.h"
 #include "ShellMenu.h"
+#include "AgentPanel.h"
 
 extern HWND hwndMain;
 extern HWND hwndStatus;
@@ -59,6 +60,7 @@ void WorkspaceRefreshUI() noexcept {
 		StatusSetText(hwndStatus, StatusItem_Empty, szWorkspaceFolder);
 	}
 	FileTreeSetRoot(szWorkspaceFolder);
+	AgentPanelOnWorkspaceChanged();
 	UpdateWindowTitle();	// untitled window title shows the folder name
 }
 
