@@ -17,6 +17,7 @@
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <cstdio>
+#include <ctime>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -96,6 +97,9 @@ struct HaxApi {
 	int (*has_previous_session)() = nullptr;
 	int (*resume_last)() = nullptr;
 	int (*session_new)() = nullptr;
+	int (*session_count)() = nullptr;
+	int (*session_info)(int, char *, int, char *, int, long long *) = nullptr;
+	int (*resume_session)(const char *) = nullptr;
 	const char *(*provider_name)() = nullptr;
 	const char *(*model_name)() = nullptr;
 	const char *(*last_error)() = nullptr;
@@ -127,6 +131,9 @@ struct HaxApi {
 		has_previous_session = reinterpret_cast<decltype(has_previous_session)>(GetProcAddress(hMod, "hax_has_previous_session"));
 		resume_last = reinterpret_cast<decltype(resume_last)>(GetProcAddress(hMod, "hax_resume_last"));
 		session_new = reinterpret_cast<decltype(session_new)>(GetProcAddress(hMod, "hax_session_new"));
+		session_count = reinterpret_cast<decltype(session_count)>(GetProcAddress(hMod, "hax_session_count"));
+		session_info = reinterpret_cast<decltype(session_info)>(GetProcAddress(hMod, "hax_session_info"));
+		resume_session = reinterpret_cast<decltype(resume_session)>(GetProcAddress(hMod, "hax_resume_session"));
 		provider_name = reinterpret_cast<decltype(provider_name)>(GetProcAddress(hMod, "hax_provider_name"));
 		model_name = reinterpret_cast<decltype(model_name)>(GetProcAddress(hMod, "hax_model_name"));
 		last_error = reinterpret_cast<decltype(last_error)>(GetProcAddress(hMod, "hax_last_error"));
@@ -253,6 +260,7 @@ static bool g_inited = false;
 static bool g_initFailed = false;
 static bool g_busy = false;
 static bool g_canResume = false;
+static bool g_autoRestored = false;
 static std::wstring g_model;
 static std::wstring g_status;
 static std::vector<Entry> g_entries;
@@ -284,6 +292,7 @@ static bool g_mouseSelecting = false;
 // hit rectangles (computed in paint/layout)
 static RECT g_rcNew = { 0, 0, 0, 0 };
 static RECT g_rcResume = { 0, 0, 0, 0 };
+static RECT g_rcHistory = { 0, 0, 0, 0 };
 static RECT g_rcMore = { 0, 0, 0, 0 };
 static RECT g_rcSend = { 0, 0, 0, 0 };
 static RECT g_rcHeader = { 0, 0, 0, 0 };
@@ -774,6 +783,16 @@ static void ClearEntries() noexcept {
 	g_mouseSelecting = false;
 }
 
+static void CollapseAllReasoning() noexcept {
+	for (Entry &re : g_entries) {
+		if (re.kind == K_Reasoning && !re.collapsed) {
+			re.collapsed = true;
+			re.dirty = true;
+			g_needLayout = true;
+		}
+	}
+}
+
 static void AgentCancelInternal() noexcept {
 	if (g_inited && g_busy && g_hax.cancel != nullptr) {
 		g_hax.cancel();
@@ -893,19 +912,110 @@ static void ShowMoreMenu() noexcept {
 	else if (cmd == 2) ReloadAgentConnection();
 }
 
+static void RestoreLatestSession() noexcept {
+	if (!g_inited || g_busy || g_hax.resume_last == nullptr) return;
+	if (g_hax.has_previous_session && !g_hax.has_previous_session()) return;
+	if (g_hax.resume_last() != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		if (!err.empty() && g_entries.empty()) {
+			AddNoteText(err, true);
+		}
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	ClearEntries();
+	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
+	g_status = U(L"restored last session", L"已恢复上次会话");
+	DrainEvents();
+	CollapseAllReasoning();
+	g_needLayout = true;
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
 static void ResumeLastSession() noexcept {
 	if (!g_inited || g_busy || g_hax.resume_last == nullptr) return;
-	ClearEntries();
-	if (g_hax.resume_last() != 0) {
+	RestoreLatestSession();
+}
+
+static void LoadHistorySession(const char *path) noexcept {
+	if (!g_inited || g_busy || path == nullptr || *path == '\0') return;
+	if (g_hax.resume_session == nullptr) return;
+	if (g_hax.resume_session(path) != 0) {
 		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
 		AddNoteText(err, true);
 		InvalidateRect(g_hwnd, nullptr, FALSE);
 		return;
 	}
+	ClearEntries();
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
-	g_status = U(L"restored last session", L"已恢复上次会话");
+	g_status = U(L"restored history session", L"已恢复历史会话");
 	DrainEvents();
+	CollapseAllReasoning();
+	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static std::wstring EscapeMenuText(const std::wstring &s) noexcept {
+	std::wstring out;
+	out.reserve(s.size());
+	for (WCHAR ch : s) {
+		if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+		if (ch == L'&') out += L"&&";
+		else out.push_back(ch);
+	}
+	if (out.size() > 64) {
+		out.resize(63);
+		out += L"…";
+	}
+	return out;
+}
+
+static void ShowHistoryMenu() noexcept {
+	if (!g_inited || g_hwnd == nullptr) return;
+	if (g_busy) {
+		AddNoteText(U(L"Agent is busy: wait or stop first.", L"Agent 正在运行：请等它结束或先停止。"), false);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	HMENU menu = CreatePopupMenu();
+	if (menu == nullptr) return;
+	std::vector<std::string> paths;
+	int count = (g_hax.session_count && g_hax.session_info) ? g_hax.session_count() : 0;
+	if (count <= 0) {
+		const std::wstring none = U(L"(No history in this folder)", L"（当前目录还没有历史会话）");
+		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, none.c_str());
+	}
+	const int maxItems = 20;
+	for (int i = 0; i < count && i < maxItems; ++i) {
+		char title[512] = { 0 };
+		char path[1024] = { 0 };
+		long long mtime = 0;
+		if (g_hax.session_info(i, title, static_cast<int>(sizeof(title)), path,
+			static_cast<int>(sizeof(path)), &mtime) != 0) {
+			continue;
+		}
+		WCHAR date[32] = L"";
+		const time_t tt = static_cast<time_t>(mtime);
+		struct tm lt;
+		if (localtime_s(&lt, &tt) == 0) {
+			swprintf_s(date, COUNTOF(date), L"%02d-%02d %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+		}
+		std::wstring label = date;
+		if (!label.empty()) label += L"  ";
+		label += EscapeMenuText(Utf8ToWide(title));
+		AppendMenuW(menu, MF_STRING, 100 + static_cast<UINT>(paths.size()), label.c_str());
+		paths.emplace_back(path);
+	}
+	POINT pt;
+	GetCursorPos(&pt);
+	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
+	DestroyMenu(menu);
+	if (cmd >= 100) {
+		const size_t idx = static_cast<size_t>(cmd - 100);
+		if (idx < paths.size()) {
+			LoadHistorySession(paths[idx].c_str());
+		}
+	}
 }
 
 //----------------------------------------------------------------------
@@ -1491,6 +1601,8 @@ static void PaintAgent(HDC hdc) noexcept {
 			g_rcResume = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
 			right -= btn + AgentScale(6);
 		}
+		g_rcHistory = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
+		right -= btn + AgentScale(6);
 		g_rcMore = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
 		right -= btn + AgentScale(6);
 
@@ -1519,6 +1631,7 @@ static void PaintAgent(HDC hdc) noexcept {
 		};
 		drawHeaderBtn(g_rcNew, L"+");
 		if (g_rcResume.left != 0) drawHeaderBtn(g_rcResume, L"↺");
+		drawHeaderBtn(g_rcHistory, L"☰");
 		drawHeaderBtn(g_rcMore, L"⋯");
 	}
 
@@ -1566,7 +1679,6 @@ static void PaintAgent(HDC hdc) noexcept {
 		} else if (e.kind == K_Tool) {
 			RECT card = { AgentScale(10), top, w - AgentScale(10), top + e.height };
 			FillRoundRect(mem, card, AgentScale(8), pal.cardBg, pal.border, true);
-			const int headH = AgentScale(30);
 			// arrow
 			const std::wstring arrow = e.expanded ? L"▾" : L"▸";
 			DrawLineText(mem, g_fonts.smallFont, pal.muted, view, AgentScale(16), top + AgentScale(6), arrow);
@@ -1913,6 +2025,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			ResumeLastSession();
 			return 0;
 		}
+		if (PtInRect(&g_rcHistory, pt)) {
+			ShowHistoryMenu();
+			return 0;
+		}
 		if (PtInRect(&g_rcMore, pt)) {
 			ShowMoreMenu();
 			return 0;
@@ -2074,6 +2190,13 @@ void AgentPanelShow(HWND hwndMain) noexcept {
 	AgentPanelCreate(hwndMain);
 	if (g_hwnd == nullptr) return;
 	EnsureInit();
+	if (g_inited && g_hax.set_notify) {
+		g_hax.set_notify(HaxNotify, g_hwnd);
+	}
+	if (!g_autoRestored && g_inited && !g_busy && g_entries.empty()) {
+		g_autoRestored = true;
+		RestoreLatestSession();
+	}
 	PositionEdit();
 	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2094,6 +2217,7 @@ static void ReloadAgentConnection() noexcept {
 	g_initFailed = false;
 	g_busy = false;
 	g_canResume = false;
+	g_autoRestored = false;
 	g_status.clear();
 	g_model.clear();
 	g_agentCwd.clear();
@@ -2102,6 +2226,7 @@ static void ReloadAgentConnection() noexcept {
 	EnsureInit();
 	if (g_inited) {
 		g_status = U(L"config reloaded", L"配置已重新加载");
+		if (g_hwnd != nullptr && g_hax.set_notify) g_hax.set_notify(HaxNotify, g_hwnd);
 	}
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -2130,11 +2255,19 @@ void AgentPanelOnWorkspaceChanged() noexcept {
 	g_initFailed = false;
 	g_busy = false;
 	g_canResume = false;
+	g_autoRestored = false;
 	g_status.clear();
 	g_model.clear();
 	g_hax.tried = false;
 	ClearEntries();
 	EnsureInit();
+	if (g_inited) {
+		if (g_hax.set_notify) g_hax.set_notify(HaxNotify, g_hwnd);
+		if (!g_busy && g_entries.empty()) {
+			g_autoRestored = true;
+			RestoreLatestSession();
+		}
+	}
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 

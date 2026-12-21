@@ -83,3 +83,19 @@ const char *hax_session_path(void)
 {
     return hax__session_path();
 }
+
+int hax_session_count(void)
+{
+    return hax__session_count();
+}
+
+int hax_session_info(int index, char *title, int title_cap,
+                     char *path, int path_cap, long long *mtime)
+{
+    return hax__session_info(index, title, title_cap, path, path_cap, mtime);
+}
+
+int hax_resume_session(const char *path)
+{
+    return hax__resume_session(path);
+}

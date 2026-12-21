@@ -15,7 +15,7 @@ $MingwLib = Join-Path $MingwRoot 'lib'
 
 $HaxList = Join-Path $Root 'build\hax\hax_sources.txt'
 $ObjDir = Join-Path $Root 'build\hax\obj'
-$OutDir = Join-Path $Root 'build\bin\Release\x64'
+$OutDir = if ($env:HAX_OUT_DIR) { $env:HAX_OUT_DIR } else { Join-Path $Root 'build\bin\Release\x64' }
 $Dll = Join-Path $OutDir 'hax_core.dll'
 
 function To-Fwd([string]$p) { return ($p -replace '\\', '/') }

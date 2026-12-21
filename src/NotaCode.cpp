@@ -321,6 +321,11 @@ struct CachedStatusItem {
 	LPCWSTR pszTerminal;
 	WCHAR tchTerminal[64];
 
+	LPCWSTR pszTermButton;
+	LPCWSTR pszAgentButton;
+	WCHAR tchTermButton[32];
+	WCHAR tchAgentButton[32];
+
 	WCHAR tchItemFormat[128]; // IDS_STATUSITEM_FORMAT
 	WCHAR tchLexerName[MAX_EDITLEXER_NAME_SIZE];
 };
@@ -2079,6 +2084,14 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 	GetString(IDS_STATUSITEM_FORMAT, cachedStatusItem.tchItemFormat, COUNTOF(cachedStatusItem.tchItemFormat));
 	TerminalEnvLabel(cachedStatusItem.tchTerminal, COUNTOF(cachedStatusItem.tchTerminal));
 	cachedStatusItem.pszTerminal = cachedStatusItem.tchTerminal;
+	{
+		std::wstring label = UiText(L"Terminal", L"终端");
+		lstrcpynW(cachedStatusItem.tchTermButton, label.c_str(), COUNTOF(cachedStatusItem.tchTermButton));
+		cachedStatusItem.pszTermButton = cachedStatusItem.tchTermButton;
+		label = L"Agent";
+		lstrcpynW(cachedStatusItem.tchAgentButton, label.c_str(), COUNTOF(cachedStatusItem.tchAgentButton));
+		cachedStatusItem.pszAgentButton = cachedStatusItem.tchAgentButton;
+	}
 	const DWORD dwStatusbarStyle = bShowStatusbar ? (WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE) : (WS_CHILD | WS_CLIPSIBLINGS);
 	hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
 
@@ -4959,9 +4972,6 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	if (hMenu == nullptr) {
 		return;
 	}
-	if (pt.x == -1 && pt.y == -1) {
-		GetCursorPos(&pt);
-	}
 	const LPCWSTR cur = TerminalGetShell();
 	const bool bCurWsl = TerminalIsWslEnvironment();
 	const UINT cmdLocalCmd = 1;
@@ -4999,8 +5009,25 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 		CheckMenuRadioItem(hMenu, 1, cmdWslBase + 63, checkedId, MF_BYCOMMAND);
 	}
 
-	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
-		pt.x, pt.y, 0, hwnd, nullptr);
+	// show the switch menu right above the status bar item instead of at the cursor
+	UINT align = TPM_LEFTALIGN | TPM_BOTTOMALIGN;
+	int x = pt.x;
+	int y = pt.y;
+	RECT rcItem = { 0, 0, 0, 0 };
+	if (hwndStatus != nullptr
+		&& SendMessage(hwndStatus, SB_GETRECT, StatusItem_Terminal, AsInteger<LPARAM>(&rcItem)) != 0) {
+		MapWindowPoints(hwndStatus, HWND_DESKTOP, reinterpret_cast<LPPOINT>(&rcItem), 2);
+		x = rcItem.right;
+		y = rcItem.top;
+		align = TPM_RIGHTALIGN | TPM_BOTTOMALIGN;
+	} else if (x == -1 && y == -1) {
+		POINT cursor;
+		GetCursorPos(&cursor);
+		x = cursor.x;
+		y = cursor.y;
+	}
+	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align,
+		x, y, 0, hwnd, nullptr);
 	DestroyMenu(hMenu);
 	if (cmd == 0) {
 		return;
@@ -5419,6 +5446,14 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 				ShowTerminalEnvMenu(hwnd, pnmm->pt);
 				return TRUE;
 
+			case StatusItem_TermBtn:
+				SendWMCommand(hwnd, IDM_VIEW_BOTTOMPANEL);
+				return TRUE;
+
+			case StatusItem_AgentBtn:
+				SendWMCommand(hwnd, IDM_VIEW_CHAT);
+				return TRUE;
+
 			default:
 				return FALSE;
 			}
@@ -5723,7 +5758,7 @@ void LoadSettings() noexcept {
 	}
 
 	bShowMenu = section.GetBool(L"ShowMenu", true);
-	bShowToolbar = section.GetBool(L"ShowToolbar", true);
+	bShowToolbar = section.GetBool(L"ShowToolbar", false);
 	iAutoScaleToolbar = section.GetInt(L"AutoScaleToolbar", USER_DEFAULT_SCREEN_DPI);
 	bShowStatusbar = section.GetBool(L"ShowStatusbar", true);
 	TabsSetShown(section.GetBool(L"ShowTabs", true));
@@ -5746,6 +5781,7 @@ void LoadSettings() noexcept {
 		ShellFoldersAppend(value);
 	}
 	TerminalSetShell(section.GetValue(L"TerminalShell"));
+	TerminalSetFontSize(section.GetInt(L"TerminalFontSize", 10));
   UpdateStatusBarCache(StatusItem_Terminal);
 
 	iValue = section.GetInt(L"FullScreenMode", FullScreenMode_Default);
@@ -5983,7 +6019,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	Toolbar_GetButtons(hwndToolbar, TOOLBAR_COMMAND_BASE, tchToolbarButtons, COUNTOF(tchToolbarButtons));
 	section.SetStringEx(L"ToolbarButtons", tchToolbarButtons, DefaultToolbarButtons);
 	section.SetBoolEx(L"ShowMenu", bShowMenu, true);
-	section.SetBoolEx(L"ShowToolbar", bShowToolbar, true);
+	section.SetBoolEx(L"ShowToolbar", bShowToolbar, false);
 	section.SetIntEx(L"AutoScaleToolbar", iAutoScaleToolbar, USER_DEFAULT_SCREEN_DPI);
 	section.SetBoolEx(L"ShowStatusbar", bShowStatusbar, true);
 	section.SetBoolEx(L"ShowTabs", TabsIsShown(), true);
@@ -6000,6 +6036,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 		section.SetString(key, ShellFoldersGet(i));
 	}
 	section.SetString(L"TerminalShell", TerminalGetShell());
+	section.SetIntEx(L"TerminalFontSize", TerminalGetFontSize(), 10);
 	section.SetIntEx(L"FullScreenMode", iFullScreenMode, FullScreenMode_Default);
 
 	SaveIniSection(INI_SECTION_NAME_SETTINGS, pIniSectionBuf);
@@ -7054,6 +7091,8 @@ void UpdateStatusbar() noexcept {
 	items[StatusItem_Zoom] = cachedStatusItem.tchZoom;
 	items[StatusItem_DocSize] = tchDocSize;
 	items[StatusItem_Terminal] = cachedStatusItem.pszTerminal;
+	items[StatusItem_TermBtn] = cachedStatusItem.pszTermButton;
+	items[StatusItem_AgentBtn] = cachedStatusItem.pszAgentButton;
 
 	static int cachedWidth[StatusItem_ItemCount];
 	int aWidth[StatusItem_ItemCount];

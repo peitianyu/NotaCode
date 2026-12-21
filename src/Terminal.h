@@ -40,6 +40,9 @@ void TerminalNewLocalTab() noexcept;
 // Installed WSL distributions (registry), for the "choose distribution" menu
 int  TerminalWslDistroCount() noexcept;
 bool TerminalWslDistroName(int index, LPWSTR lpszName, int cchName) noexcept;
+// Terminal font size in points (zoom, 6..20, default 10)
+int  TerminalGetFontSize() noexcept;
+void TerminalSetFontSize(int pt) noexcept;
 // name of the default WSL distribution, e.g. "u20" (false when none is installed)
 bool TerminalWslDefaultDistroName(LPWSTR pszName, int cchName) noexcept;
 // true when the default terminal shell is WSL (for the status bar switch button

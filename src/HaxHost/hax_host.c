@@ -566,15 +566,42 @@ int hax__has_previous_session(void)
     return has;
 }
 
-int hax__resume_last(void)
+static int resume_session_path(const char *path)
 {
     if (!g.inited) return -1;
     if (InterlockedCompareExchange(&g.busy, 0, 0) != 0) {
         snprintf(g.last_error, sizeof g.last_error, "hax 正在运行：先等它结束或取消");
         return -1;
     }
-    if (g.session.n_items > 0) {
-        snprintf(g.last_error, sizeof g.last_error, "当前会话已有内容：先「新会话」再恢复历史");
+    struct session_loaded loaded;
+    memset(&loaded, 0, sizeof loaded);
+    if (!path || !*path || session_load_all(path, &loaded) != 0) {
+        session_loaded_free(&loaded);
+        snprintf(g.last_error, sizeof g.last_error, "会话文件读不出来");
+        return -1;
+    }
+    agent_session_adopt(&g.session, &loaded); /* 接管 items 数组（会重置旧会话）*/
+    if (g.slog) session_log_close(g.slog);
+    g.slog = session_log_resume(path, loaded.meta.provider, loaded.meta.model, loaded.meta.effort,
+                                loaded.meta.preset, g.session.n_items);
+    /* 之后的新记录按当前 provider/model 写；没发消息前不改动文件。 */
+    session_log_set_meta(g.slog, agent_provider_log_name(g.provider), g.session.model,
+                         g.session.model_label, g.session.effort, config_str("preset"));
+
+    char summary[256];
+    snprintf(summary, sizeof summary, "已恢复历史会话（%zu 条记录），可以接着聊。", g.session.n_items);
+    replay_history(g.session.items, g.session.n_items);
+    hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, summary, -1, NULL, 0);
+
+    session_loaded_free(&loaded); /* 内含 session_meta_free；items 已被 adopt 接管 */
+    return 0;
+}
+
+int hax__resume_last(void)
+{
+    if (!g.inited) return -1;
+    if (InterlockedCompareExchange(&g.busy, 0, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "hax 正在运行：先等它结束或取消");
         return -1;
     }
     char cwd[1024];
@@ -592,31 +619,96 @@ int hax__resume_last(void)
     }
     char *path = dup_str(entries[0].path); /* 新的在前 */
     session_list_free(entries, count);
+    if (!path) return -1;
+    const int rc = resume_session_path(path);
+    free(path);
+    return rc;
+}
 
-    struct session_loaded loaded;
-    memset(&loaded, 0, sizeof loaded);
-    if (!path || session_load_all(path, &loaded) != 0) {
-        session_loaded_free(&loaded);
-        free(path);
-        snprintf(g.last_error, sizeof g.last_error, "会话文件读不出来");
+static int copy_utf8_buf(char *dst, int cap, const char *src)
+{
+    if (!dst || cap <= 0) return 0;
+    if (!src) src = "";
+    size_t n = strlen(src);
+    if (n >= (size_t)cap) n = (size_t)cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+    return (int)n;
+}
+
+int hax__session_count(void)
+{
+    if (!g.inited) return 0;
+    char cwd[1024];
+    if (host_cwd(cwd, sizeof cwd) != 0) return 0;
+    struct session_entry *entries = NULL;
+    size_t count = 0;
+    if (session_list(cwd, &entries, &count) != 0) return 0;
+    const int n = (int)count;
+    session_list_free(entries, count);
+    return n;
+}
+
+static void copy_title_utf8(char *dst, int cap, const char *src)
+{
+    if (!dst || cap <= 0) return;
+    if (!src) src = "";
+    size_t limit = (size_t)cap - 1;
+    size_t len = strlen(src);
+    if (len > limit) {
+        size_t cut = limit;
+        while (cut > 0 && ((unsigned char)src[cut] & 0xC0) == 0x80) cut--;
+        len = cut;
+    }
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+}
+
+int hax__session_info(int index, char *title, int title_cap,
+                      char *path, int path_cap, long long *mtime)
+{
+    if (!g.inited || index < 0) return -1;
+    char cwd[1024];
+    if (host_cwd(cwd, sizeof cwd) != 0) return -1;
+    struct session_entry *entries = NULL;
+    size_t count = 0;
+    if (session_list(cwd, &entries, &count) != 0 || (size_t)index >= count) {
+        session_list_free(entries, count);
         return -1;
     }
-    agent_session_adopt(&g.session, &loaded); /* 接管 items 数组 */
-    if (g.slog) session_log_close(g.slog);
-    g.slog = session_log_resume(path, loaded.meta.provider, loaded.meta.model, loaded.meta.effort,
-                                loaded.meta.preset, g.session.n_items);
-    /* 之后的新记录按当前 provider/model 写；没发消息前不改动文件。 */
-    session_log_set_meta(g.slog, agent_provider_log_name(g.provider), g.session.model,
-                         g.session.model_label, g.session.effort, config_str("preset"));
-
-    char summary[256];
-    snprintf(summary, sizeof summary, "已恢复上次会话（%zu 条记录），可以接着聊。", g.session.n_items);
-    replay_history(g.session.items, g.session.n_items);
-    hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, summary, -1, NULL, 0);
-
-    session_loaded_free(&loaded); /* 内含 session_meta_free；items 已被 adopt 接管 */
-    free(path);
+    struct session_entry *e = &entries[index];
+    const char *prompt = NULL;
+    int seed_only = 0;
+    struct session_loaded loaded;
+    memset(&loaded, 0, sizeof loaded);
+    if (session_load_all(e->path, &loaded) == 0) {
+        for (size_t i = 0; i < loaded.n_items; i++) {
+            const struct item *it = &loaded.items[i];
+            if (it->kind != ITEM_USER_MESSAGE) continue;
+            if (it->origin == ITEM_ORIGIN_NONE && it->text && *it->text) {
+                prompt = it->text;
+                break;
+            }
+            if (it->origin == ITEM_ORIGIN_COMPACT_SEED) seed_only = 1;
+        }
+    }
+    if (!prompt) prompt = seed_only ? "(compacted)" : "(untitled)";
+    copy_title_utf8(title, title_cap, prompt);
+    copy_utf8_buf(path, path_cap, e->path);
+    if (mtime) *mtime = (long long)e->mtime;
+    session_loaded_free(&loaded);
+    session_list_free(entries, count);
     return 0;
+}
+
+int hax__resume_session(const char *path)
+{
+    return resume_session_path(path);
 }
 
 int hax__session_new(void)

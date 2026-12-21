@@ -95,6 +95,14 @@ HAX_API int hax_resume_last(void);
 HAX_API int hax_session_new(void);
 /* 当前会话文件路径（未写入时为 NULL）；DLL 持有。 */
 HAX_API const char *hax_session_path(void);
+/* 当前工作目录下的历史会话数量（新的在前）。 */
+HAX_API int hax_session_count(void);
+/* 第 index 个历史会话（0 = 最新）：title / path 写入调用方缓冲区（UTF-8）。
+ * 返回 0 成功，-1 越界或失败。 */
+HAX_API int hax_session_info(int index, char *title, int title_cap,
+                             char *path, int path_cap, long long *mtime);
+/* 恢复指定会话文件（替换当前会话），成功时通过事件回放历史内容。 */
+HAX_API int hax_resume_session(const char *path);
 
 /* ---- 只读信息（UI 显示用；返回的字符串由 DLL 持有，直到下一次 hax_shutdown）---- */
 HAX_API const char *hax_provider_name(void);

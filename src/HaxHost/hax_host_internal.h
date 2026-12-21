@@ -47,5 +47,9 @@ int hax__has_previous_session(void);
 int hax__resume_last(void);
 int hax__session_new(void);
 const char *hax__session_path(void);
+int hax__session_count(void);
+int hax__session_info(int index, char *title, int title_cap,
+                      char *path, int path_cap, long long *mtime);
+int hax__resume_session(const char *path);
 
 #endif /* HAX_EDIT_HAX_HOST_INTERNAL_H */

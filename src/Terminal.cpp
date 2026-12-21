@@ -154,7 +154,9 @@ static HWND gHwndMain;
 static HINSTANCE hTermInst;
 static COLORREF gDefaultFg, gDefaultBg;
 static HFONT gFont;
+static int gFontPt = 10;
 static int gCellW, gCellH;
+static void TermZoomBy(int delta) noexcept;
 static std::vector<TermSession *> gSessions;
 static std::vector<TermTab *> gTabs;
 static std::vector<LeafRect> gLeaves;
@@ -2803,10 +2805,14 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	}
 
 	case WM_MOUSEWHEEL: {
+		const int wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+		if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) {
+			if (wheelDelta != 0) TermZoomBy(wheelDelta > 0 ? 1 : -1);
+			return 0;
+		}
 		TermSession *s = TermActiveSession();
 		if (s != nullptr) {
-			const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-			s->viewOffset += (delta / WHEEL_DELTA) * 3;
+			s->viewOffset += (wheelDelta / WHEEL_DELTA) * 3;
 			if (s->viewOffset < 0) s->viewOffset = 0;
 			if (s->viewOffset > s->scrollLines) s->viewOffset = s->scrollLines;
 			InvalidateRect(hwnd, nullptr, FALSE);
@@ -2817,6 +2823,23 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_KEYDOWN: {
 		TermSession *s = TermActiveSession();
 		if (s == nullptr) return 0;
+		const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+		const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		if (bCtrl && !bAlt) {
+			if (wParam == VK_ADD || wParam == VK_OEM_PLUS) {
+				TermZoomBy(1);
+				return 0;
+			}
+			if (wParam == VK_SUBTRACT || wParam == VK_OEM_MINUS) {
+				TermZoomBy(-1);
+				return 0;
+			}
+			if (wParam == VK_OEM_5) {
+				TermZoomBy(10 - gFontPt);
+				return 0;
+			}
+		}
 		if (gFindOpen) {
 			// the find bar in the tab bar owns the keyboard while it is open
 			const bool bCtrlF = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -2850,9 +2873,6 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			}
 			return 0;
 		}
-		const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-		const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-		const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 		if (bCtrl && !bAlt) {
 			if (wParam == 'F' && !bShift) {
 				TermFindOpen();
@@ -3056,7 +3076,7 @@ static void TermUpdateFont() noexcept {
 	if (dpi == 0) dpi = 96;
 	LOGFONTW lf;
 	memset(&lf, 0, sizeof(lf));
-	lf.lfHeight = -MulDiv(10, static_cast<int>(dpi), 72);
+	lf.lfHeight = -MulDiv(gFontPt, static_cast<int>(dpi), 72);
 	lf.lfWeight = FW_NORMAL;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
@@ -3075,6 +3095,34 @@ static void TermUpdateFont() noexcept {
 	if (gCellH <= 0) gCellH = 16;
 	SelectObject(hdc, hOld);
 	ReleaseDC(nullptr, hdc);
+}
+
+static void TermZoomBy(int delta) noexcept {
+	int pt = gFontPt + delta;
+	if (pt < 6) pt = 6;
+	if (pt > 20) pt = 20;
+	if (pt == gFontPt) return;
+	gFontPt = pt;
+	if (hwndTerm == nullptr) return;
+	TermUpdateFont();
+	TermRelayout();
+	InvalidateRect(hwndTerm, nullptr, TRUE);
+}
+
+int TerminalGetFontSize() noexcept {
+	return gFontPt;
+}
+
+void TerminalSetFontSize(int pt) noexcept {
+	if (pt < 6) pt = 6;
+	if (pt > 20) pt = 20;
+	if (pt == gFontPt) return;
+	gFontPt = pt;
+	if (hwndTerm != nullptr) {
+		TermUpdateFont();
+		TermRelayout();
+		InvalidateRect(hwndTerm, nullptr, TRUE);
+	}
 }
 
 // ------------------------------------------------------------------ public API
