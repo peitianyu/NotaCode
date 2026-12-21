@@ -65,6 +65,64 @@ static bool ShellMenuWriteKey(LPCWSTR lpszSubKey, LPCWSTR lpszLabel, LPCWSTR lps
 	return ok;
 }
 
+// Explorer resolves the taskbar jump list's application entry (name + icon)
+// through the Start Menu shortcut that carries our AppUserModelID; without it
+// the entry shows a stale placeholder with an old icon.
+// propkey.h hides the Windows 7 AppUserModel keys while _WIN32_WINNT < 0x0601.
+static const PROPERTYKEY PKEY_AppUserModel_ID_Local = {
+	{ 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 5
+};
+
+static void ShellShortcutWrite(LPCWSTR lpszLinkPath) noexcept {
+	IShellLinkW *psl = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
+		return;
+	}
+	WCHAR szExe[MAX_PATH];
+	GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
+	WCHAR szDir[MAX_PATH];
+	lstrcpyn(szDir, szExe, COUNTOF(szDir));
+	PathRemoveFileSpecW(szDir);
+	psl->SetPath(szExe);
+	psl->SetWorkingDirectory(szDir);
+	psl->SetIconLocation(szExe, 0);
+	psl->SetDescription(UiText(L"NotaCode Text Editor", L"NotaCode 文本编辑器"));
+	IPropertyStore *pps = nullptr;
+	if (SUCCEEDED(psl->QueryInterface(IID_PPV_ARGS(&pps)))) {
+		PROPVARIANT pv;
+		memset(&pv, 0, sizeof(pv));
+		pv.vt = VT_LPWSTR;
+		pv.pwszVal = const_cast<LPWSTR>(L"NotaCode");
+		pps->SetValue(PKEY_Title, pv);
+		memset(&pv, 0, sizeof(pv));
+		pv.vt = VT_LPWSTR;
+		pv.pwszVal = (g_wchAppUserModelID[0] != L'\0') ? g_wchAppUserModelID : const_cast<LPWSTR>(L"NotaCode Text Editor");
+		pps->SetValue(PKEY_AppUserModel_ID_Local, pv);
+		pps->Commit();
+		pps->Release();
+	}
+	IPersistFile *ppf = nullptr;
+	if (SUCCEEDED(psl->QueryInterface(IID_PPV_ARGS(&ppf)))) {
+		ppf->Save(lpszLinkPath, TRUE);
+		ppf->Release();
+	}
+	psl->Release();
+}
+
+static void ShellShortcutInstall(bool bInstall) noexcept {
+	WCHAR szDir[MAX_PATH];
+	if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, szDir))) {
+		return;
+	}
+	WCHAR szLink[MAX_PATH];
+	PathCombineW(szLink, szDir, L"NotaCode.lnk");
+	if (bInstall) {
+		ShellShortcutWrite(szLink);
+	} else {
+		DeleteFileW(szLink);
+	}
+}
+
 bool ShellMenuInstall(bool bInstall) noexcept {
 	for (const WCHAR *key : kShellMenuKeys) {
 		SHDeleteKeyW(HKEY_CURRENT_USER, key);
@@ -72,6 +130,7 @@ bool ShellMenuInstall(bool bInstall) noexcept {
 	for (const WCHAR *key : kLegacyShellMenuKeys) {
 		SHDeleteKeyW(HKEY_CURRENT_USER, key);
 	}
+	ShellShortcutInstall(bInstall);
 	if (bInstall) {
 		WCHAR szExe[MAX_PATH];
 		GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
@@ -84,6 +143,8 @@ bool ShellMenuInstall(bool bInstall) noexcept {
 			ShellMenuWriteKey(kShellMenuKeys[i], lpszLabel, szExe, cmdFolder);
 		}
 		ShellMenuWriteKey(kShellMenuKeys[COUNTOF(kShellMenuKeys) - 1], lpszLabel, szExe, cmdFile);
+		// make Explorer (re)read the exe's icon for its taskbar / jump list entry
+		SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, szExe, nullptr);
 	}
 	// tell the shell that association data changed so Explorer picks it up at once
 	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);

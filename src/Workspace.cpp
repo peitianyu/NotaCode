@@ -59,6 +59,7 @@ void WorkspaceRefreshUI() noexcept {
 		StatusSetText(hwndStatus, StatusItem_Empty, szWorkspaceFolder);
 	}
 	FileTreeSetRoot(szWorkspaceFolder);
+	UpdateWindowTitle();	// untitled window title shows the folder name
 }
 
 void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {

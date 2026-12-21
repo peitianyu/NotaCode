@@ -1670,9 +1670,19 @@ void UpdateWindowTitle() noexcept {
 	} else {
 		StrCpyEx(szCachedFile, L"");
 		StrCpyEx(szCachedDisplayName, L"");
-		WCHAR szUntitled[128];
-		GetString(IDS_UNTITLED, szUntitled, COUNTOF(szUntitled));
-		lstrcat(szTitle, szUntitled);
+		// an untitled window shows the workspace folder name, like VS Code
+		LPCWSTR lpszFolder = WorkspaceGetFolder();
+		if (lpszFolder != nullptr && lpszFolder[0] != L'\0') {
+			LPCWSTR lpszFolderName = PathFindFileName(lpszFolder);
+			if (lpszFolderName == nullptr || lpszFolderName[0] == L'\0' || lstrcmp(lpszFolderName, lpszFolder) == 0) {
+				lpszFolderName = lpszFolder;	// drive root like "C:\"
+			}
+			lstrcat(szTitle, lpszFolderName);
+		} else {
+			WCHAR szUntitled[128];
+			GetString(IDS_UNTITLED, szUntitled, COUNTOF(szUntitled));
+			lstrcat(szTitle, szUntitled);
+		}
 	}
 
 	if (bReadOnlyFile) {
