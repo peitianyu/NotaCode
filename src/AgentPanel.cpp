@@ -100,23 +100,28 @@ struct HaxApi {
 	int (*session_count)() = nullptr;
 	int (*session_info)(int, char *, int, char *, int, long long *) = nullptr;
 	int (*resume_session)(const char *) = nullptr;
+	const char *(*session_path)() = nullptr;
 	const char *(*provider_name)() = nullptr;
 	const char *(*model_name)() = nullptr;
 	const char *(*last_error)() = nullptr;
 	const char *(*version)() = nullptr;
 	bool tried = false;
 
-	bool EnsureLoaded() noexcept {
+	bool EnsureLoaded(LPCWSTR preferred = nullptr) noexcept {
 		if (tried) return hMod != nullptr;
 		tried = true;
-		WCHAR exeDir[MAX_PATH];
-		GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir));
-		PathRemoveFileSpecW(exeDir);
-		WCHAR dllPath[MAX_PATH];
-		PathCombineW(dllPath, exeDir, L"hax_core.dll");
-		hMod = LoadLibraryW(dllPath);
-		if (hMod == nullptr) {
-			hMod = LoadLibraryW(L"hax_core.dll");
+		if (preferred != nullptr && *preferred) {
+			hMod = LoadLibraryW(preferred);
+		} else {
+			WCHAR exeDir[MAX_PATH];
+			GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir));
+			PathRemoveFileSpecW(exeDir);
+			WCHAR dllPath[MAX_PATH];
+			PathCombineW(dllPath, exeDir, L"hax_core.dll");
+			hMod = LoadLibraryW(dllPath);
+			if (hMod == nullptr) {
+				hMod = LoadLibraryW(L"hax_core.dll");
+			}
 		}
 		if (hMod == nullptr) return false;
 		init = reinterpret_cast<decltype(init)>(GetProcAddress(hMod, "hax_init"));
@@ -134,6 +139,7 @@ struct HaxApi {
 		session_count = reinterpret_cast<decltype(session_count)>(GetProcAddress(hMod, "hax_session_count"));
 		session_info = reinterpret_cast<decltype(session_info)>(GetProcAddress(hMod, "hax_session_info"));
 		resume_session = reinterpret_cast<decltype(resume_session)>(GetProcAddress(hMod, "hax_resume_session"));
+		session_path = reinterpret_cast<decltype(session_path)>(GetProcAddress(hMod, "hax_session_path"));
 		provider_name = reinterpret_cast<decltype(provider_name)>(GetProcAddress(hMod, "hax_provider_name"));
 		model_name = reinterpret_cast<decltype(model_name)>(GetProcAddress(hMod, "hax_model_name"));
 		last_error = reinterpret_cast<decltype(last_error)>(GetProcAddress(hMod, "hax_last_error"));
@@ -255,15 +261,46 @@ static HWND g_hwnd = nullptr;
 static HWND g_hwndEdit = nullptr;
 static WNDPROC g_editOldProc = nullptr;
 
-static HaxApi g_hax;
-static bool g_inited = false;
-static bool g_initFailed = false;
-static bool g_busy = false;
-static bool g_canResume = false;
-static bool g_autoRestored = false;
-static std::wstring g_model;
-static std::wstring g_status;
-static std::vector<Entry> g_entries;
+// Multiple independent conversations: each one owns a hax_core module instance
+// (slot 0 = the original hax_core.dll, parallel slots load isolated copies).
+#define AGENT_MAX_CONVERSATIONS	8
+struct AgentNotifyCtx {
+	HWND hwnd = nullptr;
+	int slot = -1;
+};
+struct Conversation {
+	bool used = false;
+	HaxApi hax;
+	bool inited = false;
+	bool initFailed = false;
+	bool busy = false;
+	bool canResume = false;
+	bool autoRestored = false;
+	std::wstring model;
+	std::wstring status;
+	std::vector<Entry> entries;
+	bool stickBottom = true;
+	int scrollY = 0;
+	int contentH = 0;
+	std::wstring draft;
+	std::string sessionPath;
+	AgentNotifyCtx notify;
+};
+static Conversation g_convs[AGENT_MAX_CONVERSATIONS];
+static int g_activeConv = 0;
+
+#define g_hax			(g_convs[g_activeConv].hax)
+#define g_inited		(g_convs[g_activeConv].inited)
+#define g_initFailed	(g_convs[g_activeConv].initFailed)
+#define g_busy			(g_convs[g_activeConv].busy)
+#define g_canResume		(g_convs[g_activeConv].canResume)
+#define g_autoRestored	(g_convs[g_activeConv].autoRestored)
+#define g_model			(g_convs[g_activeConv].model)
+#define g_status		(g_convs[g_activeConv].status)
+#define g_entries		(g_convs[g_activeConv].entries)
+#define g_stickBottom	(g_convs[g_activeConv].stickBottom)
+#define g_scrollY		(g_convs[g_activeConv].scrollY)
+#define g_contentH		(g_convs[g_activeConv].contentH)
 
 static Fonts g_fonts;
 static HDC g_layoutDC = nullptr;
@@ -271,9 +308,7 @@ static HBRUSH g_brEdit = nullptr;
 static bool g_brEditDark = false;
 
 static bool g_needLayout = true;
-static bool g_stickBottom = true;
-static int g_scrollY = 0;
-static int g_contentH = 0;
+static int g_lastContentW = -1;
 static int g_viewH = 0;
 static int g_editH = 40;
 static int g_busyY = 0;
@@ -300,6 +335,11 @@ static RECT g_rcComposer = { 0, 0, 0, 0 };
 
 static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+static void AdjustEditHeight() noexcept;
+static void PositionEdit() noexcept;
+static void UpdateScrollBar() noexcept;
+static int AllocFreshConversationSlot() noexcept;
+static void ActivateConversation(int slot, bool saveDraft) noexcept;
 
 //----------------------------------------------------------------------
 // fonts
@@ -544,14 +584,145 @@ static void RefreshModelLabel() noexcept {
 }
 
 static void HaxNotify(void *user) noexcept {
-	PostMessageW(reinterpret_cast<HWND>(user), WM_AGENT_WAKE, 0, 0);
+	AgentNotifyCtx *ctx = static_cast<AgentNotifyCtx *>(user);
+	if (ctx != nullptr && ctx->hwnd != nullptr) {
+		PostMessageW(ctx->hwnd, WM_AGENT_WAKE, static_cast<WPARAM>(ctx->slot), 0);
+	}
+}
+
+static void BindNotify() noexcept {
+	Conversation &c = g_convs[g_activeConv];
+	c.notify.hwnd = g_hwnd;
+	c.notify.slot = g_activeConv;
+	if (c.inited && c.hax.set_notify) {
+		c.hax.set_notify(HaxNotify, &c.notify);
+	}
+}
+
+static void UpdateSessionPath() noexcept {
+	if (!g_inited || g_hax.session_path == nullptr) return;
+	const char *p = g_hax.session_path();
+	if (p != nullptr && *p != '\0') {
+		g_convs[g_activeConv].sessionPath = p;
+	}
+}
+
+// Refresh a conversation's cached busy flag from its own hax instance.
+static bool ConversationBusy(int slot) noexcept {
+	if (slot < 0 || slot >= AGENT_MAX_CONVERSATIONS) return false;
+	Conversation &c = g_convs[slot];
+	if (!c.used) return false;
+	if (c.inited && c.hax.busy != nullptr) {
+		c.busy = c.hax.busy() != 0;
+	}
+	return c.busy;
+}
+
+// Parallel conversations get their own loaded copy of hax_core.dll so each
+// module instance keeps an isolated hax_host, worker thread and event queue.
+static bool PrepareInstanceDll(int slot, WCHAR *outPath, int cch) noexcept {
+	WCHAR exeDir[MAX_PATH];
+	GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir));
+	PathRemoveFileSpecW(exeDir);
+	WCHAR src[MAX_PATH];
+	PathCombineW(src, exeDir, L"hax_core.dll");
+	if (slot <= 0) {
+		if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
+			lstrcpynW(outPath, src, cch);
+		} else {
+			outPath[0] = L'\0';
+		}
+		return true;
+	}
+	WCHAR local[MAX_PATH];
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, COUNTOF(local)) == 0) return false;
+	WCHAR parent[MAX_PATH];
+	PathCombineW(parent, local, L"NotaCode");
+	CreateDirectoryW(parent, nullptr);
+	WCHAR dir[MAX_PATH];
+	PathCombineW(dir, parent, L"agent_instances");
+	if (!CreateDirectoryW(dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+		if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return false;
+	}
+	WCHAR caSrc[MAX_PATH], caDst[MAX_PATH];
+	PathCombineW(caSrc, exeDir, L"cacert.pem");
+	PathCombineW(caDst, dir, L"cacert.pem");
+	if (GetFileAttributesW(caSrc) != INVALID_FILE_ATTRIBUTES
+		&& GetFileAttributesW(caDst) == INVALID_FILE_ATTRIBUTES) {
+		CopyFileW(caSrc, caDst, FALSE);
+	}
+	WCHAR dst[MAX_PATH];
+	swprintf_s(dst, COUNTOF(dst), L"%s\\hax_core_inst%d.dll", dir, slot);
+	bool needCopy = true;
+	WIN32_FILE_ATTRIBUTE_DATA sa, da;
+	if (GetFileAttributesExW(dst, GetFileExInfoStandard, &da)
+		&& GetFileAttributesExW(src, GetFileExInfoStandard, &sa)) {
+		needCopy = sa.nFileSizeLow != da.nFileSizeLow || sa.nFileSizeHigh != da.nFileSizeHigh
+			|| CompareFileTime(&sa.ftLastWriteTime, &da.ftLastWriteTime) != 0;
+	}
+	if (needCopy) {
+		if (!CopyFileW(src, dst, FALSE)) {
+			swprintf_s(dst, COUNTOF(dst), L"%s\\hax_core_inst%d_%lu.dll", dir, slot, GetTickCount());
+			if (!CopyFileW(src, dst, TRUE)) return false;
+		}
+	}
+	lstrcpynW(outPath, dst, cch);
+	return true;
+}
+
+static void ShutdownConversationBackend(int slot) noexcept {
+	if (slot < 0 || slot >= AGENT_MAX_CONVERSATIONS) return;
+	Conversation &c = g_convs[slot];
+	if (c.inited && c.hax.shutdown) {
+		c.hax.shutdown();
+	}
+	if (c.hax.hMod != nullptr) {
+		FreeLibrary(c.hax.hMod);
+	}
+	c.hax = HaxApi();
+	c.inited = false;
+	c.initFailed = false;
+	c.busy = false;
+	c.canResume = false;
+	c.autoRestored = false;
+	c.model.clear();
+	c.status.clear();
+	c.entries.clear();
+	c.stickBottom = true;
+	c.scrollY = 0;
+	c.contentH = 0;
+	c.draft.clear();
+	c.sessionPath.clear();
+	c.used = false;
+}
+
+static void ResetAllConversations() noexcept {
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		ShutdownConversationBackend(i);
+	}
+	g_activeConv = 0;
+	g_convs[0] = Conversation();
+	g_convs[0].used = true;
+	g_convs[0].notify.slot = 0;
+}
+
+static void EnsureActiveConversation() noexcept {
+	if (g_activeConv < 0 || g_activeConv >= AGENT_MAX_CONVERSATIONS) g_activeConv = 0;
+	if (!g_convs[g_activeConv].used) {
+		g_convs[g_activeConv] = Conversation();
+		g_convs[g_activeConv].used = true;
+		g_convs[g_activeConv].notify.slot = g_activeConv;
+	}
 }
 
 static std::wstring g_agentCwd;
 
 static void EnsureInit() noexcept {
 	if (g_hax.tried) return;
-	if (!g_hax.EnsureLoaded()) {
+	WCHAR dllPath[MAX_PATH];
+	dllPath[0] = L'\0';
+	const bool haveDll = PrepareInstanceDll(g_activeConv, dllPath, COUNTOF(dllPath));
+	if (!haveDll || !g_hax.EnsureLoaded(dllPath[0] != L'\0' ? dllPath : nullptr)) {
 		g_initFailed = true;
 		AddNoteText(U(L"hax_core.dll was not found next to NotaCode.exe. Build it with build\\hax\\build_hax_core.ps1 and copy it (with cacert.pem) beside the exe.",
 			L"未找到 hax_core.dll。请运行 build\\hax\\build_hax_core.ps1 生成，并和 cacert.pem 一起放到 NotaCode.exe 同目录。"), true);
@@ -583,12 +754,11 @@ static void EnsureInit() noexcept {
 	}
 	g_inited = true;
 	g_initFailed = false;
-	if (g_hax.set_notify) {
-		g_hax.set_notify(HaxNotify, g_hwnd);
-	}
+	BindNotify();
 	if (g_hax.has_previous_session) {
 		g_canResume = g_hax.has_previous_session() != 0;
 	}
+	UpdateSessionPath();
 	RefreshModelLabel();
 	g_status = U(L"ready", L"就绪");
 	g_needLayout = true;
@@ -755,17 +925,17 @@ static void HandleEvent(hax_event &ev) noexcept {
 static void DrainEvents() noexcept {
 	if (!g_inited || g_hax.poll == nullptr) return;
 	hax_event ev;
-	int budget = 512;
 	bool changed = false;
-	while (budget-- > 0 && g_hax.poll(&ev)) {
+	while (g_hax.poll(&ev)) {
 		HandleEvent(ev);
 		g_hax.event_free(&ev);
 		changed = true;
 	}
 	if (changed) {
+		UpdateSessionPath();
 		RefreshModelLabel();
 		g_needLayout = true;
-		InvalidateRect(g_hwnd, nullptr, FALSE);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
 	}
 }
 
@@ -847,8 +1017,25 @@ static void SendFromComposer() noexcept {
 void AgentPanelNewSession() noexcept {
 	if (!g_inited) return;
 	if (g_busy) {
-		AddNoteText(U(L"Agent is busy: wait or stop first.", L"Agent 正在运行：请等它结束或先停止。"), false);
-		InvalidateRect(g_hwnd, nullptr, FALSE);
+		// The current agent keeps running in the background: open a fresh
+		// conversation backed by its own hax_core instance.
+		const int slot = AllocFreshConversationSlot();
+		if (slot < 0) {
+			AddNoteText(U(L"Too many parallel agents are running. Wait for one to finish first.",
+				L"并行运行中的 Agent 已达上限，请等待其中一个完成。"), false);
+			InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+		ActivateConversation(slot, true);
+		EnsureInit();
+		if (!g_inited) {
+			InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+		g_autoRestored = true;
+		UpdateSessionPath();
+		g_status = U(L"new session", L"新会话");
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
 		return;
 	}
 	if (g_hax.session_new && g_hax.session_new() != 0) {
@@ -858,6 +1045,7 @@ void AgentPanelNewSession() noexcept {
 		return;
 	}
 	ClearEntries();
+	UpdateSessionPath();
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"new session", L"新会话");
 	InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -924,6 +1112,7 @@ static void RestoreLatestSession() noexcept {
 		return;
 	}
 	ClearEntries();
+	UpdateSessionPath();
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"restored last session", L"已恢复上次会话");
 	DrainEvents();
@@ -947,6 +1136,8 @@ static void LoadHistorySession(const char *path) noexcept {
 		return;
 	}
 	ClearEntries();
+	g_convs[g_activeConv].sessionPath = path;
+	g_autoRestored = true;
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"restored history session", L"已恢复历史会话");
 	DrainEvents();
@@ -955,7 +1146,7 @@ static void LoadHistorySession(const char *path) noexcept {
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
-static std::wstring EscapeMenuText(const std::wstring &s) noexcept {
+static std::wstring EscapeMenuText(const std::wstring &s, size_t maxLen = 64) noexcept {
 	std::wstring out;
 	out.reserve(s.size());
 	for (WCHAR ch : s) {
@@ -963,28 +1154,57 @@ static std::wstring EscapeMenuText(const std::wstring &s) noexcept {
 		if (ch == L'&') out += L"&&";
 		else out.push_back(ch);
 	}
-	if (out.size() > 64) {
-		out.resize(63);
-		out += L"…";
+	if (out.size() > maxLen) {
+		out.resize(maxLen > 1 ? maxLen - 1 : maxLen);
+		if (maxLen > 1) out += L"…";
 	}
 	return out;
 }
 
+static int FindLiveConversationByPath(const char *path) noexcept {
+	if (path == nullptr || *path == '\0') return -1;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (g_convs[i].used && !g_convs[i].sessionPath.empty() && g_convs[i].sessionPath == path) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static std::wstring ConversationMenuTitle(int slot) noexcept {
+	for (const Entry &e : g_convs[slot].entries) {
+		if (e.kind == K_User) {
+			return EscapeMenuText(Utf8ToWide(e.text), 48);
+		}
+	}
+	return EscapeMenuText(U(L"New conversation", L"新会话"), 48);
+}
+
 static void ShowHistoryMenu() noexcept {
 	if (!g_inited || g_hwnd == nullptr) return;
-	if (g_busy) {
-		AddNoteText(U(L"Agent is busy: wait or stop first.", L"Agent 正在运行：请等它结束或先停止。"), false);
-		InvalidateRect(g_hwnd, nullptr, FALSE);
-		return;
-	}
 	HMENU menu = CreatePopupMenu();
 	if (menu == nullptr) return;
-	std::vector<std::string> paths;
-	int count = (g_hax.session_count && g_hax.session_info) ? g_hax.session_count() : 0;
-	if (count <= 0) {
-		const std::wstring none = U(L"(No history in this folder)", L"（当前目录还没有历史会话）");
-		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, none.c_str());
+	struct MenuTarget {
+		int conv; // >= 0: live conversation slot; -1: session file path
+		std::string path;
+	};
+	std::vector<MenuTarget> targets;
+
+	// Live conversations first (including agents still running in the background).
+	int liveCount = 0;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (!g_convs[i].used) continue;
+		std::wstring label = ConversationMenuTitle(i);
+		if (i == g_activeConv) label += U(L"  (current)", L"  (当前)");
+		else if (ConversationBusy(i)) label += U(L"  (running)", L"  (运行中)");
+		AppendMenuW(menu, MF_STRING, 100 + static_cast<UINT>(targets.size()), label.c_str());
+		targets.push_back({ i, std::string() });
+		liveCount++;
 	}
+	if (liveCount > 0) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+	int diskCount = 0;
+	const int count = (g_hax.session_count && g_hax.session_info) ? g_hax.session_count() : 0;
 	const int maxItems = 20;
 	for (int i = 0; i < count && i < maxItems; ++i) {
 		char title[512] = { 0 };
@@ -994,6 +1214,7 @@ static void ShowHistoryMenu() noexcept {
 			static_cast<int>(sizeof(path)), &mtime) != 0) {
 			continue;
 		}
+		if (FindLiveConversationByPath(path) >= 0) continue; // already listed above
 		WCHAR date[32] = L"";
 		const time_t tt = static_cast<time_t>(mtime);
 		struct tm lt;
@@ -1003,19 +1224,44 @@ static void ShowHistoryMenu() noexcept {
 		std::wstring label = date;
 		if (!label.empty()) label += L"  ";
 		label += EscapeMenuText(Utf8ToWide(title));
-		AppendMenuW(menu, MF_STRING, 100 + static_cast<UINT>(paths.size()), label.c_str());
-		paths.emplace_back(path);
+		AppendMenuW(menu, MF_STRING, 100 + static_cast<UINT>(targets.size()), label.c_str());
+		targets.push_back({ -1, std::string(path) });
+		diskCount++;
+	}
+	if (diskCount == 0) {
+		const std::wstring none = U(L"(No history in this folder)", L"（当前目录还没有历史会话）");
+		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, none.c_str());
 	}
 	POINT pt;
 	GetCursorPos(&pt);
 	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
 	DestroyMenu(menu);
-	if (cmd >= 100) {
-		const size_t idx = static_cast<size_t>(cmd - 100);
-		if (idx < paths.size()) {
-			LoadHistorySession(paths[idx].c_str());
-		}
+	if (cmd < 100) return;
+	const size_t idx = static_cast<size_t>(cmd - 100);
+	if (idx >= targets.size()) return;
+	const MenuTarget &t = targets[idx];
+	if (t.conv >= 0) {
+		ActivateConversation(t.conv, true);
+		return;
 	}
+	if (!g_inited) return;
+	if (g_busy) {
+		const int slot = AllocFreshConversationSlot();
+		if (slot < 0) {
+			AddNoteText(U(L"Too many parallel agents are running. Wait for one to finish first.",
+				L"并行运行中的 Agent 已达上限，请等待其中一个完成。"), false);
+			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+		ActivateConversation(slot, true);
+		EnsureInit();
+		if (!g_inited) {
+			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+		g_autoRestored = true;
+	}
+	LoadHistorySession(t.path.c_str());
 }
 
 //----------------------------------------------------------------------
@@ -1064,6 +1310,71 @@ static void PositionEdit() noexcept {
 	const int pad = AgentScale(10);
 	const int compTop = ComposerTop(rc.bottom);
 	MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+}
+
+// Allocate a clean conversation slot. Unused slots are preferred; when all are
+// in use, an idle conversation (other than the active one) can be recycled
+// (its session file stays on disk and can still be reopened from history).
+static int AllocFreshConversationSlot() noexcept {
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (!g_convs[i].used) {
+			g_convs[i] = Conversation();
+			g_convs[i].used = true;
+			g_convs[i].notify.slot = i;
+			return i;
+		}
+	}
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (i == g_activeConv) continue;
+		if (!ConversationBusy(i)) {
+			ShutdownConversationBackend(i);
+			g_convs[i] = Conversation();
+			g_convs[i].used = true;
+			g_convs[i].notify.slot = i;
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void ActivateConversation(int slot, bool saveDraft) noexcept {
+	if (slot < 0 || slot >= AGENT_MAX_CONVERSATIONS || slot == g_activeConv || !g_convs[slot].used) return;
+	if (saveDraft && g_hwndEdit != nullptr) {
+		Conversation &old = g_convs[g_activeConv];
+		const int len = GetWindowTextLengthW(g_hwndEdit);
+		old.draft.assign(static_cast<size_t>(len) + 1, L'\0');
+		if (len > 0) GetWindowTextW(g_hwndEdit, &old.draft[0], len + 1);
+		old.draft.resize(static_cast<size_t>(len));
+	}
+	if (g_hwnd != nullptr) KillTimer(g_hwnd, IDT_AGENT_POLL);
+	g_activeConv = slot;
+	g_hasSelection = false;
+	g_mouseSelecting = false;
+	g_needLayout = true;
+	Conversation &cur = g_convs[slot];
+	if (g_hwndEdit != nullptr) {
+		SetWindowTextW(g_hwndEdit, cur.draft.c_str());
+	}
+	if (g_hwnd != nullptr) {
+		AdjustEditHeight();
+		PositionEdit();
+	}
+	BindNotify();
+	if (cur.inited && cur.hax.busy) {
+		cur.busy = cur.hax.busy() != 0;
+	}
+	DrainEvents();
+	if (cur.inited && cur.hax.busy) {
+		cur.busy = cur.hax.busy() != 0;
+	}
+	if (cur.busy && g_hwnd != nullptr) {
+		SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
+	}
+	UpdateSessionPath();
+	if (g_hwnd != nullptr) {
+		UpdateScrollBar();
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
 }
 
 //----------------------------------------------------------------------
@@ -1236,6 +1547,12 @@ static void RebuildLayout() noexcept {
 
 	const int margin = AgentScale(14);
 	const int contentW = ClampI(w - 2 * margin, 80, 4000);
+	if (contentW != g_lastContentW) {
+		g_lastContentW = contentW;
+		for (int ci = 0; ci < AGENT_MAX_CONVERSATIONS; ci++) {
+			for (Entry &e : g_convs[ci].entries) e.dirty = true;
+		}
+	}
 	int y = AgentScale(10);
 
 	for (Entry &e : g_entries) {
@@ -1983,8 +2300,12 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		break;
 
 	case WM_AGENT_WAKE:
-		DrainEvents();
-		if (g_busy && g_hwnd != nullptr) SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
+		// Background conversations keep their events queued in their own DLL
+		// instance until the user switches back to them.
+		if (static_cast<int>(wParam) == g_activeConv) {
+			DrainEvents();
+			if (g_busy && g_hwnd != nullptr) SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
+		}
 		return 0;
 
 	case WM_VSCROLL: {
@@ -2162,6 +2483,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 void AgentPanelCreate(HWND hwndMain) noexcept {
 	g_hwndMain = hwndMain;
 	if (g_hwnd != nullptr) return;
+	EnsureActiveConversation();
 
 	HWND hSlot = PanelGetSlotWindow(PanelSlot_Chat);
 	if (hSlot == nullptr) return;
@@ -2190,9 +2512,7 @@ void AgentPanelShow(HWND hwndMain) noexcept {
 	AgentPanelCreate(hwndMain);
 	if (g_hwnd == nullptr) return;
 	EnsureInit();
-	if (g_inited && g_hax.set_notify) {
-		g_hax.set_notify(HaxNotify, g_hwnd);
-	}
+	BindNotify();
 	if (!g_autoRestored && g_inited && !g_busy && g_entries.empty()) {
 		g_autoRestored = true;
 		RestoreLatestSession();
@@ -2210,24 +2530,15 @@ static void ReloadAgentConnection() noexcept {
 		return;
 	}
 	KillTimer(g_hwnd, IDT_AGENT_POLL);
-	if (g_inited && g_hax.shutdown != nullptr) {
-		g_hax.shutdown();
-	}
-	g_inited = false;
-	g_initFailed = false;
-	g_busy = false;
-	g_canResume = false;
-	g_autoRestored = false;
-	g_status.clear();
-	g_model.clear();
+	ResetAllConversations();
 	g_agentCwd.clear();
-	g_hax.tried = false;
-	ClearEntries();
+	if (g_hwndEdit != nullptr) SetWindowTextW(g_hwndEdit, L"");
 	EnsureInit();
+	BindNotify();
 	if (g_inited) {
 		g_status = U(L"config reloaded", L"配置已重新加载");
-		if (g_hwnd != nullptr && g_hax.set_notify) g_hax.set_notify(HaxNotify, g_hwnd);
 	}
+	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -2241,33 +2552,29 @@ void AgentPanelOnWorkspaceChanged() noexcept {
 	if (ws != nullptr && g_agentCwd == ws) {
 		return;
 	}
-	if (g_busy) {
-		AddNoteText(U(L"Workspace changed — start a new session after this turn.",
-			L"工作区已切换：当前对话结束后请新建会话。"), false);
+	bool anyBusy = false;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (g_convs[i].used && ConversationBusy(i)) anyBusy = true;
+	}
+	if (anyBusy) {
+		AddNoteText(U(L"Workspace changed — wait for running agents to finish before switching folders.",
+			L"工作区已切换：请等待运行中的 Agent 结束后再切换目录，或先停止它们。"), false);
 		InvalidateRect(g_hwnd, nullptr, FALSE);
 		return;
 	}
 	KillTimer(g_hwnd, IDT_AGENT_POLL);
-	if (g_inited && g_hax.shutdown != nullptr) {
-		g_hax.shutdown();
-	}
-	g_inited = false;
-	g_initFailed = false;
-	g_busy = false;
-	g_canResume = false;
-	g_autoRestored = false;
-	g_status.clear();
-	g_model.clear();
-	g_hax.tried = false;
-	ClearEntries();
+	ResetAllConversations();
+	g_agentCwd.clear();
+	if (g_hwndEdit != nullptr) SetWindowTextW(g_hwndEdit, L"");
 	EnsureInit();
+	BindNotify();
 	if (g_inited) {
-		if (g_hax.set_notify) g_hax.set_notify(HaxNotify, g_hwnd);
 		if (!g_busy && g_entries.empty()) {
 			g_autoRestored = true;
 			RestoreLatestSession();
 		}
 	}
+	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -2275,10 +2582,10 @@ void AgentPanelDestroy() noexcept {
 	if (g_hwnd != nullptr) {
 		KillTimer(g_hwnd, IDT_AGENT_POLL);
 	}
-	if (g_inited && g_hax.shutdown != nullptr) {
-		g_hax.shutdown();
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		ShutdownConversationBackend(i);
 	}
-	g_inited = false;
+	g_activeConv = 0;
 	g_hwndEdit = nullptr;
 	g_editOldProc = nullptr;
 	if (g_brEdit != nullptr) {
@@ -2295,7 +2602,6 @@ void AgentPanelDestroy() noexcept {
 		g_hwnd = nullptr;
 		DestroyWindow(h);
 	}
-	g_entries.clear();
 }
 
 #ifdef _MSC_VER

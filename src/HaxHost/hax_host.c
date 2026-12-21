@@ -285,8 +285,11 @@ static void host_setup_env(void)
 {
     if (!getenv("CURL_CA_BUNDLE") && !getenv("SSL_CERT_FILE")) {
         char dll[MAX_PATH];
-        HMODULE hm = GetModuleHandleA("hax_core.dll");
-        if (GetModuleFileNameA(hm, dll, sizeof dll)) {
+        HMODULE hm = NULL;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)(void *)&host_setup_env, &hm);
+        if (hm && GetModuleFileNameA(hm, dll, sizeof dll)) {
             char *slash = strrchr(dll, '\\');
             if (slash) {
                 *slash = '\0';
