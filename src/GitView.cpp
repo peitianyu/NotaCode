@@ -207,6 +207,14 @@ struct StatusEntry {
 	std::wstring path;
 };
 
+// One changed file of the selected commit / working tree (right pane list).
+struct GitFile {
+	std::wstring path;
+	std::wstring status;	// "M", "A", "D", "R", "C", "??"
+	int adds = -1;
+	int dels = -1;
+};
+
 enum RLineStyle {
 	RL_TITLE = 0,
 	RL_SUBJECT,
@@ -239,6 +247,7 @@ struct DiffLine {
 
 HWND g_hwnd = nullptr;
 HWND g_sbLeft = nullptr;
+HWND g_sbHead = nullptr;
 HWND g_sbRight = nullptr;
 bool g_visible = false;
 
@@ -255,12 +264,16 @@ int g_selRow = 0;
 std::wstring g_selHash;		// commit hash when a commit row is selected
 
 std::vector<RLine> g_headLines;		// wrapped details lines (UI font)
-std::vector<DiffLine> g_diffLines;	// diff lines (mono font)
+std::vector<DiffLine> g_diffLines;	// diff lines of the selected file (mono font)
+std::vector<GitFile> g_files;		// changed files of the selection
+int g_selFile = -1;					// selected file index (-1 = none, diff hidden)
 
 int g_leftScroll = 0;
+int g_headScroll = 0;
 int g_rightScroll = 0;
 int g_splitX = 0;
 int g_listTop = 0;
+int g_headH = 0;
 int g_diffTop = 0;
 int g_diffH = 0;
 bool g_draggingSplit = false;
@@ -697,33 +710,184 @@ void RewrapHead() noexcept {
 	}
 }
 
+std::wstring NormalizeGitPath(const std::wstring &path) noexcept {
+	std::wstring p;
+	p.reserve(path.size());
+	for (WCHAR ch : path) p.push_back(ch == L'\\' ? L'/' : ch);
+	return p;
+}
+
+std::wstring QuoteGitPath(const std::wstring &path) noexcept {
+	std::wstring q = L"\"";
+	for (WCHAR ch : path) {
+		if (ch == L'"') q.push_back(L'\\');
+		q.push_back(ch);
+	}
+	q.push_back(L'"');
+	return q;
+}
+
+int FileIndexByPath(const std::wstring &path) noexcept {
+	for (size_t i = 0; i < g_files.size(); ++i) {
+		if (g_files[i].path == path) return static_cast<int>(i);
+	}
+	return -1;
+}
+
+// numstat prints renames as "old => new" or "dir/{old => new}/file".
+std::wstring NumstatPath(const std::wstring &raw) noexcept {
+	const size_t arrow = raw.find(L" => ");
+	if (arrow == std::wstring::npos) return raw;
+	const size_t brace = raw.find(L'{');
+	if (brace != std::wstring::npos && brace < arrow) {
+		const size_t close = raw.find(L'}', arrow);
+		if (close != std::wstring::npos) {
+			std::wstring inner = raw.substr(arrow + 4, close - arrow - 4);
+			std::wstring left = Trim(raw.substr(0, brace));
+			std::wstring right = raw.substr(close + 1);
+			return left + inner + right;
+		}
+	}
+	return raw.substr(arrow + 4);
+}
+
+void FillNumstat(const std::wstring &text) noexcept {
+	for (const std::wstring &raw : Split(text, L'\n')) {
+		std::wstring line = raw;
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		if (line.empty()) continue;
+		const std::vector<std::wstring> f = Split(line, L'\t');
+		if (f.size() < 3) continue;
+		const std::wstring path = NormalizeGitPath(NumstatPath(f.back()));
+		const int idx = FileIndexByPath(path);
+		if (idx < 0) continue;
+		GitFile &g = g_files[static_cast<size_t>(idx)];
+		g.adds = (f[0] == L"-") ? -1 : _wtoi(f[0].c_str());
+		g.dels = (f[1] == L"-") ? -1 : _wtoi(f[1].c_str());
+	}
+}
+
 void LoadHeadRawForWorktree() noexcept {
 	g_headRaw.clear();
 	RLine title;
 	title.text = U(L"Working tree changes", L"工作区改动");
 	title.style = RL_TITLE;
 	g_headRaw.push_back(title);
-	RLine meta;
-	meta.text = (g_branch.empty() ? U(L"(detached HEAD)", L"（游离 HEAD）") : g_branch);
-	for (const StatusEntry &s : g_status) {
-		RLine rl;
-		std::wstring marks;
-		marks.push_back(s.x);
-		marks.push_back(s.y);
-		rl.text = L"  " + Trim(marks) + L"  " + s.path;
-		const WCHAR c = (s.x != L' ' && s.x != L'?') ? s.x : s.y;
-		rl.style = (c == L'A') ? RL_STATUS_ADD : (c == L'D' ? RL_STATUS_DEL : (c == L'?' ? RL_STATUS_OTHER : RL_STATUS_MOD));
-		g_headRaw.push_back(std::move(rl));
-	}
 	RLine branch;
-	branch.text = U(L"branch: ", L"分支：") + meta.text;
+	branch.text = U(L"branch: ", L"分支：")
+		+ (g_branch.empty() ? U(L"(detached HEAD)", L"（游离 HEAD）") : g_branch);
 	branch.style = RL_META;
-	g_headRaw.insert(g_headRaw.begin() + 1, std::move(branch));
+	g_headRaw.push_back(branch);
+}
+
+void BuildWorktreeFiles() noexcept {
+	g_files.clear();
+	for (const StatusEntry &s : g_status) {
+		GitFile f;
+		if (s.x == L'?' && s.y == L'?') {
+			f.status = L"??";
+		} else {
+			const WCHAR code = (s.x != L' ' && s.x != L'?') ? s.x : (s.y != L' ' ? s.y : L'M');
+			f.status = std::wstring(1, code);
+		}
+		f.path = NormalizeGitPath(s.path);
+		g_files.push_back(std::move(f));
+	}
+	bool ok = false;
+	std::wstring num = RunGitW(L"diff --numstat HEAD -M --", g_repoRoot, &ok);
+	if (!ok) {
+		num = RunGitW(L"diff --numstat --cached -M --", g_repoRoot);
+		num += RunGitW(L"diff --numstat -M --", g_repoRoot);
+	}
+	FillNumstat(num);
+	// untracked files: approximate additions by counting lines
+	for (GitFile &f : g_files) {
+		if (f.status != L"??" || f.adds >= 0) continue;
+		std::wstring full = g_repoRoot + L"\\" + f.path;
+		for (WCHAR &ch : full) {
+			if (ch == L'/') ch = L'\\';
+		}
+		HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (h == INVALID_HANDLE_VALUE) continue;
+		LARGE_INTEGER sz;
+		sz.QuadPart = 0;
+		GetFileSizeEx(h, &sz);
+		if (sz.QuadPart > 0 && sz.QuadPart <= (512 * 1024)) {
+			std::string buf(static_cast<size_t>(sz.QuadPart), '\0');
+			DWORD got = 0;
+			if (ReadFile(h, &buf[0], static_cast<DWORD>(buf.size()), &got, nullptr) && got > 0
+				&& memchr(buf.data(), '\0', got) == nullptr) {
+				int lines = 1;
+				for (DWORD i = 0; i < got; ++i) {
+					if (buf[i] == '\n') ++lines;
+				}
+				f.adds = lines;
+				f.dels = 0;
+			}
+		}
+		CloseHandle(h);
+	}
+}
+
+void BuildCommitFiles(const GitCommit &c) noexcept {
+	g_files.clear();
+	const std::wstring ns = RunGitW(L"show --name-status --format= -M " + c.hash, g_repoRoot);
+	for (const std::wstring &raw : Split(ns, L'\n')) {
+		std::wstring line = raw;
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		if (line.empty()) continue;
+		const std::vector<std::wstring> f = Split(line, L'\t');
+		if (f.size() < 2 || f[0].empty()) continue;
+		GitFile file;
+		file.status = f[0].substr(0, 1);
+		file.path = NormalizeGitPath(f.back());
+		g_files.push_back(std::move(file));
+		if (g_files.size() >= 500) break;
+	}
+	FillNumstat(RunGitW(L"show --numstat --format= -M " + c.hash, g_repoRoot));
+}
+
+// Loads the diff of the selected file (g_selFile); nothing when no file is selected.
+void LoadFileDiff() noexcept {
+	g_diffLines.clear();
+	g_rightScroll = 0;
+	if (!g_error.empty() || g_selFile < 0 || g_selFile >= static_cast<int>(g_files.size())) return;
+	const GitFile &f = g_files[static_cast<size_t>(g_selFile)];
+	bool ok = false;
+	if (g_selRow <= 0 || g_selRow > static_cast<int>(g_commits.size())) {
+		if (f.status == L"??") {
+			AppendUntrackedDiff(f.path);
+		} else {
+			std::wstring diff = RunGitW(L"diff --no-color HEAD -M -- " + QuoteGitPath(f.path), g_repoRoot, &ok);
+			if (!ok) {
+				diff = RunGitW(L"diff --no-color --cached -M -- " + QuoteGitPath(f.path), g_repoRoot);
+				diff += RunGitW(L"diff --no-color -M -- " + QuoteGitPath(f.path), g_repoRoot);
+			}
+			AppendDiffLines(diff);
+		}
+	} else {
+		const GitCommit &c = g_commits[static_cast<size_t>(g_selRow - 1)];
+		const std::wstring diff = RunGitW(
+			L"show --no-color --patch --find-renames --format= -U3 " + c.hash + L" -- "
+			+ QuoteGitPath(f.path), g_repoRoot);
+		AppendDiffLines(diff);
+	}
+	if (g_diffLines.empty()) {
+		DiffLine none;
+		none.text = U(L"(no text difference)", L"（没有文本差异）");
+		none.style = DL_META;
+		g_diffLines.push_back(std::move(none));
+	}
 }
 
 void LoadDetailsForSelection() noexcept {
 	g_headRaw.clear();
+	g_files.clear();
 	g_diffLines.clear();
+	g_selFile = -1;
+	g_headScroll = 0;
+	g_rightScroll = 0;
 	if (!g_error.empty()) {
 		RewrapHead();
 		return;
@@ -731,17 +895,8 @@ void LoadDetailsForSelection() noexcept {
 	if (g_selRow <= 0 || g_selRow > static_cast<int>(g_commits.size())) {
 		// working tree
 		LoadHeadRawForWorktree();
-		bool ok = false;
-		std::wstring diff = RunGitW(L"diff --no-color HEAD --", g_repoRoot, &ok);
-		if (!ok) {
-			diff = RunGitW(L"diff --no-color --cached --", g_repoRoot);
-			diff += RunGitW(L"diff --no-color --", g_repoRoot);
-		}
-		AppendDiffLines(diff);
-		for (const StatusEntry &s : g_status) {
-			if (s.x == L'?' && s.y == L'?') AppendUntrackedDiff(s.path);
-		}
-		if (g_diffLines.empty()) {
+		BuildWorktreeFiles();
+		if (g_files.empty()) {
 			DiffLine none;
 			none.text = U(L"(no uncommitted changes)", L"（没有未提交的改动）");
 			none.style = DL_META;
@@ -795,9 +950,8 @@ void LoadDetailsForSelection() noexcept {
 			}
 		}
 	}
-	std::wstring diff = RunGitW(L"show --no-color --patch --find-renames --format= -U3 " + c.hash, g_repoRoot, &ok);
-	AppendDiffLines(diff);
-	if (g_diffLines.empty()) {
+	BuildCommitFiles(c);
+	if (g_files.empty()) {
 		DiffLine none;
 		none.text = U(L"(empty commit)", L"（空提交）");
 		none.style = DL_META;
@@ -931,15 +1085,30 @@ int GraphWidth() noexcept {
 	return (std::max(g_maxLane, 1) + 1) * LaneWidth();
 }
 
-int HeadHeight() noexcept {
-	if (g_headLines.empty()) return Scale(20);
+int FileRowHeight() noexcept {
+	return Scale(22);
+}
+
+int DetailsBlockHeight() noexcept {
 	int h = 0;
 	for (const RLine &rl : g_headLines) {
 		if (rl.style == RL_TITLE) h += g_fonts.hUI + Scale(4);
 		else if (rl.style == RL_META) h += g_fonts.hSmall + Scale(1);
 		else h += g_fonts.hUI;
 	}
-	return std::min(h + Scale(16), Scale(260));
+	return h;
+}
+
+int HeadHeaderHeight() noexcept {
+	return g_fonts.hSmall + Scale(8);
+}
+
+int FilesTopOffset() noexcept {
+	return Scale(8) + DetailsBlockHeight() + HeadHeaderHeight();
+}
+
+int HeadContentHeight() noexcept {
+	return FilesTopOffset() + static_cast<int>(g_files.size()) * FileRowHeight() + Scale(8);
 }
 
 void UpdateScrollbars() noexcept;
@@ -960,12 +1129,16 @@ void Layout() noexcept {
 	g_rcRefresh = { w - Scale(84), (top - Scale(26)) / 2, w - Scale(10), (top - Scale(26)) / 2 + Scale(26) };
 
 	const int rightX = g_splitX;
-	g_rcRightHead = { rightX, top, w - sbW, top + HeadHeight() };
+	const int rightH = std::max(0, h - top);
+	g_headH = std::max(Scale(120), std::min(rightH * 42 / 100, Scale(340)));
+	g_rcRightHead = { rightX, top, w - sbW, top + g_headH };
 	g_diffTop = g_rcRightHead.bottom + 1;
 	g_diffH = std::max(0, h - g_diffTop);
 	g_rcRightDiff = { rightX, g_diffTop, w - sbW, h };
 
 	SetWindowPos(g_sbLeft, nullptr, g_splitX - sbW, top, sbW, std::max(0, h - top),
+		SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(g_sbHead, nullptr, w - sbW, top, sbW, g_headH,
 		SWP_NOZORDER | SWP_NOACTIVATE);
 	SetWindowPos(g_sbRight, nullptr, w - sbW, g_diffTop, sbW, g_diffH,
 		SWP_NOZORDER | SWP_NOACTIVATE);
@@ -988,6 +1161,15 @@ void UpdateScrollbars() noexcept {
 	si.nPage = static_cast<UINT>(leftPage);
 	si.nPos = g_leftScroll / std::max(1, rowH) * rowH;
 	SetScrollInfo(g_sbLeft, SB_CTL, &si, TRUE);
+
+	const int headPage = std::max(1, g_headH);
+	const int headMax = std::max(0, HeadContentHeight() - headPage);
+	g_headScroll = std::max(0, std::min(g_headScroll, headMax));
+	si.nMin = 0;
+	si.nMax = HeadContentHeight();
+	si.nPage = static_cast<UINT>(headPage);
+	si.nPos = g_headScroll;
+	SetScrollInfo(g_sbHead, SB_CTL, &si, TRUE);
 
 	const int lineH = g_fonts.hMono;
 	const int rightPage = std::max(1, g_diffH);
@@ -1275,11 +1457,11 @@ void Paint(HDC hdc) noexcept {
 		RECT dv = { g_splitX - 1, topH, g_splitX + 1, h };
 		FillRectColor(mem, dv, pal.border);
 
-		// ---- right: details head ----
+		// ---- right: details + changed-file list ----
 		{
 			const int savedR = SaveDC(mem);
 			IntersectClipRect(mem, g_rcRightHead.left, g_rcRightHead.top, g_rcRightHead.right, g_rcRightHead.bottom);
-			int y = g_rcRightHead.top + Scale(8);
+			int y = g_rcRightHead.top + Scale(8) - g_headScroll;
 			for (const RLine &rl : g_headLines) {
 				int lh = g_fonts.hUI;
 				HFONT font = g_fonts.ui;
@@ -1289,49 +1471,97 @@ void Paint(HDC hdc) noexcept {
 				case RL_SUBJECT: font = g_fonts.bold; color = pal.text; break;
 				case RL_META: font = g_fonts.smallFont; lh = g_fonts.hSmall + Scale(1); color = pal.muted; break;
 				case RL_BODY: color = pal.text; break;
-				case RL_STATUS_MOD: color = pal.hunk; break;
-				case RL_STATUS_ADD: color = pal.add; break;
-				case RL_STATUS_DEL: color = pal.del; break;
-				case RL_STATUS_OTHER: color = pal.accent; break;
 				default: break;
 				}
 				RECT tr = { g_rcRightHead.left + Scale(12), y, g_rcRightHead.right - Scale(8), y + lh };
 				DrawTextAt(mem, font, color, tr, tr.left, y, rl.text, DT_END_ELLIPSIS);
 				y += lh;
-				if (y > g_rcRightHead.bottom) break;
+			}
+			// changed files: click a row to view its diff below
+			y = g_rcRightHead.top - g_headScroll + FilesTopOffset();
+			{
+				WCHAR hdr[128];
+				swprintf_s(hdr, COUNTOF(hdr),
+					U(L"Changed files (%d)  ·  click to view diff",
+					  L"变更文件（%d） · 点击查看差异").c_str(),
+					static_cast<int>(g_files.size()));
+				RECT hr = { g_rcRightHead.left + Scale(12), y, g_rcRightHead.right - Scale(8), y + HeadHeaderHeight() };
+				DrawTextAt(mem, g_fonts.smallFont, pal.muted, hr, hr.left, y + Scale(3), hdr, DT_END_ELLIPSIS);
+				y += HeadHeaderHeight();
+			}
+			const int fileRowH = FileRowHeight();
+			const int statsW = Scale(78);
+			for (size_t i = 0; i < g_files.size(); ++i) {
+				const int rowTop = y + static_cast<int>(i) * fileRowH;
+				if (rowTop + fileRowH < g_rcRightHead.top) continue;
+				if (rowTop > g_rcRightHead.bottom) break;
+				RECT row = { g_rcRightHead.left + Scale(6), rowTop, g_rcRightHead.right - Scale(4), rowTop + fileRowH };
+				if (static_cast<int>(i) == g_selFile) FillRectColor(mem, row, pal.selection);
+				const GitFile &f = g_files[i];
+				COLORREF stCol = pal.hunk;
+				if (f.status == L"A" || f.status == L"??") stCol = pal.add;
+				else if (f.status == L"D") stCol = pal.del;
+				else if (f.status == L"R" || f.status == L"C") stCol = pal.accent;
+				RECT stR = { row.left + Scale(4), rowTop, row.left + Scale(26), rowTop + fileRowH };
+				DrawTextAt(mem, g_fonts.bold, stCol, stR, stR.left, rowTop + (fileRowH - g_fonts.hUI) / 2, f.status, 0);
+				RECT pr = { row.left + Scale(28), rowTop, row.right - statsW, rowTop + fileRowH };
+				DrawTextAt(mem, g_fonts.ui, pal.text, pr, pr.left, rowTop + (fileRowH - g_fonts.hUI) / 2, f.path,
+					DT_END_ELLIPSIS);
+				if (f.adds >= 0 || f.dels >= 0) {
+					std::wstring st;
+					if (f.adds >= 0) st += L"+" + std::to_wstring(f.adds);
+					if (f.dels >= 0) {
+						if (!st.empty()) st += L" ";
+						st += L"-" + std::to_wstring(f.dels);
+					}
+					RECT sr = { row.right - statsW, rowTop, row.right - Scale(2), rowTop + fileRowH };
+					DrawTextAt(mem, g_fonts.smallFont, pal.muted, sr, 0,
+						rowTop + (fileRowH - g_fonts.hSmall) / 2, st, DT_RIGHT);
+				}
 			}
 			RestoreDC(mem, savedR);
 			RECT hline = { g_splitX, g_rcRightHead.bottom, w, g_rcRightHead.bottom + 1 };
 			FillRectColor(mem, hline, pal.border);
 		}
 
-		// ---- right: diff ----
+		// ---- right: diff of the selected file (hidden until a file is clicked) ----
 		{
 			const int savedR = SaveDC(mem);
 			IntersectClipRect(mem, g_rcRightDiff.left, g_rcRightDiff.top, g_rcRightDiff.right, g_rcRightDiff.bottom);
-			const int lineH = g_fonts.hMono;
-			const int firstLine = std::max(0, g_rightScroll / lineH);
-			const int visible = g_diffH / lineH + 2;
-			for (int i = firstLine; i < static_cast<int>(g_diffLines.size()) && i < firstLine + visible; ++i) {
-				const DiffLine &dl = g_diffLines[static_cast<size_t>(i)];
-				const int y = g_rcRightDiff.top + (i - firstLine) * lineH;
-				if (y + lineH < g_rcRightDiff.top || y > g_rcRightDiff.bottom) continue;
-				COLORREF color = pal.text;
-				bool bg = false;
-				switch (dl.style) {
-				case DL_ADD: color = pal.add; bg = true; break;
-				case DL_DEL: color = pal.del; bg = true; break;
-				case DL_HUNK: color = pal.hunk; break;
-				case DL_META: color = pal.muted; break;
-				case DL_FILEHDR: color = pal.muted; break;
-				default: break;
+			if (g_diffLines.empty()) {
+				RECT hr = g_rcRightDiff;
+				const std::wstring hint = U(L"Select a file above to view its diff",
+					L"点击上方文件查看差异");
+				const HGDIOBJ oldFont = SelectObject(mem, g_fonts.ui);
+				SetBkMode(mem, TRANSPARENT);
+				SetTextColor(mem, pal.muted);
+				DrawTextW(mem, hint.c_str(), -1, &hr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				SelectObject(mem, oldFont);
+			} else {
+				const int lineH = g_fonts.hMono;
+				const int firstLine = std::max(0, g_rightScroll / lineH);
+				const int visible = g_diffH / lineH + 2;
+				for (int i = firstLine; i < static_cast<int>(g_diffLines.size()) && i < firstLine + visible; ++i) {
+					const DiffLine &dl = g_diffLines[static_cast<size_t>(i)];
+					const int y = g_rcRightDiff.top + (i - firstLine) * lineH;
+					if (y + lineH < g_rcRightDiff.top || y > g_rcRightDiff.bottom) continue;
+					COLORREF color = pal.text;
+					bool bg = false;
+					switch (dl.style) {
+					case DL_ADD: color = pal.add; bg = true; break;
+					case DL_DEL: color = pal.del; bg = true; break;
+					case DL_HUNK: color = pal.hunk; break;
+					case DL_META: color = pal.muted; break;
+					case DL_FILEHDR: color = pal.muted; break;
+					default: break;
+					}
+					if (bg) {
+						RECT br = { g_rcRightDiff.left, y, g_rcRightDiff.right, y + lineH };
+						FillRectColor(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
+					}
+					RECT tr = { g_rcRightDiff.left + Scale(8), y, g_rcRightDiff.right - Scale(4), y + lineH };
+					DrawTextAt(mem, g_fonts.mono, color, tr, tr.left, y, dl.text, 0);
 				}
-				if (bg) {
-					RECT br = { g_rcRightDiff.left, y, g_rcRightDiff.right, y + lineH };
-					FillRectColor(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
-				}
-				RECT tr = { g_rcRightDiff.left + Scale(8), y, g_rcRightDiff.right - Scale(4), y + lineH };
-				DrawTextAt(mem, g_fonts.mono, color, tr, tr.left, y, dl.text, 0);
 			}
 			RestoreDC(mem, savedR);
 		}
@@ -1361,13 +1591,14 @@ void SelectRow(int row) noexcept {
 	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
-void ScrollBy(bool leftPane, int delta) noexcept {
-	if (leftPane) {
-		g_leftScroll += delta;
-		if (g_leftScroll < 0) g_leftScroll = 0;
+// pane: 0 = commit list, 1 = details/file list, 2 = diff
+void ScrollBy(int pane, int delta) noexcept {
+	if (pane == 0) {
+		g_leftScroll = std::max(0, g_leftScroll + delta);
+	} else if (pane == 1) {
+		g_headScroll = std::max(0, g_headScroll + delta);
 	} else {
-		g_rightScroll += delta;
-		if (g_rightScroll < 0) g_rightScroll = 0;
+		g_rightScroll = std::max(0, g_rightScroll + delta);
 	}
 	UpdateScrollbars();
 	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1391,6 +1622,9 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		EnsureFonts();
 		g_sbLeft = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
 			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B30)),
+			GetModuleHandleW(nullptr), nullptr);
+		g_sbHead = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
+			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B32)),
 			GetModuleHandleW(nullptr), nullptr);
 		g_sbRight = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
 			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B31)),
@@ -1439,15 +1673,16 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		return 0;
 	case WM_VSCROLL: {
 		HWND sb = reinterpret_cast<HWND>(lParam);
-		const bool left = (sb == g_sbLeft);
+		const int pane = (sb == g_sbLeft) ? 0 : (sb == g_sbHead ? 1 : 2);
 		SCROLLINFO si;
 		memset(&si, 0, sizeof(si));
 		si.cbSize = sizeof(si);
 		si.fMask = SIF_ALL;
 		GetScrollInfo(sb, SB_CTL, &si);
-		const int cur = left ? g_leftScroll : g_rightScroll;
-		const int step = left ? RowHeight() : g_fonts.hMono;
-		const int page = left ? (g_rcLeftList.bottom - g_rcLeftList.top) : g_diffH;
+		const int cur = (pane == 0) ? g_leftScroll : (pane == 1 ? g_headScroll : g_rightScroll);
+		const int step = (pane == 0) ? RowHeight() : (pane == 1 ? FileRowHeight() : g_fonts.hMono);
+		const int page = (pane == 0) ? (g_rcLeftList.bottom - g_rcLeftList.top)
+			: (pane == 1 ? g_headH : g_diffH);
 		int pos = cur;
 		switch (LOWORD(wParam)) {
 		case SB_LINEUP: pos -= step; break;
@@ -1460,7 +1695,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		case SB_BOTTOM: pos = si.nMax; break;
 		default: break;
 		}
-		ScrollBy(left, pos - cur);
+		ScrollBy(pane, pos - cur);
 		return 0;
 	}
 	case WM_MOUSEWHEEL: {
@@ -1468,8 +1703,10 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		ScreenToClient(hwnd, &pt);
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		const int lines = (delta / WHEEL_DELTA) * 3;
-		const bool left = pt.x < g_splitX;
-		ScrollBy(left, -lines * (left ? RowHeight() : g_fonts.hMono));
+		int pane = 0;
+		if (pt.x >= g_splitX) pane = (pt.y < g_diffTop) ? 1 : 2;
+		const int step = (pane == 0) ? RowHeight() : (pane == 1 ? FileRowHeight() : g_fonts.hMono);
+		ScrollBy(pane, -lines * step);
 		return 0;
 	}
 	case WM_LBUTTONDOWN: {
@@ -1486,10 +1723,27 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 			SetCapture(hwnd);
 			return 0;
 		}
-		if (pt.y >= g_rcLeftList.top && pt.x < g_rcLeftList.right) {
+		if (pt.y >= g_rcLeftList.top && pt.x < g_rcLeftList.right && pt.y < g_rcLeftList.bottom) {
 			const int row = (pt.y - g_rcLeftList.top + g_leftScroll) / RowHeight();
 			if (row >= 0 && row <= static_cast<int>(g_commits.size())) {
 				SelectRow(row);
+			}
+			return 0;
+		}
+		// right pane: click a changed file row to show / hide its diff
+		if (pt.x >= g_splitX && pt.y >= g_rcRightHead.top && pt.y < g_rcRightHead.bottom
+			&& pt.x < g_rcRightHead.right) {
+			const int contentY = pt.y - g_rcRightHead.top + g_headScroll;
+			const int filesTop = FilesTopOffset();
+			if (contentY >= filesTop) {
+				const int idx = (contentY - filesTop) / FileRowHeight();
+				if (idx >= 0 && idx < static_cast<int>(g_files.size())) {
+					g_selFile = (g_selFile == idx) ? -1 : idx;	// click again to hide the diff
+					LoadFileDiff();
+					UpdateScrollbars();
+					InvalidateRect(hwnd, nullptr, FALSE);
+					return 0;
+				}
 			}
 		}
 		return 0;
@@ -1536,10 +1790,10 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 			SelectRow(g_selRow + 1);
 			return 0;
 		case VK_PRIOR:
-			ScrollBy(false, -std::max(RowHeight(), g_diffH - RowHeight()));
+			ScrollBy(2, -std::max(g_fonts.hMono, g_diffH - g_fonts.hMono));
 			return 0;
 		case VK_NEXT:
-			ScrollBy(false, std::max(RowHeight(), g_diffH - RowHeight()));
+			ScrollBy(2, std::max(g_fonts.hMono, g_diffH - g_fonts.hMono));
 			return 0;
 		default:
 			break;
@@ -1557,6 +1811,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		DestroyFonts();
 		g_hwnd = nullptr;
 		g_sbLeft = nullptr;
+		g_sbHead = nullptr;
 		g_sbRight = nullptr;
 		g_visible = false;
 		return 0;
