@@ -22,6 +22,9 @@ void ImageDrawScaled(HDC dc, void *image, const RECT &dst) noexcept;
 // file. Returns false on failure.
 bool ImageWriteDibAsPng(const void *dib, size_t dibSize, const std::wstring &path) noexcept;
 
+// Encodes a GDI bitmap (CF_BITMAP clipboard data) to a PNG file.
+bool ImageWriteHbitmapAsPng(HBITMAP hbm, const std::wstring &path) noexcept;
+
 // Drops one cached bitmap (the file was reloaded from disk).
 void ImageCacheForget(const std::wstring &path) noexcept;
 

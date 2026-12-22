@@ -70,6 +70,7 @@ struct GdiplusApi {
 	void (WINAPI *shutdown)(GpToken) = nullptr;
 	GpStatus (WINAPI *createBitmapFromFile)(const WCHAR *, void **) = nullptr;
 	GpStatus (WINAPI *createBitmapFromScan0)(INT, INT, INT, INT, BYTE *, void **) = nullptr;
+	GpStatus (WINAPI *createBitmapFromHBITMAP)(HBITMAP, HPALETTE, void **) = nullptr;
 	GpStatus (WINAPI *disposeImage)(void *) = nullptr;
 	GpStatus (WINAPI *getImageWidth)(void *, UINT *) = nullptr;
 	GpStatus (WINAPI *getImageHeight)(void *, UINT *) = nullptr;
@@ -92,6 +93,7 @@ struct GdiplusApi {
 		shutdown = reinterpret_cast<decltype(shutdown)>(GetProcAddress(mod, "GdiplusShutdown"));
 		createBitmapFromFile = reinterpret_cast<decltype(createBitmapFromFile)>(GetProcAddress(mod, "GdipCreateBitmapFromFile"));
 		createBitmapFromScan0 = reinterpret_cast<decltype(createBitmapFromScan0)>(GetProcAddress(mod, "GdipCreateBitmapFromScan0"));
+		createBitmapFromHBITMAP = reinterpret_cast<decltype(createBitmapFromHBITMAP)>(GetProcAddress(mod, "GdipCreateBitmapFromHBITMAP"));
 		disposeImage = reinterpret_cast<decltype(disposeImage)>(GetProcAddress(mod, "GdipDisposeImage"));
 		getImageWidth = reinterpret_cast<decltype(getImageWidth)>(GetProcAddress(mod, "GdipGetImageWidth"));
 		getImageHeight = reinterpret_cast<decltype(getImageHeight)>(GetProcAddress(mod, "GdipGetImageHeight"));
@@ -104,7 +106,8 @@ struct GdiplusApi {
 		getImageEncoders = reinterpret_cast<decltype(getImageEncoders)>(GetProcAddress(mod, "GdipGetImageEncoders"));
 		saveImageToFile = reinterpret_cast<decltype(saveImageToFile)>(GetProcAddress(mod, "GdipSaveImageToFile"));
 		if (startup == nullptr || shutdown == nullptr || createBitmapFromFile == nullptr
-			|| createBitmapFromScan0 == nullptr || disposeImage == nullptr
+			|| createBitmapFromScan0 == nullptr || createBitmapFromHBITMAP == nullptr
+			|| disposeImage == nullptr
 			|| getImageWidth == nullptr || getImageHeight == nullptr
 			|| createFromHDC == nullptr || deleteGraphics == nullptr
 			|| setInterpolationMode == nullptr || setPixelOffsetMode == nullptr
@@ -156,6 +159,29 @@ void ForgetCachedImage(const std::wstring &path) noexcept {
 			return;
 		}
 	}
+}
+
+// Saves a GDI+ bitmap as PNG and consumes (disposes) it.
+bool SaveBitmapAsPng(void *bitmap, const std::wstring &path) noexcept {
+	if (bitmap == nullptr) return false;
+	UINT numEncoders = 0, encodersSize = 0;
+	g_gdip.getImageEncodersSize(&numEncoders, &encodersSize);
+	bool saved = false;
+	if (encodersSize > 0 && numEncoders > 0) {
+		std::vector<BYTE> buffer(encodersSize);
+		if (g_gdip.getImageEncoders(numEncoders, encodersSize, buffer.data()) == 0) {
+			const GdiplusCodecInfo *infos = reinterpret_cast<const GdiplusCodecInfo *>(buffer.data());
+			for (UINT i = 0; i < numEncoders; ++i) {
+				if (infos[i].mimeType != nullptr && wcscmp(infos[i].mimeType, L"image/png") == 0) {
+					saved = g_gdip.saveImageToFile(bitmap, path.c_str(), infos[i].clsid, nullptr) == 0;
+					break;
+				}
+			}
+		}
+	}
+	g_gdip.disposeImage(bitmap);
+	if (saved) ForgetCachedImage(path);
+	return saved;
 }
 
 //----------------------------------------------------------------------
@@ -633,24 +659,17 @@ bool ImageWriteDibAsPng(const void *dib, size_t dibSize, const std::wstring &pat
 		|| bitmap == nullptr) {
 		return false;
 	}
-	UINT numEncoders = 0, encodersSize = 0;
-	g_gdip.getImageEncodersSize(&numEncoders, &encodersSize);
-	bool saved = false;
-	if (encodersSize > 0 && numEncoders > 0) {
-		std::vector<BYTE> buffer(encodersSize);
-		if (g_gdip.getImageEncoders(numEncoders, encodersSize, buffer.data()) == 0) {
-			const GdiplusCodecInfo *infos = reinterpret_cast<const GdiplusCodecInfo *>(buffer.data());
-			for (UINT i = 0; i < numEncoders; ++i) {
-				if (infos[i].mimeType != nullptr && wcscmp(infos[i].mimeType, L"image/png") == 0) {
-					saved = g_gdip.saveImageToFile(bitmap, path.c_str(), infos[i].clsid, nullptr) == 0;
-					break;
-				}
-			}
-		}
+	return SaveBitmapAsPng(bitmap, path);
+}
+
+bool ImageWriteHbitmapAsPng(HBITMAP hbm, const std::wstring &path) noexcept {
+	if (hbm == nullptr || path.empty()) return false;
+	if (!g_gdip.Ensure()) return false;
+	void *bitmap = nullptr;
+	if (g_gdip.createBitmapFromHBITMAP(hbm, nullptr, &bitmap) != 0 || bitmap == nullptr) {
+		return false;
 	}
-	g_gdip.disposeImage(bitmap);
-	if (saved) ForgetCachedImage(path);
-	return saved;
+	return SaveBitmapAsPng(bitmap, path);
 }
 
 void ImageCacheForget(const std::wstring &path) noexcept {
