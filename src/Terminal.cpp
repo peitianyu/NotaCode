@@ -3286,6 +3286,21 @@ int TerminalCurrentWslDistroIndex() noexcept {
 	return -1;
 }
 
+bool TerminalCurrentWslDistroName(LPWSTR pszName, int cchName) noexcept {
+	if (pszName == nullptr || cchName <= 0) return false;
+	pszName[0] = L'\0';
+	const LPCWSTR shell = TerminalGetShell();
+	if (!TermIsWslShell(shell)) return false;
+	WCHAR distro[128];
+	distro[0] = L'\0';
+	if (!TermWslDistroFromCmd(shell, distro, COUNTOF(distro)) || distro[0] == L'\0') {
+		lstrcpynW(distro, TermWslDefaultDistro(), COUNTOF(distro));
+	}
+	if (distro[0] == L'\0') return false;
+	lstrcpynW(pszName, distro, cchName);
+	return true;
+}
+
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
 	if (pszLabel == nullptr || cchLabel <= 0) return;
 	pszLabel[0] = L'\0';

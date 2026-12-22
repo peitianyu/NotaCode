@@ -70,6 +70,12 @@ typedef struct hax_queue hax_queue; /* event_queue.h */
 HAX_API int hax_init(const char *cwd);
 /* 可选：指定 provider / model（NULL 表示按配置自动）。返回 0 成功，-1 失败。 */
 HAX_API int hax_set_selection(const char *provider, const char *model);
+/* 可选：告知当前终端环境（Windows 本机 / WSL）。须在建会话提示之前调用（hax_init 之前
+ * 或 hax_session_new 之前）。distro 非空 = WSL 环境：bash 工具通过 wsl.exe 执行，
+ * read / write / edit 接受 /mnt/<drive>/...、/home/...、~/... 等 POSIX 路径并映射到
+ * Windows 文件系统，系统提示里显示 WSL 的工作目录、$HOME 与 shell；wsl_cwd 为工作目录的
+ * Linux 路径（可 NULL）。distro 为 NULL/空串恢复本机 Windows 行为。 */
+HAX_API void hax_set_wsl_env(const char *distro, const char *wsl_cwd);
 /* 发送一条用户消息；忙碌时返回 -1。0 = 已受理。 */
 HAX_API int hax_send(const char *prompt);
 /* 请求取消当前运行（等价 Esc）。 */

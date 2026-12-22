@@ -22,6 +22,7 @@
 #include "text/utf8.h"
 #include "text/utf8_sanitize.h"
 #include "tools/bash_shell.h"
+#include "system/wsl.h"
 
 /* Truncate oversized project instructions rather than letting one file dominate the prompt. */
 #define AGENTS_MD_MAX_BYTES (64u * 1024u)
@@ -116,35 +117,67 @@ static void append_environment(struct buf *prompt, const char *model)
     char *os = os_description();
     char *project_root = git_find_worktree_root(cwd);
 
+    /* WSL 终端环境：工具的路径 / shell 按 WSL 语义来。
+     * 不查询 WSL 里的 $HOME（那需要启动 wsl.exe，可能阻塞 UI 线程）。 */
+    const int wsl = wsl_env_active();
+    const char *wsl_cwd = wsl ? wsl_env_cwd() : NULL;
+    const char *wsl_distro = wsl ? wsl_env_distro() : NULL;
+    char *wsl_shell = wsl ? wsl_env_shell_label() : NULL;
+
     char *cwd_clean = sanitize_display_path(cwd);
+    char *wsl_cwd_clean = (wsl_cwd && *wsl_cwd) ? utf8_sanitize(wsl_cwd, strlen(wsl_cwd)) : NULL;
     char *home_clean = (home && *home) ? utf8_sanitize(home, strlen(home)) : NULL;
     char *os_clean = utf8_sanitize(os, strlen(os));
     char *shell_clean = utf8_sanitize(shell, strlen(shell));
+    char *wsl_shell_clean = wsl_shell ? utf8_sanitize(wsl_shell, strlen(wsl_shell)) : NULL;
     char *model_clean = (model && *model) ? utf8_sanitize(model, strlen(model)) : NULL;
     char *root_clean = project_root ? sanitize_display_path(project_root) : NULL;
+    char *root_wsl = (project_root && wsl) ? wsl_path_from_local(project_root) : NULL;
 
     if (prompt->len > 0)
         buf_append_str(prompt, "\n");
     buf_append_str(prompt, "# Environment\n\n");
-    append_environment_value(prompt, "Working directory", cwd_clean);
-    if (home_clean)
+    append_environment_value(prompt, "Working directory",
+                             wsl_cwd_clean ? wsl_cwd_clean : cwd_clean);
+    if (wsl_cwd_clean)
+        append_environment_value(prompt, "Windows path of working directory", cwd_clean);
+    if (!wsl && home_clean)
         append_environment_value(prompt, "Home directory", home_clean);
-    append_environment_value(prompt, "Operating system", os_clean);
-    append_environment_value(prompt, "Command shell", shell_clean);
+    if (wsl && wsl_distro && *wsl_distro) {
+        char *os_with_wsl = xasprintf("%s (WSL: %s)", os_clean, wsl_distro);
+        append_environment_value(prompt, "Operating system", os_with_wsl);
+        free(os_with_wsl);
+    } else {
+        append_environment_value(prompt, "Operating system", os_clean);
+    }
+    if (wsl_shell_clean) {
+        append_environment_value(prompt, "Command shell", wsl_shell_clean);
+        buf_append_str(prompt, "- Paths: WSL environment — use POSIX paths (/mnt/<drive>/..., "
+                               "/home/..., ~/...) in every tool; they map to the Windows "
+                               "filesystem.\n");
+    } else {
+        append_environment_value(prompt, "Command shell", shell_clean);
+    }
     if (model_clean)
         append_environment_value(prompt, "Model", model_clean);
-    if (root_clean)
+    if (root_wsl)
+        append_environment_value(prompt, "Git repository root", root_wsl);
+    else if (root_clean)
         append_environment_value(prompt, "Git repository root", root_clean);
     else
         buf_append_str(prompt, "- Git repository: no\n");
     append_command_summary(prompt);
 
     free(cwd_clean);
+    free(wsl_cwd_clean);
     free(home_clean);
     free(os_clean);
     free(shell_clean);
+    free(wsl_shell_clean);
     free(model_clean);
     free(root_clean);
+    free(root_wsl);
+    free(wsl_shell);
     free(shell);
     free(os);
     free(project_root);

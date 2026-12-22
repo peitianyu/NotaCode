@@ -31,6 +31,7 @@
 #include "tools/bash_process.h"
 #include "tools/bash_shell.h"
 #include "tools/output_cap.h"
+#include "system/wsl.h"
 
 static wchar_t *wdup_utf8(const char *utf8)
 {
@@ -167,16 +168,19 @@ char *bash_run_command(const char *command, long timeout_ms, int background, con
     tool_display_fn display = ctx ? ctx->display : NULL;
     void *display_data = ctx ? ctx->display_data : NULL;
 
-    char *shell = bash_resolve_shell();
-    if (!shell || !*shell) {
+    /* WSL 环境：命令交给 wsl.exe 里的 bash 执行；否则退回本机 shell */
+    char *cmdline_utf8 = wsl_env_bash_cmdline(command);
+    if (!cmdline_utf8) {
+        char *shell = bash_resolve_shell();
+        if (!shell || !*shell) {
+            free(shell);
+            shell = xstrdup(fallback_shell());
+        }
+        cmdline_utf8 = build_shell_cmdline(shell, command);
         free(shell);
-        char *fb = xstrdup(fallback_shell());
-        shell = fb;
     }
-    char *cmdline_utf8 = build_shell_cmdline(shell, command);
     wchar_t *cmdline = wdup_utf8(cmdline_utf8);
     free(cmdline_utf8);
-    free(shell);
     if (!cmdline) return xstrdup("failed to build command line");
 
     SECURITY_ATTRIBUTES sa;

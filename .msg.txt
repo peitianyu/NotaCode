@@ -1,0 +1,19 @@
+Agent: image attachment chips, follow-scroll fix, turn fold, WSL environment
+
+- Agent composer: pasted images are folded into thumbnail chips between the
+  edit box and the footer (click a chip to open the full-size viewer, click
+  its close badge to drop it); send prepends the hax "[pasted image: <path>]"
+  markers and allows image-only messages
+- Agent scroll: streaming text / reasoning / tool events no longer force the
+  view to the bottom; auto-follow resumes only when the user scrolls back to
+  the bottom (or sends a new message)
+- Agent turns: when a turn finishes (or history is restored), its reasoning
+  blocks and tool calls fold behind one toggle row ("Expand/ Collapse thinking
+  process & tool calls (N tool calls · M thinking blocks)"); only the reply
+  stays visible
+- WSL terminal environment: AgentPanel passes the WSL distro + /mnt/... cwd
+  to hax_core via new hax_set_wsl_env(); WSL mode runs the bash tool through
+  `wsl.exe -d <distro> --cd <wsl_cwd> -- bash -lc`, maps POSIX paths
+  (/mnt/<drive>/..., /home/...) to Windows for read/write/edit, shows WSL
+  paths/shell in the system prompt, and reloads the agent when the status bar
+  terminal environment switches

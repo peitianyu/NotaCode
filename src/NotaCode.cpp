@@ -5060,6 +5060,7 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 		return;
 	}
 	TerminalSetShell(newShell);
+	AgentPanelOnEnvironmentChanged();
 	UpdateStatusBarCache(StatusItem_Terminal);
 	UpdateStatusbar();
 	SaveSettingsNow(false, true);

@@ -8,6 +8,7 @@
 #include "xalloc.h"
 #include "system/fs.h"
 #include "system/path.h"
+#include "system/wsl.h"
 #include "tools/path_preprocess.h"
 
 static size_t count_lines(const char *content, size_t content_len)
@@ -32,6 +33,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
 
     char *result = NULL;
     char *path = NULL;
+    char *local_path = NULL;
     const char *raw_path = json_string_value(json_object_get(root, "path"));
     json_t *content_json = json_object_get(root, "content");
     if (!raw_path || !*raw_path) {
@@ -43,13 +45,26 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
         goto out;
     }
 
-    path = path_expand_home(raw_path);
+    /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
+    local_path = wsl_path_to_local(raw_path);
+    if (wsl_env_active()) {
+        if (!local_path && raw_path[0] == '~') {
+            result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
+                               "/mnt/<drive>/... or /home/<user>/...",
+                               raw_path);
+            goto out;
+        }
+        path = xstrdup(raw_path);
+    } else {
+        path = path_expand_home(raw_path);
+    }
+    const char *fs_path = local_path ? local_path : path;
     const char *content = json_string_value(content_json);
     size_t content_len = json_string_length(content_json);
 
     char *error = NULL;
     int created = 0;
-    result = fs_write_with_diff(path, content, content_len, &error, &created);
+    result = fs_write_with_diff(fs_path, content, content_len, &error, &created);
     if (error) {
         free(result);
         result = error;
@@ -75,6 +90,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     }
 
 out:
+    free(local_path);
     free(path);
     json_decref(root);
     return result;

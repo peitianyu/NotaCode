@@ -28,6 +28,10 @@ void AgentPanelShow(HWND hwndMain) noexcept;
 // Re-initialises the agent for the new workspace folder.
 void AgentPanelOnWorkspaceChanged() noexcept;
 
+// Re-initialises the agent for the new terminal environment (cmd/pwsh <-> WSL),
+// so its tools follow the environment's path conventions and shell.
+void AgentPanelOnEnvironmentChanged() noexcept;
+
 // Cancels a running turn / starts a new session.
 void AgentPanelCancel() noexcept;
 void AgentPanelNewSession() noexcept;

@@ -32,6 +32,7 @@
 #include "system/clock.h"
 #include "system/locale.h"
 #include "transport/ca.h"
+#include "wsl_win.h"
 
 struct hax_host {
     hax_queue queue;
@@ -395,6 +396,14 @@ int hax_set_selection(const char *provider, const char *model)
     /* 记住这次选择（写 state.json，层级高于 config.json）：下次启动沿用。 */
     config_persist_selection(g.provider_name, g.model_name, NULL);
     return 0;
+}
+
+/* 终端环境（WSL）配置：转发给 win 层，工具层按需查询。 */
+void hax_set_wsl_env(const char *distro, const char *wsl_cwd)
+{
+    hax_wsl_configure(distro, wsl_cwd);
+    /* wsl.exe 自己的提示信息按 UTF-8 输出，避免 UTF-16 混进工具输出 */
+    if (distro && *distro) SetEnvironmentVariableA("WSL_UTF8", "1");
 }
 
 void hax_shutdown(void)

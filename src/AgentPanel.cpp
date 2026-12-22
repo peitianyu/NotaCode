@@ -26,6 +26,7 @@
 #include "DarkMode.h"
 #include "Workspace.h"
 #include "Panel.h"
+#include "Terminal.h"
 #include "AgentPanel.h"
 #include "HaxHost/hax_api.h"
 #include "ImageViewer.h"
@@ -88,6 +89,7 @@ struct HaxApi {
 	HMODULE hMod = nullptr;
 	int (*init)(const char *) = nullptr;
 	int (*set_selection)(const char *, const char *) = nullptr;
+	void (*set_wsl_env)(const char *, const char *) = nullptr;
 	int (*send)(const char *) = nullptr;
 	void (*cancel)() = nullptr;
 	int (*busy)() = nullptr;
@@ -129,6 +131,7 @@ struct HaxApi {
 		if (hMod == nullptr) return false;
 		init = reinterpret_cast<decltype(init)>(GetProcAddress(hMod, "hax_init"));
 		set_selection = reinterpret_cast<decltype(set_selection)>(GetProcAddress(hMod, "hax_set_selection"));
+		set_wsl_env = reinterpret_cast<decltype(set_wsl_env)>(GetProcAddress(hMod, "hax_set_wsl_env"));
 		send = reinterpret_cast<decltype(send)>(GetProcAddress(hMod, "hax_send"));
 		cancel = reinterpret_cast<decltype(cancel)>(GetProcAddress(hMod, "hax_cancel"));
 		busy = reinterpret_cast<decltype(busy)>(GetProcAddress(hMod, "hax_busy"));
@@ -171,6 +174,7 @@ enum EKind {
 	K_Note,
 	K_Error,
 	K_Done,
+	K_Fold,		// toggle row for a finished turn's reasoning + tool calls
 };
 
 enum EStyle {
@@ -219,9 +223,13 @@ struct Entry {
 	std::string callId;
 	int action = 0;
 	bool active = false;
-	bool expanded = false;
-	bool collapsed = false;	// reasoning entries collapse after the turn ends
+	bool expanded = false;	// tool card / fold row expanded
+	bool collapsed = false;	// reasoning entry collapsed
+	bool hidden = false;	// folded behind a K_Fold toggle row
 	bool dirty = true;
+	int foldTurn = 0;		// fold group id (0 = not folded)
+	int toolCount = 0;		// K_Fold: folded tool calls
+	int reasoningCount = 0;	// K_Fold: folded reasoning blocks
 
 	std::vector<VisLine> vis;
 	std::vector<std::wstring> images;	// image files shown inline (pasted, tool results)
@@ -312,6 +320,7 @@ struct Conversation {
 	int scrollY = 0;
 	int contentH = 0;
 	std::wstring draft;
+	std::vector<std::wstring> attachments;	// pasted images attached to the next message
 	std::string sessionPath;
 	AgentNotifyCtx notify;
 };
@@ -330,6 +339,7 @@ static int g_activeConv = 0;
 #define g_stickBottom	(g_convs[g_activeConv].stickBottom)
 #define g_scrollY		(g_convs[g_activeConv].scrollY)
 #define g_contentH		(g_convs[g_activeConv].contentH)
+#define g_attachments	(g_convs[g_activeConv].attachments)
 
 static Fonts g_fonts;
 static HDC g_layoutDC = nullptr;
@@ -362,6 +372,36 @@ static RECT g_rcMore = { 0, 0, 0, 0 };
 static RECT g_rcSend = { 0, 0, 0, 0 };
 static RECT g_rcHeader = { 0, 0, 0, 0 };
 static RECT g_rcComposer = { 0, 0, 0, 0 };
+
+// Pasted images are folded into thumbnail chips between the edit and the
+// footer; this computes their rectangles for painting and hit testing.
+struct AttachChipGeom {
+	size_t index = 0;
+	RECT chip = { 0, 0, 0, 0 };
+	RECT close = { 0, 0, 0, 0 };
+};
+
+static void ComputeAttachChips(int w, int compTop, std::vector<AttachChipGeom> &out) noexcept {
+	out.clear();
+	if (g_attachments.empty()) return;
+	const int pad = AgentScale(10);
+	const int top = compTop + AgentScale(8) + g_editH + AgentScale(6);
+	const int side = AgentScale(38);
+	const int gap = AgentScale(6);
+	const int badge = AgentScale(15);
+	const int avail = w - 2 * pad;
+	int x = pad;
+	for (size_t i = 0; i < g_attachments.size(); ++i) {
+		const int reserve = (i + 1 < g_attachments.size()) ? AgentScale(40) : 0;
+		if (x + side > pad + avail - reserve) break;
+		AttachChipGeom geom;
+		geom.index = i;
+		geom.chip = { x, top, x + side, top + side };
+		geom.close = { geom.chip.right - badge, geom.chip.top, geom.chip.right, geom.chip.top + badge };
+		out.push_back(geom);
+		x += side + gap;
+	}
+}
 
 static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
@@ -667,9 +707,20 @@ static void ThumbSize(const std::wstring &path, int maxW, int maxH, int &outW, i
 	outH = std::max(1, static_cast<int>(ih * s));
 }
 
-// Clipboard image -> "[pasted image: <path>] " marker (the hax REPL convention:
-// the model then reads the file, which attaches the image to the conversation).
-static bool ClipboardImageToMarker(std::wstring &marker) noexcept {
+// Attachments change the composer height: move the edit, relayout and repaint.
+static void AttachmentsChanged() noexcept {
+	g_needLayout = true;
+	if (g_hwnd != nullptr) {
+		PositionEdit();
+		UpdateScrollBar();
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+}
+
+// Clipboard images -> local files (pasted alongside the composer). The paths
+// are folded into chips in the UI and turned into hax "[pasted image: <path>]"
+// markers when the message is sent.
+static bool ClipboardImagesToPaths(std::vector<std::wstring> &paths) noexcept {
 	const std::wstring dir = AgentDataDir(L"pasted");
 	if (dir.empty()) return false;
 
@@ -693,12 +744,10 @@ static bool ClipboardImageToMarker(std::wstring &marker) noexcept {
 					&& _wcsicmp(ext.c_str(), L".webp") != 0) {
 					continue;
 				}
-				marker += L"[pasted image: ";
-				marker += path;
-				marker += L"] ";
+				paths.push_back(path);
 			}
 		}
-		if (!marker.empty()) return true;
+		if (!paths.empty()) return true;
 	}
 
 	WCHAR name[64];
@@ -717,12 +766,12 @@ static bool ClipboardImageToMarker(std::wstring &marker) noexcept {
 			if (data != nullptr && size >= 8) {
 				static const BYTE kSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
 				if (memcmp(data, kSig, 8) == 0 && WriteBytesToFile(path, data, size)) {
-					marker = L"[pasted image: " + path + L"] ";
+					paths.push_back(path);
 				}
 			}
 			if (data != nullptr) GlobalUnlock(h);
 		}
-		if (!marker.empty()) return true;
+		if (!paths.empty()) return true;
 	}
 
 	// 3) CF_DIB (any screen capture): encode through GDI+
@@ -732,24 +781,39 @@ static bool ClipboardImageToMarker(std::wstring &marker) noexcept {
 			const SIZE_T size = GlobalSize(h);
 			const void *data = GlobalLock(h);
 			if (data != nullptr && size > 0 && ImageWriteDibAsPng(data, size, path)) {
-				marker = L"[pasted image: " + path + L"] ";
+				paths.push_back(path);
 			}
 			if (data != nullptr) GlobalUnlock(h);
 		}
+		if (!paths.empty()) return true;
 	}
-	return !marker.empty();
+
+	// 4) CF_BITMAP (apps that only expose a GDI bitmap, e.g. .NET Clipboard.SetImage)
+	if (IsClipboardFormatAvailable(CF_BITMAP)) {
+		const HANDLE h = GetClipboardData(CF_BITMAP);
+		if (h != nullptr && ImageWriteHbitmapAsPng(static_cast<HBITMAP>(h), path)) {
+			paths.push_back(path);
+		}
+	}
+	return !paths.empty();
 }
 
 static bool PasteClipboardToComposer() noexcept {
 	if (g_hwndEdit == nullptr) return false;
-	std::wstring marker;
+	std::vector<std::wstring> paths;
 	if (!OpenClipboard(g_hwndEdit)) return false;
-	const bool ok = ClipboardImageToMarker(marker);
+	const bool ok = ClipboardImagesToPaths(paths);
 	CloseClipboard();
-	if (!ok || marker.empty()) return false;
-	SendMessageW(g_hwndEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(marker.c_str()));
+	if (!ok || paths.empty()) return false;
+	bool added = false;
+	for (std::wstring &path : paths) {
+		if (std::find(g_attachments.begin(), g_attachments.end(), path) != g_attachments.end()) continue;
+		g_attachments.push_back(std::move(path));
+		added = true;
+	}
+	if (added) AttachmentsChanged();
 	SetFocus(g_hwndEdit);
-	return true;
+	return true;	// consume the paste either way (already attached or just added)
 }
 
 //----------------------------------------------------------------------
@@ -965,6 +1029,7 @@ static void ShutdownConversationBackend(int slot) noexcept {
 	c.scrollY = 0;
 	c.contentH = 0;
 	c.draft.clear();
+	c.attachments.clear();
 	c.sessionPath.clear();
 	c.used = false;
 }
@@ -1013,6 +1078,20 @@ static void EnsureInit() noexcept {
 	}
 	const std::string cwd = WideToUtf8(dir);
 	g_agentCwd = dir;
+	// Terminal environment (WSL vs Windows): the agent's tools follow the shell
+	// environment (WSL paths + wsl.exe bash instead of Windows paths + cmd)
+	if (g_hax.set_wsl_env != nullptr) {
+		WCHAR wslDistro[128] = L"";
+		WCHAR wslCwd[MAX_PATH] = L"";
+		if (TerminalCurrentWslDistroName(wslDistro, COUNTOF(wslDistro))
+			&& WslPathFromWinPath(dir, wslCwd, COUNTOF(wslCwd))) {
+			const std::string distroUtf8 = WideToUtf8(wslDistro);
+			const std::string wslCwdUtf8 = WideToUtf8(wslCwd);
+			g_hax.set_wsl_env(distroUtf8.c_str(), wslCwdUtf8.c_str());
+		} else {
+			g_hax.set_wsl_env(nullptr, nullptr);
+		}
+	}
 	const int initRc = g_hax.init(cwd.c_str());
 	if (initRc != 0) {
 		g_initFailed = true;
@@ -1037,12 +1116,14 @@ static void EnsureInit() noexcept {
 	g_needLayout = true;
 }
 
+static void FoldFinishedTurn() noexcept;
+static void FoldAllTurns() noexcept;
+
 static void HandleEvent(hax_event &ev) noexcept {
 	switch (ev.kind) {
 	case HAX_EV_USER: {
 		Entry &e = AddEntry(K_User);
 		AppendUtf8(e.text, ev.text, ev.text_len);
-		g_stickBottom = true;
 		break;
 	}
 	case HAX_EV_TEXT: {
@@ -1051,7 +1132,6 @@ static void HandleEvent(hax_event &ev) noexcept {
 		if (e == nullptr) e = &AddEntry(K_Assistant);
 		AppendUtf8(e->text, ev.text, ev.text_len);
 		e->dirty = true;
-		g_stickBottom = true;
 		break;
 	}
 	case HAX_EV_REASONING: {
@@ -1060,7 +1140,6 @@ static void HandleEvent(hax_event &ev) noexcept {
 		if (e == nullptr) e = &AddEntry(K_Reasoning);
 		AppendUtf8(e->text, ev.text, ev.text_len);
 		e->dirty = true;
-		g_stickBottom = true;
 		break;
 	}
 	case HAX_EV_TOOL_START: {
@@ -1068,7 +1147,6 @@ static void HandleEvent(hax_event &ev) noexcept {
 		e.name = ev.text ? std::string(ev.text, ev.text_len > 0 ? ev.text_len : lstrlenA(ev.text)) : std::string("tool");
 		e.callId = ev.text2 ? std::string(ev.text2) : std::string();
 		e.active = true;
-		g_stickBottom = true;
 		break;
 	}
 	case HAX_EV_TOOL_SEEN: {
@@ -1084,7 +1162,6 @@ static void HandleEvent(hax_event &ev) noexcept {
 		if (e != nullptr && ev.text != nullptr && ev.text_len > 0) {
 			AppendUtf8(e->output, ev.text, ev.text_len);
 			if (e->expanded) e->dirty = true;
-			g_stickBottom = true;
 		}
 		break;
 	}
@@ -1170,13 +1247,9 @@ static void HandleEvent(hax_event &ev) noexcept {
 	case HAX_EV_DONE: {
 		g_busy = false;
 		KillTimer(g_hwnd, IDT_AGENT_POLL);
-		// collapse the thinking process once the turn is over
-		for (Entry &re : g_entries) {
-			if (re.kind == K_Reasoning && !re.collapsed) {
-				re.collapsed = true;
-				re.dirty = true;
-			}
-		}
+		// fold the thinking process and tool calls of the finished turn away;
+		// only the reply stays visible until the toggle row is expanded
+		FoldFinishedTurn();
 		if (ev.sub == HAX_OUTCOME_COMPLETE) {
 			WCHAR buf[256];
 			swprintf_s(buf, COUNTOF(buf), L"✔ %s · %lld %s · %lld tokens · $%.4f",
@@ -1239,14 +1312,77 @@ static void ClearEntries() noexcept {
 	g_mouseSelecting = false;
 }
 
-static void CollapseAllReasoning() noexcept {
+// Fold the reasoning blocks and tool calls of the turn that starts at the
+// user bubble `userIndex` (entries up to `endIndex`, exclusive) behind one
+// toggle row inserted right after the bubble. The final assistant text and
+// notes stay visible; hidden entries keep their place in the list.
+static int g_foldSeq = 0;
+
+static void FoldTurnRange(int userIndex, int endIndex) noexcept {
+	if (userIndex < 0 || userIndex >= static_cast<int>(g_entries.size())) return;
+	if (endIndex > static_cast<int>(g_entries.size())) endIndex = static_cast<int>(g_entries.size());
+	int toolCount = 0;
+	int reasoningCount = 0;
+	for (int i = userIndex + 1; i < endIndex; ++i) {
+		const Entry &e = g_entries[static_cast<size_t>(i)];
+		if (e.foldTurn != 0) continue;
+		if (e.kind == K_Tool) ++toolCount;
+		else if (e.kind == K_Reasoning) ++reasoningCount;
+	}
+	if (toolCount == 0 && reasoningCount == 0) return;
+
+	const int foldId = ++g_foldSeq;
+	Entry fold;
+	fold.kind = K_Fold;
+	fold.foldTurn = foldId;
+	fold.toolCount = toolCount;
+	fold.reasoningCount = reasoningCount;
+	fold.expanded = false;
+	fold.dirty = true;
+	g_entries.insert(g_entries.begin() + (userIndex + 1), std::move(fold));
+	// the insert shifted everything after the bubble by one
+	for (int i = userIndex + 2; i <= endIndex && i < static_cast<int>(g_entries.size()); ++i) {
+		Entry &e = g_entries[static_cast<size_t>(i)];
+		if (e.foldTurn != 0) continue;
+		if (e.kind != K_Tool && e.kind != K_Reasoning) continue;
+		e.foldTurn = foldId;
+		e.hidden = true;
+		e.dirty = true;
+		if (e.kind == K_Reasoning) e.collapsed = true;
+	}
+	g_needLayout = true;
+}
+
+// A live turn just finished: fold everything after the last user bubble.
+static void FoldFinishedTurn() noexcept {
+	for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
+		if (g_entries[static_cast<size_t>(i)].kind == K_User) {
+			FoldTurnRange(i, static_cast<int>(g_entries.size()));
+			return;
+		}
+	}
+}
+
+// Restored history: fold every completed turn (each user bubble starts one).
+static void FoldAllTurns() noexcept {
+	std::vector<int> users;
+	for (int i = 0; i < static_cast<int>(g_entries.size()); ++i) {
+		if (g_entries[static_cast<size_t>(i)].kind == K_User) users.push_back(i);
+	}
+	for (int k = static_cast<int>(users.size()) - 1; k >= 0; --k) {
+		const int begin = users[static_cast<size_t>(k)];
+		const int end = (k + 1 < static_cast<int>(users.size()))
+			? users[static_cast<size_t>(k + 1)]
+			: static_cast<int>(g_entries.size());
+		FoldTurnRange(begin, end);
+	}
 	for (Entry &re : g_entries) {
 		if (re.kind == K_Reasoning && !re.collapsed) {
 			re.collapsed = true;
 			re.dirty = true;
-			g_needLayout = true;
 		}
 	}
+	g_needLayout = true;
 }
 
 static void AgentCancelInternal() noexcept {
@@ -1269,17 +1405,28 @@ static void SendFromComposer() noexcept {
 	}
 	if (g_busy) return;
 	const int len = GetWindowTextLengthW(g_hwndEdit);
-	if (len <= 0) return;
-	std::wstring text(static_cast<size_t>(len) + 1, L'\0');
-	GetWindowTextW(g_hwndEdit, &text[0], len + 1);
-	text.resize(static_cast<size_t>(len));
-	// trim trailing whitespace
-	while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' ' || text.back() == L'\t')) {
-		text.pop_back();
+	std::wstring text;
+	if (len > 0) {
+		text.assign(static_cast<size_t>(len) + 1, L'\0');
+		GetWindowTextW(g_hwndEdit, &text[0], len + 1);
+		text.resize(static_cast<size_t>(len));
+		// trim trailing whitespace
+		while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' ' || text.back() == L'\t')) {
+			text.pop_back();
+		}
 	}
-	if (text.empty()) return;
+	if (text.empty() && g_attachments.empty()) return;
 
-	const std::string utf8 = WideToUtf8(text);
+	// attached images live as compact chips in the composer; the model still
+	// gets the hax "[pasted image: <path>]" markers in front of the message
+	std::wstring message;
+	for (const std::wstring &path : g_attachments) {
+		message += L"[pasted image: ";
+		message += path;
+		message += L"] ";
+	}
+	message += text;
+	const std::string utf8 = WideToUtf8(message);
 	if (g_hax.send(utf8.c_str()) != 0) {
 		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
 		AddNoteText(U(L"Send failed: ", L"发送失败：") + err, true);
@@ -1292,7 +1439,9 @@ static void SendFromComposer() noexcept {
 	g_stickBottom = true;
 	g_hasSelection = false;
 	g_mouseSelecting = false;
+	g_attachments.clear();
 	SetWindowTextW(g_hwndEdit, L"");
+	if (g_hwnd != nullptr) PositionEdit();
 	g_busy = true;
 	g_status = U(L"thinking…", L"思考中…");
 	if (g_hwnd != nullptr) SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
@@ -1402,7 +1551,7 @@ static void RestoreLatestSession() noexcept {
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"restored last session", L"已恢复上次会话");
 	DrainEvents();
-	CollapseAllReasoning();
+	FoldAllTurns();
 	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -1427,7 +1576,7 @@ static void LoadHistorySession(const char *path) noexcept {
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"restored history session", L"已恢复历史会话");
 	DrainEvents();
-	CollapseAllReasoning();
+	FoldAllTurns();
 	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -1563,9 +1712,13 @@ static int HeaderHeight() noexcept {
 	return AgentScale(52);
 }
 
+static int AttachStripHeight() noexcept {
+	return g_attachments.empty() ? 0 : AgentScale(44);
+}
+
 static int ComposerHeight(int h) noexcept {
 	UNREFERENCED_PARAMETER(h);
-	return g_editH + AgentScale(58);
+	return g_editH + AgentScale(58) + AttachStripHeight();
 }
 
 static int ComposerTop(int h) noexcept {
@@ -2293,6 +2446,33 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 		AddWrappedLines(e.vis, wide, ST_ERROR, bodyMaxW);
 		break;
 	}
+	case K_Fold: {
+		std::wstring line = e.expanded ? L"▾ " : L"▸ ";
+		line += e.expanded
+			? U(L"Collapse thinking process & tool calls", L"收起思考过程与工具调用")
+			: U(L"Expand thinking process & tool calls", L"展开思考过程与工具调用");
+		WCHAR detail[128];
+		detail[0] = L'\0';
+		if (e.toolCount > 0 && e.reasoningCount > 0) {
+			swprintf_s(detail, COUNTOF(detail),
+				U(L"%d tool calls · %d thinking blocks", L"%d 次工具调用 · %d 段思考").c_str(),
+				e.toolCount, e.reasoningCount);
+		} else if (e.toolCount > 0) {
+			swprintf_s(detail, COUNTOF(detail), U(L"%d tool calls", L"%d 次工具调用").c_str(), e.toolCount);
+		} else if (e.reasoningCount > 0) {
+			swprintf_s(detail, COUNTOF(detail), U(L"%d thinking blocks", L"%d 段思考").c_str(), e.reasoningCount);
+		}
+		if (detail[0] != L'\0') {
+			line += U(L" (", L"（");
+			line += detail;
+			line += U(L")", L"）");
+		}
+		VisLine vl;
+		vl.text = line;
+		vl.style = ST_MUTED;
+		e.vis.push_back(std::move(vl));
+		break;
+	}
 	case K_Tool: {
 		if (e.expanded) {
 			const int maxW = contentW - AgentScale(20);
@@ -2338,6 +2518,12 @@ static void RebuildLayout() noexcept {
 	int y = AgentScale(10);
 
 	for (Entry &e : g_entries) {
+		if (e.hidden) {
+			e.top = y;
+			e.height = 0;
+			e.imageBoxes.clear();
+			continue;
+		}
 		e.top = y;
 		if (e.dirty) {
 			BuildVis(e, contentW);
@@ -2532,6 +2718,47 @@ static void DrawThumbnail(HDC dc, const std::wstring &path, const RECT &box, con
 	DeleteObject(brBorder);
 }
 
+// Pasted images folded into compact thumbnail chips: click a chip to open the
+// full-size viewer, click its close badge to drop the attachment.
+static void DrawAttachChips(HDC dc, int w, int compTop, const Palette &pal) noexcept {
+	if (g_attachments.empty()) return;
+	std::vector<AttachChipGeom> chips;
+	ComputeAttachChips(w, compTop, chips);
+	for (const AttachChipGeom &g : chips) {
+		if (g.index >= g_attachments.size()) continue;
+		const RECT &box = g.chip;
+		FillRoundRect(dc, box, AgentScale(6), pal.cardBg, pal.border, true);
+		const int inset = AgentScale(4);
+		RECT inner = { box.left + inset, box.top + inset, box.right - inset, box.bottom - inset };
+		const std::wstring &path = g_attachments[g.index];
+		void *image = ImageLoadCached(path, nullptr, nullptr);
+		if (image != nullptr) {
+			const int iw = inner.right - inner.left;
+			const int ih = inner.bottom - inner.top;
+			int tw = 0, th = 0;
+			ThumbSize(path, iw, ih, tw, th);
+			RECT dst = { inner.left + (iw - tw) / 2, inner.top + (ih - th) / 2,
+				inner.left + (iw - tw) / 2 + tw, inner.top + (ih - th) / 2 + th };
+			ImageDrawScaled(dc, image, dst);
+		} else {
+			DrawCenteredText(dc, g_fonts.smallFont, pal.muted, inner, L"?");
+		}
+		FillRoundRect(dc, g.close, AgentScale(7), pal.accent, pal.accent, false);
+		DrawCenteredText(dc, g_fonts.smallFont, pal.accentText, g.close, L"×");
+	}
+	if (!chips.empty() && chips.size() < g_attachments.size()) {
+		WCHAR more[32];
+		swprintf_s(more, COUNTOF(more), L"+%d", static_cast<int>(g_attachments.size() - chips.size()));
+		const RECT &last = chips.back().chip;
+		RECT mr = { last.right + AgentScale(4), last.top, last.right + AgentScale(48), last.bottom };
+		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.smallFont);
+		SetBkMode(dc, TRANSPARENT);
+		SetTextColor(dc, pal.muted);
+		DrawTextW(dc, more, -1, &mr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		SelectObject(dc, oldFont);
+	}
+}
+
 //----------------------------------------------------------------------
 // text selection / copy
 //----------------------------------------------------------------------
@@ -2617,7 +2844,7 @@ static std::wstring BuildSelectedText(bool all) noexcept {
 		t = { -1, 0, 0 };
 		for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
 			const Entry &e = g_entries[static_cast<size_t>(ei)];
-			if (e.vis.empty()) continue;
+			if (e.hidden || e.vis.empty()) continue;
 			if (s.entry < 0) s = { ei, 0, 0 };
 			const int last = static_cast<int>(e.vis.size()) - 1;
 			t = { ei, last, static_cast<int>(e.vis[static_cast<size_t>(last)].text.size()) };
@@ -2632,6 +2859,7 @@ static std::wstring BuildSelectedText(bool all) noexcept {
 	bool firstLine = true;
 	for (int ei = s.entry; ei <= t.entry && ei < static_cast<int>(g_entries.size()); ++ei) {
 		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		if (e.hidden) continue;
 		for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
 			const VisLine &vl = e.vis[static_cast<size_t>(li)];
 			const int len = static_cast<int>(vl.text.size());
@@ -2679,7 +2907,7 @@ static void SelectAllText() noexcept {
 	g_hasSelection = false;
 	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
 		const Entry &e = g_entries[static_cast<size_t>(ei)];
-		if (e.vis.empty()) continue;
+		if (e.hidden || e.vis.empty()) continue;
 		if (!g_hasSelection) {
 			g_selAnchor = { ei, 0, 0 };
 			g_hasSelection = true;
@@ -2704,6 +2932,7 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 	int lastEntry = -1, lastLine = -1;
 	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
 		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		if (e.hidden) continue;
 		for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
 			if (firstEntry < 0) { firstEntry = ei; firstLine = li; }
 			lastEntry = ei;
@@ -2740,6 +2969,47 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 		out = { lastEntry, lastLine, len };
 	}
 	return true;
+}
+
+// True when yClient is over the toggle row of a finished turn.
+static bool HitTestFoldRow(int yClient) noexcept {
+	if (g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(rc.bottom);
+	if (yClient < headerH || yClient >= compTop) return false;
+	const int cy = yClient - headerH + g_scrollY;
+	for (const Entry &e : g_entries) {
+		if (e.hidden || e.kind != K_Fold) continue;
+		if (cy >= e.top && cy < e.top + e.height) return true;
+	}
+	return false;
+}
+
+// True when (x, y) lands on an attachment chip in the composer.
+static bool HitTestAttach(int x, int y, size_t &index, bool &onClose) noexcept {
+	if (g_attachments.empty() || g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int compTop = ComposerTop(rc.bottom);
+	std::vector<AttachChipGeom> chips;
+	ComputeAttachChips(rc.right, compTop, chips);
+	const POINT pt = { x, y };
+	for (const AttachChipGeom &g : chips) {
+		if (g.index >= g_attachments.size()) continue;
+		if (PtInRect(&g.close, pt)) {
+			index = g.index;
+			onClose = true;
+			return true;
+		}
+		if (PtInRect(&g.chip, pt)) {
+			index = g.index;
+			onClose = false;
+			return true;
+		}
+	}
+	return false;
 }
 
 // True when (x, yClient) lands on an inline thumbnail; `path` receives its file.
@@ -2943,6 +3213,7 @@ static void PaintAgent(HDC hdc) noexcept {
 
 	for (int ei = 0; ei < static_cast<int>(g_entries.size()); ++ei) {
 		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		if (e.hidden) continue;
 		const int top = oy + e.top;
 		const int bottom = top + e.height;
 		if (bottom < headerH - 2 || top > compTop + 2) continue;
@@ -3060,9 +3331,11 @@ static void PaintAgent(HDC hdc) noexcept {
 		FrameRect(mem, &er, brBdr);
 		DeleteObject(brBdr);
 	}
+	// attachment chips (pasted images folded into thumbnails)
+	DrawAttachChips(mem, w, compTop, pal);
 	// footer: status/hint + send button
 	{
-		const int footerTop = compTop + AgentScale(8) + g_editH + AgentScale(6);
+		const int footerTop = compTop + AgentScale(8) + g_editH + AgentScale(6) + AttachStripHeight();
 		const std::wstring hint = g_status.empty()
 			? U(L"Enter to send · Shift+Enter newline · Ctrl+V pastes images", L"Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴图片")
 			: g_status;
@@ -3075,7 +3348,7 @@ static void PaintAgent(HDC hdc) noexcept {
 
 		const int btnSize = AgentScale(28);
 		g_rcSend = { w - pad - btnSize, footerTop + AgentScale(1), w - pad, footerTop + AgentScale(1) + btnSize };
-		const bool hasText = g_hwndEdit != nullptr && GetWindowTextLengthW(g_hwndEdit) > 0;
+		const bool hasText = (g_hwndEdit != nullptr && GetWindowTextLengthW(g_hwndEdit) > 0) || !g_attachments.empty();
 		const COLORREF fill = g_busy ? pal.warn : ((g_inited && hasText) ? pal.accent : pal.border);
 		const HBRUSH brBtn = CreateSolidBrush(fill);
 		const HPEN penBtn = CreatePen(PS_NULL, 0, fill);
@@ -3120,7 +3393,25 @@ static bool ToggleHeaderAt(int mouseY) noexcept {
 	const int y = yClient - HeaderHeight() + g_scrollY;
 	for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
 		Entry &e = g_entries[static_cast<size_t>(i)];
-		if (e.kind == K_Tool) {
+		if (e.hidden) continue;
+		if (e.kind == K_Fold) {
+			if (y >= e.top && y < e.top + e.height) {
+				const int foldId = e.foldTurn;
+				e.expanded = !e.expanded;
+				e.dirty = true;
+				const bool show = e.expanded;
+				for (Entry &other : g_entries) {
+					if (other.foldTurn == foldId && other.kind != K_Fold) {
+						other.hidden = !show;
+						other.dirty = true;
+					}
+				}
+				g_needLayout = true;
+				g_hasSelection = false;
+				InvalidateRect(g_hwnd, nullptr, FALSE);
+				return true;
+			}
+		} else if (e.kind == K_Tool) {
 			if (y >= e.top && y < e.top + AgentScale(30)) {
 				e.expanded = !e.expanded;
 				e.dirty = true;
@@ -3264,6 +3555,16 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			ScreenToClient(hwnd, &pt);
 			std::wstring imgPath;
 			if (HitTestImage(pt.x, pt.y, imgPath)) {
+				SetCursor(LoadCursorW(nullptr, IDC_HAND));
+				return TRUE;
+			}
+			size_t attachIdx = 0;
+			bool attachClose = false;
+			if (HitTestAttach(pt.x, pt.y, attachIdx, attachClose)) {
+				SetCursor(LoadCursorW(nullptr, IDC_HAND));
+				return TRUE;
+			}
+			if (HitTestFoldRow(pt.y)) {
 				SetCursor(LoadCursorW(nullptr, IDC_HAND));
 				return TRUE;
 			}
@@ -3411,6 +3712,21 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 				g_mouseSelecting = false;
 			}
 			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		size_t attachIdx = 0;
+		bool attachClose = false;
+		if (HitTestAttach(pt.x, pt.y, attachIdx, attachClose)) {
+			if (attachClose) {
+				if (attachIdx < g_attachments.size()) {
+					g_attachments.erase(g_attachments.begin() + static_cast<ptrdiff_t>(attachIdx));
+					AttachmentsChanged();
+				}
+				if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
+			} else if (attachIdx < g_attachments.size()) {
+				ImageViewerShow(g_hwndMain != nullptr ? g_hwndMain : hwnd,
+					g_attachments[attachIdx], FileNameOf(g_attachments[attachIdx]));
+			}
 			return 0;
 		}
 		if (g_hwndEdit != nullptr) SetFocus(g_hwndEdit);
@@ -3591,6 +3907,42 @@ static void ReloadAgentConnection() noexcept {
 	BindNotify();
 	if (g_inited) {
 		g_status = U(L"config reloaded", L"配置已重新加载");
+	}
+	g_needLayout = true;
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+// The status bar terminal environment switch changed (cmd/powershell <-> WSL):
+// WSL paths and wsl.exe bash differ from Windows ones, so restart the agent
+// connections with the new environment and restore the latest session.
+void AgentPanelOnEnvironmentChanged() noexcept {
+	if (g_hwnd == nullptr) return;
+	if (!g_hax.tried) {
+		// not initialised yet: will pick up the environment on first open
+		return;
+	}
+	bool anyBusy = false;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
+		if (g_convs[i].used && ConversationBusy(i)) anyBusy = true;
+	}
+	if (anyBusy) {
+		AddNoteText(U(L"Terminal environment changed — wait for running agents to finish, then reload the agent.",
+			L"终端环境已切换：请等待运行中的 Agent 结束后重新加载 Agent。"), false);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	KillTimer(g_hwnd, IDT_AGENT_POLL);
+	ResetAllConversations();
+	g_agentCwd.clear();
+	if (g_hwndEdit != nullptr) SetWindowTextW(g_hwndEdit, L"");
+	EnsureInit();
+	BindNotify();
+	if (g_inited) {
+		if (!g_busy && g_entries.empty()) {
+			g_autoRestored = true;
+			RestoreLatestSession();
+		}
+		g_status = U(L"environment changed", L"终端环境已切换");
 	}
 	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);

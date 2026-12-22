@@ -52,3 +52,5 @@ bool TerminalIsWslEnvironment() noexcept;
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
 // index in the TerminalWslDistroName list used by the current default shell, or -1
 int  TerminalCurrentWslDistroIndex() noexcept;
+// name of the WSL distribution used by the current default shell (false when not WSL)
+bool TerminalCurrentWslDistroName(LPWSTR pszName, int cchName) noexcept;

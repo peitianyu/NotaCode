@@ -12,6 +12,7 @@
 #include "tools/bash_classify.h"
 #include "tools/bash_process.h"
 #include "tools/task_registry.h"
+#include "system/wsl.h"
 
 /* The model cannot observe the configured ceiling, so clamp rather than requiring a retry. */
 static char *resolve_timeout_ms(json_t *arguments, long *timeout_ms_out)
@@ -120,7 +121,12 @@ static char *preprocess_args(const char *args_json)
         json_decref(arguments);
         return NULL;
     }
-    size_t command_offset = bash_strip_cd_prefix(command, cwd, getenv("HOME"));
+    /* WSL 模式下 shell 的 cwd / home 是 Linux 路径 */
+    const char *wsl_cwd = wsl_env_active() ? wsl_env_cwd() : NULL;
+    const char *wsl_home = wsl_env_active() ? wsl_env_home() : NULL;
+    const char *shell_cwd = (wsl_cwd && *wsl_cwd) ? wsl_cwd : cwd;
+    const char *shell_home = (wsl_home && *wsl_home) ? wsl_home : getenv("HOME");
+    size_t command_offset = bash_strip_cd_prefix(command, shell_cwd, shell_home);
     if (command_offset == 0) {
         json_decref(arguments);
         return NULL;

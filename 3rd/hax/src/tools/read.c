@@ -24,6 +24,7 @@
 #include "tools/image_sniff.h"
 #include "tools/output_cap.h"
 #include "tools/path_preprocess.h"
+#include "system/wsl.h"
 
 /* Raw ceiling for an attached image: 3/4 of the 5 MB base64 cap that is
  * the strictest common API limit (Anthropic rejects bigger payloads). */
@@ -416,6 +417,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
 
     char *result = NULL;
     char *path = NULL;
+    char *local_path = NULL;
     const char *raw_path = json_string_value(json_object_get(root, "path"));
     if (!raw_path || !*raw_path) {
         result = xstrdup("missing 'path' argument");
@@ -433,9 +435,22 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     if (result)
         goto out;
 
-    path = path_expand_home(raw_path);
+    /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
+    local_path = wsl_path_to_local(raw_path);
+    if (wsl_env_active()) {
+        if (!local_path && raw_path[0] == '~') {
+            result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
+                               "/mnt/<drive>/... or /home/<user>/...",
+                               raw_path);
+            goto out;
+        }
+        path = xstrdup(raw_path);
+    } else {
+        path = path_expand_home(raw_path);
+    }
+    const char *fs_path = local_path ? local_path : path;
     struct stat st;
-    if (stat(path, &st) < 0) {
+    if (stat(fs_path, &st) < 0) {
         result = xasprintf("error reading %s: %s", path, strerror(errno));
         goto out;
     }
@@ -446,8 +461,8 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     }
 
     /* Image signatures must be checked before the text reader's binary-file rejection. */
-    if (file_has_image_signature(path)) {
-        result = read_image(path, (size_t)st.st_size, ctx);
+    if (file_has_image_signature(fs_path)) {
+        result = read_image(fs_path, (size_t)st.st_size, ctx);
         goto out;
     }
 
@@ -460,7 +475,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     }
 
     struct read_result read_result;
-    if (read_text_slice(path, offset, limit, output_limit, &read_result) < 0) {
+    if (read_text_slice(fs_path, offset, limit, output_limit, &read_result) < 0) {
         result = xasprintf("error reading %s: %s", path, strerror(errno));
         goto out;
     }
@@ -472,6 +487,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     result = format_text_result(&read_result, offset, output_limit);
 
 out:
+    free(local_path);
     free(path);
     json_decref(root);
     return result;

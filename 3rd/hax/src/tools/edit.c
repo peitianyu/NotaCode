@@ -11,6 +11,7 @@
 #include "xalloc.h"
 #include "system/fs.h"
 #include "system/path.h"
+#include "system/wsl.h"
 #include "tools/output_cap.h"
 #include "tools/path_preprocess.h"
 
@@ -141,6 +142,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
 
     char *result = NULL;
     char *path = NULL;
+    char *local_path = NULL;
     char *content = NULL;
     json_t *single = NULL;
 
@@ -178,18 +180,31 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
         goto out;
     }
 
-    path = path_expand_home(raw_path);
+    /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
+    local_path = wsl_path_to_local(raw_path);
+    if (wsl_env_active()) {
+        if (!local_path && raw_path[0] == '~') {
+            result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
+                               "/mnt/<drive>/... or /home/<user>/...",
+                               raw_path);
+            goto out;
+        }
+        path = xstrdup(raw_path);
+    } else {
+        path = path_expand_home(raw_path);
+    }
+    const char *fs_path = local_path ? local_path : path;
 
     /* Avoid blocking on FIFOs and replacing special files with regular files. */
     struct stat st;
-    if (stat(path, &st) == 0 && !S_ISREG(st.st_mode)) {
+    if (stat(fs_path, &st) == 0 && !S_ISREG(st.st_mode)) {
         result = xasprintf("%s exists but is not a regular file", path);
         goto out;
     }
 
     size_t content_len = 0;
     int truncated = 0;
-    content = fs_read_file_capped(path, EDIT_READ_CAP, &content_len, &truncated);
+    content = fs_read_file_capped(fs_path, EDIT_READ_CAP, &content_len, &truncated);
     if (!content) {
         result = xasprintf("error reading %s: %s", path, strerror(errno));
         goto out;
@@ -218,7 +233,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     }
 
     char *error = NULL;
-    result = fs_write_with_diff(path, content, content_len, &error, NULL);
+    result = fs_write_with_diff(fs_path, content, content_len, &error, NULL);
     if (error) {
         free(result);
         result = error;
@@ -229,6 +244,7 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
 
 out:
     free(content);
+    free(local_path);
     free(path);
     json_decref(single);
     json_decref(root);
