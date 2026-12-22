@@ -23,6 +23,7 @@
 #include "Edit.h"
 #include "Styles.h"
 #include "Tabs.h"
+#include "ImagePreview.h"
 
 #define TABBAR_CLASS_NAME	L"NP4TabBar"
 
@@ -234,9 +235,7 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			} else {
 				TabsSwitchTo(index);
 			}
-			if (hwndEdit != nullptr) {
-				SetFocus(hwndEdit);
-			}
+			ImagePreviewFocus();
 		}
 		return 0;
 	}
@@ -246,9 +245,7 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		const int index = TabHitTest(x, nullptr);
 		if (index >= 0) {
 			TabsCloseAt(index);
-			if (hwndEdit != nullptr) {
-				SetFocus(hwndEdit);
-			}
+			ImagePreviewFocus();
 		}
 		return 0;
 	}

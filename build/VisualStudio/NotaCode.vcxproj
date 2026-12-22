@@ -598,6 +598,8 @@
     <ClCompile Include="..\..\src\Tabs.cpp" />
     <ClCompile Include="..\..\src\Update.cpp" />
     <ClCompile Include="..\..\src\AgentPanel.cpp" />
+    <ClCompile Include="..\..\src\ImageViewer.cpp" />
+    <ClCompile Include="..\..\src\ImagePreview.cpp" />
     <ClCompile Include="..\..\src\Dlapi.cpp" />
     <ClCompile Include="..\..\src\Edit.cpp" />
     <ClCompile Include="..\..\src\EditAutoC.cpp" />
@@ -773,6 +775,8 @@
     <ClInclude Include="..\..\src\Tabs.h" />
     <ClInclude Include="..\..\src\Update.h" />
     <ClInclude Include="..\..\src\AgentPanel.h" />
+    <ClInclude Include="..\..\src\ImageViewer.h" />
+    <ClInclude Include="..\..\src\ImagePreview.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />
     <ClInclude Include="..\..\src\EditLexer.h" />

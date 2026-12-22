@@ -28,6 +28,7 @@
 #include "Panel.h"
 #include "AgentPanel.h"
 #include "HaxHost/hax_api.h"
+#include "ImageViewer.h"
 
 #define AGENT_CLASS_NAME	L"NP4AgentPanel"
 #define IDC_AGENT_EDIT		0x7B00
@@ -202,6 +203,13 @@ struct VisLine {
 	int x = 0, y = 0, w = 0, h = 0;
 };
 
+// A laid-out inline image thumbnail; x/y/w/h are content coordinates, the
+// same space as VisLine::x/y.
+struct VisImage {
+	int index = 0;		// index into Entry::images
+	int x = 0, y = 0, w = 0, h = 0;
+};
+
 struct Entry {
 	int kind = K_Note;
 	std::string text;		// UTF-8
@@ -216,6 +224,8 @@ struct Entry {
 	bool dirty = true;
 
 	std::vector<VisLine> vis;
+	std::vector<std::wstring> images;	// image files shown inline (pasted, tool results)
+	std::vector<VisImage> imageBoxes;	// laid-out thumbnails (content coordinates)
 	int top = 0;
 	int height = 0;
 	RECT bubble = { 0, 0, 0, 0 };
@@ -494,6 +504,255 @@ static void WrapWide(HDC dc, HFONT font, const std::wstring &text, int maxWidth,
 }
 
 //----------------------------------------------------------------------
+// images: pasted attachments and tool-result screenshots
+//----------------------------------------------------------------------
+
+static std::wstring FileNameOf(const std::wstring &path) noexcept {
+	const size_t slash = path.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+// %LOCALAPPDATA%\NotaCode\<leaf> (falls back to %TEMP%)
+static std::wstring AgentDataDir(const WCHAR *leaf) noexcept {
+	WCHAR base[MAX_PATH];
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, COUNTOF(base)) == 0) {
+		if (GetEnvironmentVariableW(L"TEMP", base, COUNTOF(base)) == 0) return std::wstring();
+	}
+	WCHAR dir[MAX_PATH];
+	PathCombineW(dir, base, L"NotaCode");
+	CreateDirectoryW(dir, nullptr);
+	WCHAR sub[MAX_PATH];
+	PathCombineW(sub, dir, leaf);
+	CreateDirectoryW(sub, nullptr);
+	if (GetFileAttributesW(sub) == INVALID_FILE_ATTRIBUTES) return std::wstring();
+	return sub;
+}
+
+static bool WriteBytesToFile(const std::wstring &path, const void *data, size_t len) noexcept {
+	if (path.empty()) return false;
+	if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+	HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	const BYTE *p = static_cast<const BYTE *>(data);
+	size_t written = 0;
+	bool ok = true;
+	while (written < len) {
+		const DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - written, 1u << 20));
+		DWORD did = 0;
+		if (!WriteFile(h, p + written, chunk, &did, nullptr) || did == 0) {
+			ok = false;
+			break;
+		}
+		written += did;
+	}
+	CloseHandle(h);
+	if (!ok) DeleteFileW(path.c_str());
+	return ok;
+}
+
+static int Base64Value(char c) noexcept {
+	if (c >= 'A' && c <= 'Z') return c - 'A';
+	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+	if (c >= '0' && c <= '9') return c - '0' + 52;
+	if (c == '+') return 62;
+	if (c == '/') return 63;
+	return -1;
+}
+
+static std::string Base64Decode(const char *data, int len) noexcept {
+	std::string out;
+	if (data == nullptr || len <= 0) return out;
+	out.reserve(static_cast<size_t>(len) / 4 * 3 + 3);
+	unsigned acc = 0;
+	int bits = 0;
+	for (int i = 0; i < len; ++i) {
+		const char c = data[i];
+		if (c == '=') break;
+		const int v = Base64Value(c);
+		if (v < 0) continue;	// whitespace / line breaks
+		acc = (acc << 6) | static_cast<unsigned>(v);
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+		}
+	}
+	return out;
+}
+
+static unsigned long long Fnv1a64(const void *data, size_t len) noexcept {
+	const unsigned char *p = static_cast<const unsigned char *>(data);
+	unsigned long long h = 1469598103934665603ULL;
+	for (size_t i = 0; i < len; ++i) {
+		h ^= p[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static const WCHAR *ImageExtensionForMime(const char *mime) noexcept {
+	if (mime != nullptr) {
+		if (lstrcmpiA(mime, "image/jpeg") == 0) return L".jpg";
+		if (lstrcmpiA(mime, "image/gif") == 0) return L".gif";
+		if (lstrcmpiA(mime, "image/webp") == 0) return L".webp";
+	}
+	return L".png";
+}
+
+// Persists a base64 image payload (tool result / history replay) under
+// %LOCALAPPDATA%\NotaCode\agent_images, keyed by content hash so a replayed
+// session reuses the same file. Returns the file path, or empty on failure.
+static std::wstring StoreAgentImage(const char *b64, int b64Len, const char *mime) noexcept {
+	const std::string bytes = Base64Decode(b64, b64Len);
+	if (bytes.empty()) return std::wstring();
+	const std::wstring dir = AgentDataDir(L"agent_images");
+	if (dir.empty()) return std::wstring();
+	WCHAR name[64];
+	swprintf_s(name, COUNTOF(name), L"img_%016llX%s",
+		Fnv1a64(bytes.data(), bytes.size()), ImageExtensionForMime(mime));
+	std::wstring path = dir;
+	path.push_back(L'\\');
+	path += name;
+	if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return path;
+	if (!WriteBytesToFile(path, bytes.data(), bytes.size())) return std::wstring();
+	return path;
+}
+
+// Strips "[pasted image: <path>]" markers from a user message and collects the
+// paths, so the bubble shows the image inline instead of the raw marker.
+static std::wstring ExtractPastedImages(const std::wstring &text, std::vector<std::wstring> &paths) noexcept {
+	static const std::wstring kTag = L"[pasted image: ";
+	std::wstring out;
+	size_t i = 0;
+	while (i < text.size()) {
+		const size_t pos = text.find(kTag, i);
+		if (pos == std::wstring::npos) {
+			out.append(text, i, std::wstring::npos);
+			break;
+		}
+		out.append(text, i, pos - i);
+		const size_t from = pos + kTag.size();
+		const size_t close = text.find(L']', from);
+		const size_t nl = text.find(L'\n', from);
+		if (close == std::wstring::npos || (nl != std::wstring::npos && nl < close)) {
+			out.append(text, pos, kTag.size());
+			i = from;
+			continue;
+		}
+		std::wstring path = text.substr(from, close - from);
+		while (!path.empty() && (path.front() == L' ' || path.front() == L'\t')) path.erase(0, 1);
+		while (!path.empty() && (path.back() == L' ' || path.back() == L'\t' || path.back() == L'\r')) path.pop_back();
+		if (!path.empty()) paths.push_back(path);
+		i = close + 1;
+		if (i < text.size() && text[i] == L' ') ++i;	// the marker carries a trailing space
+	}
+	while (!out.empty() && (out.back() == L'\n' || out.back() == L'\r' || out.back() == L' ' || out.back() == L'\t')) {
+		out.pop_back();
+	}
+	return out;
+}
+
+// Thumbnail pixel size: keep the aspect ratio, shrink into maxW x maxH, never upscale.
+static void ThumbSize(const std::wstring &path, int maxW, int maxH, int &outW, int &outH) noexcept {
+	int iw = 0, ih = 0;
+	void *image = ImageLoadCached(path, &iw, &ih);
+	if (image == nullptr || iw <= 0 || ih <= 0) {
+		outW = std::min(maxW, AgentScale(220));
+		outH = std::min(maxH, AgentScale(110));
+		return;
+	}
+	const double s = std::min(1.0, std::min(static_cast<double>(maxW) / iw, static_cast<double>(maxH) / ih));
+	outW = std::max(1, static_cast<int>(iw * s));
+	outH = std::max(1, static_cast<int>(ih * s));
+}
+
+// Clipboard image -> "[pasted image: <path>] " marker (the hax REPL convention:
+// the model then reads the file, which attaches the image to the conversation).
+static bool ClipboardImageToMarker(std::wstring &marker) noexcept {
+	const std::wstring dir = AgentDataDir(L"pasted");
+	if (dir.empty()) return false;
+
+	// 1) image files copied in Explorer
+	if (IsClipboardFormatAvailable(CF_HDROP)) {
+		const HANDLE h = GetClipboardData(CF_HDROP);
+		if (h != nullptr) {
+			const HDROP drop = static_cast<HDROP>(h);
+			const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+			for (UINT i = 0; i < count; ++i) {
+				const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+				if (len == 0) continue;
+				std::wstring path(static_cast<size_t>(len) + 1, L'\0');
+				if (DragQueryFileW(drop, i, &path[0], len + 1) == 0) continue;
+				path.resize(len);
+				const size_t dot = path.find_last_of(L'.');
+				if (dot == std::wstring::npos) continue;
+				const std::wstring ext = path.substr(dot);
+				if (_wcsicmp(ext.c_str(), L".png") != 0 && _wcsicmp(ext.c_str(), L".jpg") != 0
+					&& _wcsicmp(ext.c_str(), L".jpeg") != 0 && _wcsicmp(ext.c_str(), L".gif") != 0
+					&& _wcsicmp(ext.c_str(), L".webp") != 0) {
+					continue;
+				}
+				marker += L"[pasted image: ";
+				marker += path;
+				marker += L"] ";
+			}
+		}
+		if (!marker.empty()) return true;
+	}
+
+	WCHAR name[64];
+	swprintf_s(name, COUNTOF(name), L"paste-%llu.png", static_cast<unsigned long long>(GetTickCount64()));
+	std::wstring path = dir;
+	path.push_back(L'\\');
+	path += name;
+
+	// 2) raw PNG bytes (browsers, Snipping Tool)
+	const UINT fmtPng = RegisterClipboardFormatW(L"PNG");
+	if (fmtPng != 0 && IsClipboardFormatAvailable(fmtPng)) {
+		const HANDLE h = GetClipboardData(fmtPng);
+		if (h != nullptr) {
+			const SIZE_T size = GlobalSize(h);
+			const void *data = GlobalLock(h);
+			if (data != nullptr && size >= 8) {
+				static const BYTE kSig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+				if (memcmp(data, kSig, 8) == 0 && WriteBytesToFile(path, data, size)) {
+					marker = L"[pasted image: " + path + L"] ";
+				}
+			}
+			if (data != nullptr) GlobalUnlock(h);
+		}
+		if (!marker.empty()) return true;
+	}
+
+	// 3) CF_DIB (any screen capture): encode through GDI+
+	if (IsClipboardFormatAvailable(CF_DIB)) {
+		const HANDLE h = GetClipboardData(CF_DIB);
+		if (h != nullptr) {
+			const SIZE_T size = GlobalSize(h);
+			const void *data = GlobalLock(h);
+			if (data != nullptr && size > 0 && ImageWriteDibAsPng(data, size, path)) {
+				marker = L"[pasted image: " + path + L"] ";
+			}
+			if (data != nullptr) GlobalUnlock(h);
+		}
+	}
+	return !marker.empty();
+}
+
+static bool PasteClipboardToComposer() noexcept {
+	if (g_hwndEdit == nullptr) return false;
+	std::wstring marker;
+	if (!OpenClipboard(g_hwndEdit)) return false;
+	const bool ok = ClipboardImageToMarker(marker);
+	CloseClipboard();
+	if (!ok || marker.empty()) return false;
+	SendMessageW(g_hwndEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(marker.c_str()));
+	SetFocus(g_hwndEdit);
+	return true;
+}
+
+//----------------------------------------------------------------------
 // entry building
 //----------------------------------------------------------------------
 
@@ -522,6 +781,15 @@ static Entry *LastOfKind(int kind) noexcept {
 static Entry *ActiveTool() noexcept {
 	for (int i = static_cast<int>(g_entries.size()) - 1; i >= 0; --i) {
 		Entry &e = g_entries[static_cast<size_t>(i)];
+		if (e.kind == K_Tool && e.active) return &e;
+	}
+	return nullptr;
+}
+
+// Tool results (and any images they carry) arrive in call order: attach them
+// to the oldest still-active card so a batched tool call pairs correctly.
+static Entry *EarliestActiveTool() noexcept {
+	for (Entry &e : g_entries) {
 		if (e.kind == K_Tool && e.active) return &e;
 	}
 	return nullptr;
@@ -817,6 +1085,19 @@ static void HandleEvent(hax_event &ev) noexcept {
 			AppendUtf8(e->output, ev.text, ev.text_len);
 			if (e->expanded) e->dirty = true;
 			g_stickBottom = true;
+		}
+		break;
+	}
+	case HAX_EV_TOOL_IMAGE: {
+		Entry *e = EarliestActiveTool();
+		if (e != nullptr && ev.text != nullptr && ev.text_len > 0) {
+			const char *mime = ev.text2 != nullptr ? ev.text2 : "image/png";
+			std::wstring path = StoreAgentImage(ev.text, ev.text_len, mime);
+			if (!path.empty()) {
+				e->images.push_back(std::move(path));
+				e->dirty = true;
+				g_needLayout = true;
+			}
 		}
 		break;
 	}
@@ -1179,7 +1460,12 @@ static int FindLiveConversationByPath(const char *path) noexcept {
 static std::wstring ConversationMenuTitle(int slot) noexcept {
 	for (const Entry &e : g_convs[slot].entries) {
 		if (e.kind == K_User) {
-			return EscapeMenuText(Utf8ToWide(e.text), 48);
+			std::vector<std::wstring> ignored;
+			const std::wstring text = ExtractPastedImages(Utf8ToWide(e.text), ignored);
+			if (text.empty()) {
+				return EscapeMenuText(ignored.empty() ? U(L"New conversation", L"新会话") : U(L"Image", L"图片"), 48);
+			}
+			return EscapeMenuText(text, 48);
 		}
 	}
 	return EscapeMenuText(U(L"New conversation", L"新会话"), 48);
@@ -1976,7 +2262,8 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 	case K_User: {
 		const int maxBubble = contentW * 88 / 100;
 		const int inner = maxBubble - AgentScale(24);
-		std::wstring wide = Utf8ToWide(e.text);
+		e.images.clear();
+		std::wstring wide = ExtractPastedImages(Utf8ToWide(e.text), e.images);
 		AddWrappedLines(e.vis, wide, ST_BODY, inner > 40 ? inner : 40);
 		break;
 	}
@@ -2065,9 +2352,27 @@ static void RebuildLayout() noexcept {
 				if (sz.cx > textW) textW = sz.cx;
 			}
 			SelectObject(g_layoutDC, oldFont);
-			const int bubbleW = ClampI(textW + AgentScale(24), AgentScale(40), contentW * 88 / 100);
-			const int lines = e.vis.empty() ? 1 : static_cast<int>(e.vis.size());
-			const int bubbleH = lines * g_fonts.hUI + AgentScale(16);
+			// inline thumbnails (pasted images); they may be wider than the 88% text cap
+			struct Thumb { int w, h; };
+			std::vector<Thumb> thumbs;
+			int maxImgW = 0;
+			int imagesH = 0;
+			const int imgMaxW = std::max(contentW - AgentScale(24), AgentScale(64));
+			const int imgMaxH = AgentScale(200);
+			for (const std::wstring &imgPath : e.images) {
+				Thumb t = { 0, 0 };
+				ThumbSize(imgPath, imgMaxW, imgMaxH, t.w, t.h);
+				if (!thumbs.empty()) imagesH += AgentScale(6);
+				thumbs.push_back(t);
+				if (t.w > maxImgW) maxImgW = t.w;
+				imagesH += t.h;
+			}
+			int lineCount = static_cast<int>(e.vis.size());
+			if (lineCount == 0 && thumbs.empty()) lineCount = 1;
+			const int textH = lineCount * g_fonts.hUI;
+			const int gap = (textH > 0 && !thumbs.empty()) ? AgentScale(6) : 0;
+			const int bubbleW = ClampI(std::max(textW, maxImgW) + AgentScale(24), AgentScale(40), contentW);
+			const int bubbleH = textH + gap + imagesH + AgentScale(16);
 			e.bubble.left = w - margin - bubbleW;
 			e.bubble.top = y;
 			e.bubble.right = w - margin;
@@ -2079,10 +2384,39 @@ static void RebuildLayout() noexcept {
 				vl.w = bubbleW - AgentScale(24);
 				vl.h = g_fonts.hUI;
 			}
+			e.imageBoxes.clear();
+			int iy = y + AgentScale(8) + textH + gap;
+			for (size_t i = 0; i < thumbs.size(); ++i) {
+				VisImage box;
+				box.index = static_cast<int>(i);
+				box.x = e.bubble.left + AgentScale(12);
+				box.y = iy;
+				box.w = thumbs[i].w;
+				box.h = thumbs[i].h;
+				e.imageBoxes.push_back(box);
+				iy += thumbs[i].h + AgentScale(6);
+			}
 			e.height = bubbleH;
 		} else if (e.kind == K_Tool) {
 			const int headH = AgentScale(30);
 			int cur = y + headH;
+			// tool-result images (screenshots read by the agent) stay visible
+			// even when the card is collapsed: they are the card's result
+			e.imageBoxes.clear();
+			const int imgMaxW = std::max(contentW - AgentScale(24), AgentScale(64));
+			const int imgMaxH = AgentScale(240);
+			for (size_t i = 0; i < e.images.size(); ++i) {
+				int tw = 0, th = 0;
+				ThumbSize(e.images[i], imgMaxW, imgMaxH, tw, th);
+				VisImage box;
+				box.index = static_cast<int>(i);
+				box.x = margin + AgentScale(10);
+				box.y = cur;
+				box.w = tw;
+				box.h = th;
+				e.imageBoxes.push_back(box);
+				cur += th + AgentScale(8);
+			}
 			for (VisLine &vl : e.vis) {
 				int lh = g_fonts.hUI;
 				FontForStyle(g_fonts, vl.style, &lh);
@@ -2093,7 +2427,7 @@ static void RebuildLayout() noexcept {
 				vl.h = lh;
 				cur += lh;
 			}
-			e.height = (cur - y) + (e.expanded ? AgentScale(8) : 0);
+			e.height = (cur - y) + ((e.expanded || !e.images.empty()) ? AgentScale(8) : 0);
 		} else {
 			int cur = y;
 			for (VisLine &vl : e.vis) {
@@ -2163,6 +2497,39 @@ static void DrawCenteredText(HDC dc, HFONT font, COLORREF color, const RECT &r, 
 	RECT rr = r;
 	DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	SelectObject(dc, oldFont);
+}
+
+// Draws one inline thumbnail: the image fitted into the box, a corner hint
+// chip (clicking opens the full-size viewer) and a 1px frame.
+static void DrawThumbnail(HDC dc, const std::wstring &path, const RECT &box, const Palette &pal, bool withHint) noexcept {
+	const HBRUSH brBg = CreateSolidBrush(pal.codeBg);
+	FillRect(dc, &box, brBg);
+	DeleteObject(brBg);
+	void *image = ImageLoadCached(path, nullptr, nullptr);
+	if (image != nullptr) {
+		ImageDrawScaled(dc, image, box);
+	} else {
+		RECT inner = box;
+		DrawCenteredText(dc, g_fonts.smallFont, pal.muted, inner, U(L"Image unavailable", L"图片无法显示"));
+	}
+	const int bw = box.right - box.left;
+	const int bh = box.bottom - box.top;
+	if (withHint && bw >= AgentScale(120) && bh >= AgentScale(56)) {
+		const std::wstring hint = U(L"Click to view", L"点击查看");
+		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.smallFont);
+		SIZE sz = { 0, 0 };
+		GetTextExtentPoint32W(dc, hint.c_str(), static_cast<int>(hint.size()), &sz);
+		SelectObject(dc, oldFont);
+		RECT hr = { box.right - sz.cx - AgentScale(12), box.bottom - AgentScale(24),
+			box.right - AgentScale(2), box.bottom - AgentScale(2) };
+		const HBRUSH brHint = CreateSolidBrush(pal.codeBg);
+		FillRect(dc, &hr, brHint);
+		DeleteObject(brHint);
+		DrawCenteredText(dc, g_fonts.smallFont, pal.muted, hr, hint);
+	}
+	const HBRUSH brBorder = CreateSolidBrush(pal.border);
+	FrameRect(dc, &box, brBorder);
+	DeleteObject(brBorder);
 }
 
 //----------------------------------------------------------------------
@@ -2375,6 +2742,28 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 	return true;
 }
 
+// True when (x, yClient) lands on an inline thumbnail; `path` receives its file.
+static bool HitTestImage(int x, int yClient, std::wstring &path) noexcept {
+	if (g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(rc.bottom);
+	if (yClient < headerH || yClient >= compTop) return false;
+	const int cy = yClient - headerH + g_scrollY;
+	for (int ei = static_cast<int>(g_entries.size()) - 1; ei >= 0; --ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		for (const VisImage &box : e.imageBoxes) {
+			if (x >= box.x && x < box.x + box.w && cy >= box.y && cy < box.y + box.h
+				&& box.index >= 0 && box.index < static_cast<int>(e.images.size())) {
+				path = e.images[static_cast<size_t>(box.index)];
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 // Draws a markdown visual line: inline-code backgrounds, selection highlight, then each
 // styled run with its own font and color (links are underlined in the accent color).
 static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RECT &clip, int oy,
@@ -2568,6 +2957,11 @@ static void PaintAgent(HDC hdc) noexcept {
 				DrawLineText(mem, FontForStyle(g_fonts, ST_BODY), pal.bubbleText, view,
 					vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
+			for (const VisImage &box : e.imageBoxes) {
+				if (box.index < 0 || box.index >= static_cast<int>(e.images.size())) continue;
+				RECT ir = { box.x, oy + box.y, box.x + box.w, oy + box.y + box.h };
+				DrawThumbnail(mem, e.images[static_cast<size_t>(box.index)], ir, pal, true);
+			}
 		} else if (e.kind == K_Tool) {
 			RECT card = { AgentScale(10), top, w - AgentScale(10), top + e.height };
 			FillRoundRect(mem, card, AgentScale(8), pal.cardBg, pal.border, true);
@@ -2589,6 +2983,12 @@ static void PaintAgent(HDC hdc) noexcept {
 			GetTextExtentPoint32W(mem, st.c_str(), static_cast<int>(st.size()), &sz);
 			SelectObject(mem, oldFont);
 			DrawLineText(mem, g_fonts.smallFont, stColor, view, w - AgentScale(14) - sz.cx, top + AgentScale(7), st);
+			// inline screenshots / images returned by the tool
+			for (const VisImage &box : e.imageBoxes) {
+				if (box.index < 0 || box.index >= static_cast<int>(e.images.size())) continue;
+				RECT ir = { box.x, oy + box.y, box.x + box.w, oy + box.y + box.h };
+				DrawThumbnail(mem, e.images[static_cast<size_t>(box.index)], ir, pal, true);
+			}
 			// expanded details
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
@@ -2664,7 +3064,7 @@ static void PaintAgent(HDC hdc) noexcept {
 	{
 		const int footerTop = compTop + AgentScale(8) + g_editH + AgentScale(6);
 		const std::wstring hint = g_status.empty()
-			? U(L"Enter to send · Shift+Enter for a new line", L"Enter 发送 · Shift+Enter 换行")
+			? U(L"Enter to send · Shift+Enter newline · Ctrl+V pastes images", L"Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴图片")
 			: g_status;
 		RECT hr = { pad, footerTop, w - AgentScale(46), footerTop + AgentScale(26) };
 		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
@@ -2794,6 +3194,11 @@ static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			if (!shift) return 0;
 		}
 		break;
+	case WM_PASTE:
+		// an image on the clipboard becomes a "[pasted image: …]" attachment marker;
+		// plain text falls through to the edit control
+		if (PasteClipboardToComposer()) return 0;
+		break;
 	case WM_SETTEXT: {
 		const LRESULT r = CallWindowProcW(g_editOldProc, hwnd, umsg, wParam, lParam);
 		SyncEditPlaceholder();
@@ -2851,6 +3256,19 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	}
+
+	case WM_SETCURSOR:
+		if (LOWORD(lParam) == HTCLIENT && reinterpret_cast<HWND>(wParam) == hwnd) {
+			POINT pt;
+			GetCursorPos(&pt);
+			ScreenToClient(hwnd, &pt);
+			std::wstring imgPath;
+			if (HitTestImage(pt.x, pt.y, imgPath)) {
+				SetCursor(LoadCursorW(nullptr, IDC_HAND));
+				return TRUE;
+			}
+		}
+		break;
 
 	case WM_ERASEBKGND:
 		return 1;
@@ -2975,6 +3393,11 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		const int compTop = ComposerTop(rc.bottom);
 		if (pt.y >= headerH && pt.y < compTop) {
 			SetFocus(hwnd);
+			std::wstring imgPath;
+			if (HitTestImage(pt.x, pt.y, imgPath)) {
+				ImageViewerShow(g_hwndMain != nullptr ? g_hwndMain : hwnd, imgPath, FileNameOf(imgPath));
+				return 0;
+			}
 			if (ToggleHeaderAt(pt.y)) return 0;
 			SelPos pos;
 			if (HitTestText(pt.x, pt.y, pos)) {
@@ -3210,6 +3633,7 @@ void AgentPanelOnWorkspaceChanged() noexcept {
 }
 
 void AgentPanelDestroy() noexcept {
+	ImageViewerClose();
 	if (g_hwnd != nullptr) {
 		KillTimer(g_hwnd, IDT_AGENT_POLL);
 	}
@@ -3233,6 +3657,7 @@ void AgentPanelDestroy() noexcept {
 		g_hwnd = nullptr;
 		DestroyWindow(h);
 	}
+	ImageCacheClear();
 }
 
 #ifdef _MSC_VER

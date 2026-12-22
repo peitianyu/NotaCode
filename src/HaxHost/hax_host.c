@@ -547,6 +547,12 @@ static void replay_history(const struct item *items, size_t n)
             size_t len = strlen(out);
             if (it->output_hidden_tail < len) len -= it->output_hidden_tail;
             if (len > 0) hax__emit(HAX_EV_TOOL_DISPLAY, 0, 0, 0, 0, out, (int)len, NULL, 0);
+            for (size_t k = 0; k < it->n_images; k++) {
+                const struct item_image *image = &it->images[k];
+                if (!image->data_b64 || !*image->data_b64) continue;
+                hax__emit(HAX_EV_TOOL_IMAGE, 0, image->width, image->height, 0, image->data_b64, -1,
+                          image->mime ? image->mime : "image/png", -1);
+            }
             hax__emit(HAX_EV_TOOL_END, 0, action, 0, 1.0, "", -1, it->call_id ? it->call_id : "", -1);
             break;
         }

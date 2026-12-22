@@ -36,7 +36,8 @@ enum hax_event_kind {
     HAX_EV_ERROR = 11,      /* 流内错误: text */
     HAX_EV_STATE = 12,      /* v1 = 1 忙 / 0 空闲 */
     HAX_EV_DONE = 13,       /* 一轮结束: sub = outcome, v1 = turns, v2 = context_tokens, d1 = spend */
-    HAX_EV_USER = 14        /* 用户消息（恢复历史会话时回放）: text */
+    HAX_EV_USER = 14,       /* 用户消息（恢复历史会话时回放）: text */
+    HAX_EV_TOOL_IMAGE = 15  /* 工具结果附带的图片: text = base64, text2 = MIME, v1 = 宽, v2 = 高 */
 };
 
 /* hax_event.sub for HAX_EV_DONE */

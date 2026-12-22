@@ -50,6 +50,7 @@
 #include "ShellMenu.h"
 #include "Update.h"
 #include "AgentPanel.h"
+#include "ImagePreview.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -1213,6 +1214,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				DestroyWindow(hDlgFindReplace);
 			}
 
+			// image preview window + GDI+ image cache
+			ImagePreviewDestroy();
+
 			// stop the AI agent worker and unload hax_core.dll
 			AgentPanelDestroy();
 
@@ -1938,6 +1942,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	// create edit control with zero size to avoid
 	// a white/black window fades out on startup when using Direct2D.
 	EditCreate(hwnd);
+	ImagePreviewInit(hwnd);
 
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
 
@@ -2293,6 +2298,7 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	}
 
 	SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+	ImagePreviewLayout(x, y, cx, cy);
 
 	// resize Statusbar items
 	UpdateStatusbar();
@@ -2302,7 +2308,11 @@ void UpdateStatusBarCache(int item) noexcept {
 	cachedStatusItem.updateMask |= (1 << item);
 	switch (item) {
 	case StatusItem_Lexer:
-		cachedStatusItem.pszLexerName = Style_GetCurrentLexerName(cachedStatusItem.tchLexerName, MAX_EDITLEXER_NAME_SIZE);
+		if (ImagePreviewDescribe(cachedStatusItem.tchLexerName, MAX_EDITLEXER_NAME_SIZE)) {
+			cachedStatusItem.pszLexerName = cachedStatusItem.tchLexerName;
+		} else {
+			cachedStatusItem.pszLexerName = Style_GetCurrentLexerName(cachedStatusItem.tchLexerName, MAX_EDITLEXER_NAME_SIZE);
+		}
 		break;
 
 	case StatusItem_Encoding:
@@ -7343,6 +7353,8 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 			iFileWatchingMode = FileWatchingMode_None;
 		}
 		InstallFileWatching(true);
+		ImagePreviewSync(L"");
+		UpdateStatusBarCache(StatusItem_Lexer);
 		TabsRefresh();
 		return true;
 	}
@@ -7385,6 +7397,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 	EditFileIOStatus status{};
 	status.iEncoding = iCurrentEncoding;
 	status.iEOLMode = iCurrentEOLMode;
+	bool bImagePreview = false;
 
 	// Ask to create a new file...
 	if (!(loadFlag & FileLoadFlag_Reload) && !PathIsFile(pszFile)) {
@@ -7418,10 +7431,25 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 			return false;
 		}
 	} else {
-		fSuccess = FileIO(true, pszFile, FileSaveFlag_Default, status);
-		if (fSuccess) {
-			iCurrentEncoding = status.iEncoding;
-			iCurrentEOLMode = status.iEOLMode;
+		bImagePreview = ImagePreviewIsImageFile(pszFile);
+		if (bImagePreview) {
+			// image files are rendered by the image preview view; keep the Scintilla
+			// document empty so the encoded bytes never enter the text buffer
+			EditSetEmptyText();
+			iCurrentEOLMode = GetScintillaEOLMode(iDefaultEOLMode);
+			iCurrentEncoding = iDefaultEncoding;
+			iOriginalEncoding = iCurrentEncoding;
+			SciCall_SetEOLMode(iCurrentEOLMode);
+			SciCall_SetCodePage((iCurrentEncoding == CPI_DEFAULT) ? iDefaultCodePage : SC_CP_UTF8);
+			bReadOnlyMode = true;
+			SciCall_SetReadOnly(true);
+			fSuccess = true;
+		} else {
+			fSuccess = FileIO(true, pszFile, FileSaveFlag_Default, status);
+			if (fSuccess) {
+				iCurrentEncoding = status.iEncoding;
+				iCurrentEOLMode = status.iEOLMode;
+			}
 		}
 	}
 
@@ -7521,6 +7549,17 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 			EndDialog(hDlgWarnLineEnding, IDCANCEL);
 			hDlgWarnLineEnding = nullptr;
 		}
+		if (bImagePreview) {
+			ImagePreviewSync(szCurFile);
+			if (loadFlag & FileLoadFlag_Reload) {
+				ImagePreviewReload();
+			}
+			UpdateStatusBarCache(StatusItem_Lexer);
+			UpdateStatusbar();
+			TabsRefresh();
+			return fSuccess;
+		}
+		ImagePreviewSync(L"");	// text file: make sure an image preview is hidden
 		// Show warning: Unicode file loaded as ANSI
 		if (status.bUnicodeError) {
 			MsgBoxWarn(MB_OK, IDS_ERR_UNICODE);
@@ -7560,6 +7599,12 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 //
 bool FileSave(FileSaveFlag saveFlag) {
 	bool bIsEmptyNewFile = false;
+
+	// image documents are read-only previews: the text buffer is empty,
+	// writing it would destroy the image file
+	if (StrNotEmpty(szCurFile) && ImagePreviewIsImageFile(szCurFile)) {
+		return true;
+	}
 
 	if (StrIsEmpty(szCurFile)) {
 		saveFlag = static_cast<FileSaveFlag>(saveFlag | FileSaveFlag_Untitled);
@@ -8818,6 +8863,8 @@ void TabBridgeResetToNew() noexcept {
 	SciCall_SetCodePage((iCurrentEncoding == CPI_DEFAULT) ? iDefaultCodePage : SC_CP_UTF8);
 	SciCall_SetReadOnly(false);
 	Style_SetLexer(nullptr, true);
+	ImagePreviewSync(L"");
+	UpdateStatusBarCache(StatusItem_Lexer);
 }
 
 void TabBridgeActivate(const TabDocState *st) noexcept {
@@ -8854,5 +8901,7 @@ void TabBridgeActivate(const TabDocState *st) noexcept {
 	}
 	InstallFileWatching(false);
 	UpdateDocumentModificationStatus();
+	ImagePreviewSync(st->file);
+	UpdateStatusBarCache(StatusItem_Lexer);
 	UpdateStatusbar();
 }

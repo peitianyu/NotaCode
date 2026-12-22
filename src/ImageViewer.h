@@ -1,0 +1,34 @@
+// This file is part of NotaCode.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// ImageViewer.h - GDI+ backed image loading/drawing helpers (gdiplus.dll
+// is bound at runtime, so there is no extra link dependency) and the
+// popup full-size image viewer used by the agent chat thumbnails.
+//======================================================================
+#pragma once
+
+#include <windows.h>
+#include <string>
+
+// Loads `path` (PNG/JPEG/GIF/WebP/BMP) through GDI+, caching the decoded
+// bitmap. Returns an opaque handle, or nullptr when the file is missing or
+// not a supported image. `width`/`height` receive the pixel dimensions.
+void *ImageLoadCached(const std::wstring &path, int *width = nullptr, int *height = nullptr) noexcept;
+
+// Draws a handle returned by ImageLoadCached() scaled into `dst`.
+void ImageDrawScaled(HDC dc, void *image, const RECT &dst) noexcept;
+
+// Encodes a CF_DIB clipboard block (BITMAPINFOHEADER + pixel data) to a PNG
+// file. Returns false on failure.
+bool ImageWriteDibAsPng(const void *dib, size_t dibSize, const std::wstring &path) noexcept;
+
+// Drops one cached bitmap (the file was reloaded from disk).
+void ImageCacheForget(const std::wstring &path) noexcept;
+
+// Releases every cached bitmap (close the viewer first).
+void ImageCacheClear() noexcept;
+
+// Opens (or retargets) the popup viewer showing `path`; `title` is the
+// caption (usually the file name). The popup is owned by `owner`.
+void ImageViewerShow(HWND owner, const std::wstring &path, const std::wstring &title) noexcept;
+void ImageViewerClose() noexcept;

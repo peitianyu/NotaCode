@@ -119,6 +119,14 @@ static struct item hook_tool_call(const struct item *call, enum agent_loop_tool_
         free(output);
     }
 
+    /* 结果附带图片（read 工具读取图片/截图时）：每张一条事件，聊天面板据此直接显示缩略图。 */
+    for (size_t i = 0; i < result.n_images; i++) {
+        const struct item_image *image = &result.images[i];
+        if (!image->data_b64 || !*image->data_b64) continue;
+        hax__emit(HAX_EV_TOOL_IMAGE, 0, image->width, image->height, 0, image->data_b64, -1,
+                  image->mime ? image->mime : "image/png", -1);
+    }
+
     hax__emit(HAX_EV_TOOL_END, 0, (long long)action, 0, 0, name, -1, call_id, -1);
     agent_tool_call_destroy(&prepared);
     return result;
