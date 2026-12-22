@@ -1103,12 +1103,18 @@ int HeadHeaderHeight() noexcept {
 	return g_fonts.hSmall + Scale(8);
 }
 
+// Top of the "Changed files" header line (relative to the file-list area).
 int FilesTopOffset() noexcept {
-	return Scale(8) + DetailsBlockHeight() + HeadHeaderHeight();
+	return Scale(8) + DetailsBlockHeight();
+}
+
+// Top of the first changed-file row: header line + its height.
+int FilesRowsTop() noexcept {
+	return FilesTopOffset() + HeadHeaderHeight();
 }
 
 int HeadContentHeight() noexcept {
-	return FilesTopOffset() + static_cast<int>(g_files.size()) * FileRowHeight() + Scale(8);
+	return FilesRowsTop() + static_cast<int>(g_files.size()) * FileRowHeight() + Scale(8);
 }
 
 void UpdateScrollbars() noexcept;
@@ -1734,7 +1740,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		if (pt.x >= g_splitX && pt.y >= g_rcRightHead.top && pt.y < g_rcRightHead.bottom
 			&& pt.x < g_rcRightHead.right) {
 			const int contentY = pt.y - g_rcRightHead.top + g_headScroll;
-			const int filesTop = FilesTopOffset();
+			const int filesTop = FilesRowsTop();
 			if (contentY >= filesTop) {
 				const int idx = (contentY - filesTop) / FileRowHeight();
 				if (idx >= 0 && idx < static_cast<int>(g_files.size())) {

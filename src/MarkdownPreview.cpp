@@ -99,12 +99,19 @@ enum MdStyle {
 	MK_BULLET,
 	MK_MUTED,
 	MK_TABLE,
+	MK_TABLEHDR,
 	MK_HR,
 };
 
 struct MdRun {
 	std::wstring text;
 	int style = MK_BODY;
+	int dx = 0;				// extra pixels before this run (table column alignment)
+};
+
+// A parsed table: cells already have inline markup / HTML stripped.
+struct MdTable {
+	std::vector<std::vector<std::wstring>> rows;
 };
 
 struct MdLogical {
@@ -112,6 +119,7 @@ struct MdLogical {
 	int style = MK_BODY;	// MK_BODY / MK_H1.. / MK_CODEBLOCK / MK_TABLE / MK_HR
 	int indent = 0;			// list nesting level
 	int gapAfter = 0;		// extra pixels after the block
+	int tableIndex = -1;	// index into g_tables for MK_TABLE
 };
 
 struct MdVisLine {
@@ -127,6 +135,7 @@ bool g_on = false;			// preview toggle
 bool g_showing = false;		// overlay visible for the active document
 std::wstring g_text;		// markdown source (wide)
 std::vector<MdLogical> g_logical;
+std::vector<MdTable> g_tables;
 std::vector<MdVisLine> g_vis;
 int g_contentH = 0;
 int g_viewH = 0;
@@ -141,6 +150,7 @@ bool g_dirty = true;
 struct MdFonts {
 	UINT dpi = 0;
 	HFONT ui = nullptr, bold = nullptr, italic = nullptr, boldItalic = nullptr, mono = nullptr;
+	HFONT monoBold = nullptr;
 	HFONT h1 = nullptr, h2 = nullptr, h3 = nullptr, h4 = nullptr;
 	int hUI = 14, hMono = 13, hH1 = 26, hH2 = 22, hH3 = 18, hH4 = 15;
 };
@@ -164,7 +174,7 @@ int FontHeight(HDC dc, HFONT font) noexcept {
 
 void DestroyFonts() noexcept {
 	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.italic, &g_fonts.boldItalic, &g_fonts.mono,
-		&g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 }) {
+		&g_fonts.monoBold, &g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 }) {
 		if (*f != nullptr) {
 			DeleteObject(*f);
 			*f = nullptr;
@@ -182,6 +192,7 @@ void EnsureFonts() noexcept {
 	g_fonts.italic = MakeFont(13, false, L"Segoe UI", true);
 	g_fonts.boldItalic = MakeFont(13, true, L"Segoe UI", true);
 	g_fonts.mono = MakeFont(12, false, L"Consolas");
+	g_fonts.monoBold = MakeFont(12, true, L"Consolas");
 	g_fonts.h1 = MakeFont(24, true, L"Segoe UI");
 	g_fonts.h2 = MakeFont(20, true, L"Segoe UI");
 	g_fonts.h3 = MakeFont(16, true, L"Segoe UI");
@@ -209,6 +220,7 @@ HFONT FontForStyle(const MdFonts &f, int style, int *height = nullptr) noexcept 
 	case MK_INLINECODE:
 	case MK_CODEBLOCK:
 	case MK_TABLE: font = f.mono; h = f.hMono; break;
+	case MK_TABLEHDR: font = f.monoBold; h = f.hMono; break;
 	case MK_LINK:
 	case MK_QUOTE:
 	case MK_BULLET:
@@ -252,6 +264,29 @@ MdPal GetPal() noexcept {
 // markdown parsing
 //----------------------------------------------------------------------
 
+// Value of `name="value"` / `name='value'` inside an HTML tag body.
+std::wstring ExtractAttr(const std::wstring &tag, const WCHAR *name) noexcept {
+	const size_t nameLen = wcslen(name);
+	size_t pos = 0;
+	while ((pos = tag.find(name, pos)) != std::wstring::npos) {
+		const bool boundary = (pos == 0 || tag[pos - 1] == L' ' || tag[pos - 1] == L'\t'
+			|| tag[pos - 1] == L'\n' || tag[pos - 1] == L'\r');
+		size_t p = pos + nameLen;
+		while (p < tag.size() && (tag[p] == L' ' || tag[p] == L'\t')) ++p;
+		if (boundary && p < tag.size() && tag[p] == L'=') {
+			++p;
+			while (p < tag.size() && (tag[p] == L' ' || tag[p] == L'\t')) ++p;
+			if (p < tag.size() && (tag[p] == L'"' || tag[p] == L'\'')) {
+				const WCHAR quote = tag[p++];
+				const size_t end = tag.find(quote, p);
+				if (end != std::wstring::npos) return tag.substr(p, end - p);
+			}
+		}
+		pos += nameLen;
+	}
+	return std::wstring();
+}
+
 int InlineStyleFor(int base, bool bold, bool italic) noexcept {
 	if (base == MK_H1 || base == MK_H2 || base == MK_H3 || base == MK_H4) return base;
 	if (base == MK_QUOTE) return MK_QUOTE;
@@ -288,6 +323,56 @@ void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out
 			buf.push_back(src[i + 1]);
 			i += 2;
 			continue;
+		}
+		// common HTML entities
+		if (c == L'&') {
+			const size_t semi = src.find(L';', i + 1);
+			if (semi != std::wstring::npos && semi - i <= 8) {
+				const std::wstring ent = src.substr(i + 1, semi - i - 1);
+				WCHAR decoded = 0;
+				bool known = true;
+				if (ent == L"amp") decoded = L'&';
+				else if (ent == L"lt") decoded = L'<';
+				else if (ent == L"gt") decoded = L'>';
+				else if (ent == L"quot") decoded = L'"';
+				else if (ent == L"apos" || ent == L"#39") decoded = L'\'';
+				else if (ent == L"nbsp") decoded = L' ';
+				else known = false;
+				if (known) {
+					buf.push_back(decoded);
+					i = semi + 1;
+					continue;
+				}
+			}
+		}
+		// inline HTML: <kbd> etc. are stripped (text kept), <br> becomes a space,
+		// <img> shows its alt text
+		if (c == L'<') {
+			const size_t gt = src.find(L'>', i + 1);
+			if (gt != std::wstring::npos && gt - i <= 200) {
+				const std::wstring tag = src.substr(i + 1, gt - i - 1);
+				if (!tag.empty() && (iswalpha(tag[0]) || tag[0] == L'/' || tag[0] == L'!')) {
+					std::wstring name;
+					for (WCHAR tc : tag) {
+						if (tc == L' ' || tc == L'\t' || tc == L'/' || tc == L'\r' || tc == L'\n') break;
+						name.push_back(static_cast<WCHAR>(towlower(tc)));
+					}
+					if (name == L"br") {
+						buf.push_back(L' ');
+						i = gt + 1;
+						continue;
+					}
+					if (name == L"img") {
+						const std::wstring alt = ExtractAttr(tag, L"alt");
+						flush();
+						if (!alt.empty()) push(L"[" + alt + L"]", MK_MUTED);
+						i = gt + 1;
+						continue;
+					}
+					i = gt + 1;
+					continue;
+				}
+			}
 		}
 		if (c == L'`') {
 			const size_t end = src.find(L'`', i + 1);
@@ -330,7 +415,8 @@ void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out
 				const size_t rp = src.find(L')', rb + 2);
 				if (rp != std::wstring::npos) {
 					flush();
-					push(L"[" + src.substr(i + 2, rb - i - 2) + L"]", MK_LINK);
+					const std::wstring alt = src.substr(i + 2, rb - i - 2);
+					if (!alt.empty()) push(L"[" + alt + L"]", MK_MUTED);
 					i = rp + 1;
 					continue;
 				}
@@ -352,6 +438,16 @@ void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out
 		++i;
 	}
 	flush();
+}
+
+int MeasureWidth(const std::wstring &text, int style) noexcept;
+
+std::wstring InlinePlainText(const std::wstring &src, int baseStyle) noexcept {
+	std::vector<MdRun> runs;
+	InlineParse(src, baseStyle, runs);
+	std::wstring out;
+	for (const MdRun &r : runs) out += r.text;
+	return out;
 }
 
 void FinishLogical(MdLogical &bl) noexcept {
@@ -411,6 +507,7 @@ void AppendPlainRun(MdLogical &bl, const std::wstring &text, int style) noexcept
 
 void ParseMarkdown(const std::wstring &text) noexcept {
 	g_logical.clear();
+	g_tables.clear();
 	std::vector<std::wstring> lines;
 	{
 		size_t start = 0;
@@ -586,50 +683,19 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 				rows.push_back(SplitCells(l2));
 				header.push_back(false);
 			}
-			size_t cols = 0;
-			for (const auto &r : rows) cols = std::max(cols, r.size());
-			std::vector<size_t> widths(cols, 3);
-			for (size_t r = 0; r < rows.size(); ++r) {
-				for (size_t c = 0; c < rows[r].size() && c < cols; ++c) {
-					// width in half-width units: CJK counts 2
-					size_t w = 0;
-					for (WCHAR ch : rows[r][c]) w += (ch >= 0x2E80) ? 2 : 1;
-					widths[c] = std::max(widths[c], w);
-				}
+			(void)header;
+			// Strip inline markdown / HTML from each cell; layout happens in RebuildLayout
+			MdTable table;
+			table.rows = std::move(rows);
+			for (auto &row : table.rows) {
+				for (auto &cell : row) cell = InlinePlainText(cell, MK_BODY);
 			}
-			for (size_t r = 0; r < rows.size(); ++r) {
-				MdLogical bl;
-				bl.style = MK_TABLE;
-				bl.gapAfter = Scale(2);
-				std::wstring textRow;
-				for (size_t c = 0; c < cols; ++c) {
-					std::wstring cell = (c < rows[r].size()) ? rows[r][c] : std::wstring();
-					size_t w = 0;
-					for (WCHAR ch : cell) w += (ch >= 0x2E80) ? 2 : 1;
-					textRow += cell;
-					while (w < widths[c]) {
-						textRow.push_back(L' ');
-						++w;
-					}
-					if (c + 1 < cols) textRow += L" | ";
-				}
-				AppendPlainRun(bl, textRow, header[r] ? MK_BOLD : MK_TABLE);
-				FinishLogical(bl);
-				g_logical.push_back(std::move(bl));
-				if (header[r]) {
-					MdLogical rule;
-					rule.style = MK_TABLE;
-					rule.gapAfter = Scale(2);
-					std::wstring ruleRow;
-					for (size_t c = 0; c < cols; ++c) {
-						for (size_t k = 0; k < widths[c]; ++k) ruleRow += L"─";
-						if (c + 1 < cols) ruleRow += L"─┼─";
-					}
-					AppendPlainRun(rule, ruleRow, MK_MUTED);
-					FinishLogical(rule);
-					g_logical.push_back(std::move(rule));
-				}
-			}
+			g_tables.push_back(std::move(table));
+			MdLogical bl;
+			bl.style = MK_TABLE;
+			bl.tableIndex = static_cast<int>(g_tables.size()) - 1;
+			bl.gapAfter = Scale(10);
+			g_logical.push_back(std::move(bl));
 			i = j - 1;
 			continue;
 		}
@@ -659,6 +725,29 @@ int MeasureChar(WCHAR ch, int style) noexcept {
 	GetTextExtentPoint32W(g_measure, &ch, 1, &sz);
 	SelectObject(g_measure, old);
 	return sz.cx;
+}
+
+// Wraps plain cell text into lines no wider than maxW (table mono font).
+void WrapCellText(const std::wstring &text, int maxW, std::vector<std::wstring> &out) noexcept {
+	out.clear();
+	if (text.empty()) {
+		out.push_back(std::wstring());
+		return;
+	}
+	const int limit = std::max(Scale(24), maxW);
+	std::wstring cur;
+	int cx = 0;
+	for (WCHAR ch : text) {
+		const int cw = MeasureChar(ch, MK_TABLE);
+		if (cx + cw > limit && !cur.empty()) {
+			out.push_back(cur);
+			cur.clear();
+			cx = 0;
+		}
+		cur.push_back(ch);
+		cx += cw;
+	}
+	if (!cur.empty() || out.empty()) out.push_back(cur);
 }
 
 void AppendRunTo(std::vector<MdRun> &runs, const std::wstring &text, int style) noexcept {
@@ -779,6 +868,93 @@ void RebuildLayout() noexcept {
 				y += Scale(14) + bl.gapAfter;
 				continue;
 			}
+			if (bl.style == MK_TABLE && bl.tableIndex >= 0
+				&& bl.tableIndex < static_cast<int>(g_tables.size())) {
+				const MdTable &table = g_tables[static_cast<size_t>(bl.tableIndex)];
+				size_t cols = 0;
+				for (const auto &row : table.rows) cols = std::max(cols, row.size());
+				if (cols == 0) continue;
+				std::vector<int> colW(cols, Scale(40));
+				for (const auto &row : table.rows) {
+					for (size_t c = 0; c < row.size() && c < cols; ++c) {
+						colW[c] = std::max(colW[c], MeasureWidth(row[c], MK_TABLE));
+					}
+				}
+				const int gap = Scale(18);
+				int total = 0;
+				for (size_t c = 0; c < cols; ++c) total += colW[c];
+				total += gap * (static_cast<int>(cols) - 1);
+				if (total > textW) {
+					int overflow = total - textW;
+					const int minW = Scale(64);
+					for (int guard = 0; guard < 4096 && overflow > 0; ++guard) {
+						int widest = -1;
+						for (size_t c = 0; c < cols; ++c) {
+							if (colW[c] > minW && (widest < 0 || colW[c] > colW[static_cast<size_t>(widest)])) {
+								widest = static_cast<int>(c);
+							}
+						}
+						if (widest < 0) break;
+						--colW[static_cast<size_t>(widest)];
+						--overflow;
+					}
+				}
+				std::vector<int> colX(cols, marginX);
+				int cxp = marginX;
+				for (size_t c = 0; c < cols; ++c) {
+					colX[c] = cxp;
+					cxp += colW[c] + gap;
+				}
+				const int tableRight = std::min(viewW - Scale(16), cxp - gap);
+				const int lineH = g_fonts.hMono;
+				for (size_t r = 0; r < table.rows.size(); ++r) {
+					const std::vector<std::wstring> &row = table.rows[r];
+					std::vector<std::vector<std::wstring>> wrapped(cols);
+					size_t maxLines = 1;
+					for (size_t c = 0; c < cols; ++c) {
+						const std::wstring cell = (c < row.size()) ? row[c] : std::wstring();
+						WrapCellText(cell, colW[c], wrapped[c]);
+						maxLines = std::max(maxLines, wrapped[c].size());
+					}
+					const int style = (r == 0) ? MK_TABLEHDR : MK_TABLE;
+					for (size_t k = 0; k < maxLines; ++k) {
+						MdVisLine vl;
+						vl.style = style;
+						vl.x = marginX;
+						vl.y = y;
+						vl.w = textW;
+						vl.h = lineH;
+						int prevEnd = marginX;
+						for (size_t c = 0; c < cols; ++c) {
+							if (k >= wrapped[c].size() || wrapped[c][k].empty()) continue;
+							const std::wstring &txt = wrapped[c][k];
+							MdRun run;
+							run.text = txt;
+							run.style = style;
+							run.dx = colX[c] - prevEnd;
+							prevEnd = colX[c] + MeasureWidth(txt, MK_TABLE);
+							vl.runs.push_back(std::move(run));
+							if (!vl.text.empty()) vl.text.push_back(L' ');
+							vl.text += txt;
+						}
+						g_vis.push_back(std::move(vl));
+						y += lineH;
+					}
+					y += Scale(4);
+					if (r == 0) {
+						MdVisLine rule;
+						rule.style = MK_HR;
+						rule.x = marginX;
+						rule.y = y;
+						rule.w = std::max(Scale(40), tableRight - marginX);
+						rule.h = Scale(8);
+						g_vis.push_back(std::move(rule));
+						y += Scale(8);
+					}
+				}
+				y += bl.gapAfter;
+				continue;
+			}
 			if (bl.style == MK_CODEBLOCK) {
 				// code block lines: mono font, indented, no wrapping beyond the width
 				int cx = marginX + Scale(10);
@@ -868,6 +1044,7 @@ void Paint(HDC hdc) noexcept {
 		const HGDIOBJ oldFont0 = SelectObject(mem, g_fonts.ui);
 		SetBkMode(mem, TRANSPARENT);
 		for (const MdRun &run : vl.runs) {
+			x += run.dx;
 			if (run.text.empty()) continue;
 			HFONT font = FontForStyle(g_fonts, run.style);
 			const HGDIOBJ oldFont = SelectObject(mem, font);
@@ -884,6 +1061,7 @@ void Paint(HDC hdc) noexcept {
 			case MK_BULLET: color = pal.muted; break;
 			case MK_MUTED: color = pal.muted; break;
 			case MK_TABLE: color = pal.text; break;
+			case MK_TABLEHDR: color = pal.text; break;
 			default: break;
 			}
 			const int runW = MeasureWidth(run.text, run.style);
