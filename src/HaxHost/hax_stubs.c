@@ -114,65 +114,9 @@ void ui_label_row(const char *label, const char *label_open, const char *text,
     hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, buf, -1, NULL, 0);
 }
 
-/* ------------------------------------------------------------ theme.h */
+/* theme.h 与 terminal/escape.c 使用真实实现（Markdown 渲染器需要它们）。 */
 
-const char *theme_open(enum theme_role role)
-{
-    (void)role;
-    return "";
-}
-
-const char *theme_close(enum theme_role role)
-{
-    (void)role;
-    return "";
-}
-
-int theme_set(const char *name)
-{
-    (void)name;
-    return 0;
-}
-
-int theme_tint_set(const char *name)
-{
-    (void)name;
-    return 0;
-}
-
-void theme_init(void)
-{
-}
-
-void theme_tint_ignore_preset(void)
-{
-}
-
-const char *theme_name(void)
-{
-    return "off";
-}
-
-const char *theme_tint_name(void)
-{
-    return "teal";
-}
-
-const char *theme_tint_open(const char *name)
-{
-    (void)name;
-    return NULL;
-}
-
-/* ------------------------------------------------------------ terminal/escape、session_prune 的桩 */
-
-/* escape_sequence_len()（terminal/escape.c 被裁掉）：width.c 用它跳过 ANSI 序列，这里视为无转义 */
-size_t escape_sequence_len(const char *bytes, size_t len)
-{
-    (void)bytes;
-    (void)len;
-    return 0;
-}
+/* ------------------------------------------------------------ session_prune 的桩 */
 
 /* session_retention_cutoff()（session_prune.c 被裁掉）：保留全部历史 */
 long long session_retention_cutoff(void)

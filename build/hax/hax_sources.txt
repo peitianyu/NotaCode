@@ -55,6 +55,13 @@
 
 # ---- render / terminal pure functions ----
 3rd/hax/src/render/ctrl_strip.c
+3rd/hax/src/render/markdown.c
+3rd/hax/src/render/markdown_link.c
+3rd/hax/src/render/markdown_scan.c
+3rd/hax/src/render/markdown_table.c
+3rd/hax/src/render/markdown_wrap.c
+3rd/hax/src/terminal/escape.c
+3rd/hax/src/terminal/theme.c
 3rd/hax/src/terminal/width.c
 
 # ---- system ----
@@ -133,4 +140,5 @@ src/HaxHost/event_queue.c
 src/HaxHost/hax_api.c
 src/HaxHost/hax_hooks.c
 src/HaxHost/hax_host.c
+src/HaxHost/hax_md.c
 src/HaxHost/hax_stubs.c

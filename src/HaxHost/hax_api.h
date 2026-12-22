@@ -110,6 +110,16 @@ HAX_API const char *hax_model_name(void);
 HAX_API const char *hax_last_error(void);
 HAX_API const char *hax_version(void);
 
+/* ---- Markdown 渲染（面板显示用）----
+ * 使用 hax 自带的流式 Markdown 渲染器（3rd/hax/src/render/markdown.c）把源码渲染成
+ * 带 ANSI SGR 样式的 UTF-8 文本；固定使用 hax 的 "dark" 主题：
+ *   标题 = SGR 粗体 + 颜色 38；行内代码 = 颜色 38；代码块 = 颜色 31；
+ *   链接 = 下划线 + 颜色 31；列表符号/引用/分隔线 = dim；**粗体** = SGR 粗体；*斜体* = SGR 斜体。
+ * width <= 0 时不做终端按列换行（调用方用自己的字体排版）。
+ * 返回 malloc 的 NUL 结尾字符串（UTF-8），用 hax_md_free 释放；失败返回 NULL。 */
+HAX_API char *hax_md_render(const char *markdown, int len, int width);
+HAX_API void hax_md_free(char *text);
+
 #ifdef __cplusplus
 }
 #endif

@@ -105,6 +105,8 @@ struct HaxApi {
 	const char *(*model_name)() = nullptr;
 	const char *(*last_error)() = nullptr;
 	const char *(*version)() = nullptr;
+	char *(*md_render)(const char *, int, int) = nullptr;
+	void (*md_free)(char *) = nullptr;
 	bool tried = false;
 
 	bool EnsureLoaded(LPCWSTR preferred = nullptr) noexcept {
@@ -144,6 +146,8 @@ struct HaxApi {
 		model_name = reinterpret_cast<decltype(model_name)>(GetProcAddress(hMod, "hax_model_name"));
 		last_error = reinterpret_cast<decltype(last_error)>(GetProcAddress(hMod, "hax_last_error"));
 		version = reinterpret_cast<decltype(version)>(GetProcAddress(hMod, "hax_version"));
+		md_render = reinterpret_cast<decltype(md_render)>(GetProcAddress(hMod, "hax_md_render"));
+		md_free = reinterpret_cast<decltype(md_free)>(GetProcAddress(hMod, "hax_md_free"));
 		if (!init || !send || !cancel || !busy || !poll || !event_free || !set_notify || !shutdown
 			|| !provider_name || !model_name || !last_error) {
 			FreeLibrary(hMod);
@@ -176,11 +180,25 @@ enum EStyle {
 	ST_MUTED,
 	ST_ERROR,
 	ST_TOOLOUT,
+	ST_INLINECODE,	// `code` span inside prose
+	ST_LINK,		// hyperlink text, drawn underlined in the accent color
+	ST_BOLD,		// **strong**
+	ST_ITALIC,		// *emphasis*
+	ST_BOLDITALIC,	// ***strong emphasis***
+	ST_TABLE_RULE,	// horizontal divider between a table's header and its body
+};
+
+// A styled segment of a visual line (assistant markdown only).
+struct VisRun {
+	std::wstring text;
+	int style = ST_BODY;
+	int dx = 0;		// extra pixels before this run (table column alignment)
 };
 
 struct VisLine {
-	std::wstring text;
-	int style = ST_BODY;
+	std::wstring text;			// plain text of the line (concatenation of runs)
+	int style = ST_BODY;		// line style: font height / code block background
+	std::vector<VisRun> runs;	// non-empty for rich (markdown) lines
 	int x = 0, y = 0, w = 0, h = 0;
 };
 
@@ -207,6 +225,7 @@ struct Fonts {
 	UINT dpi = 0;
 	HFONT ui = nullptr, bold = nullptr, smallFont = nullptr, mono = nullptr;
 	HFONT title = nullptr, heading = nullptr, icon = nullptr, send = nullptr;
+	HFONT uiItalic = nullptr, boldItalic = nullptr;
 	int hUI = 14, hSmall = 13, hMono = 14, hHeading = 18;
 };
 
@@ -347,9 +366,9 @@ static void ActivateConversation(int slot, bool saveDraft) noexcept;
 // fonts
 //----------------------------------------------------------------------
 
-static HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
-	return CreateFontW(-AgentScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+static HFONT MakeFont(int px, bool bold, const WCHAR *face, bool italic = false) noexcept {
+	return CreateFontW(-AgentScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
+		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, face);
 }
 
@@ -363,7 +382,8 @@ static int MeasureFontHeight(HDC dc, HFONT font) noexcept {
 
 static void DestroyFonts() noexcept {
 	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.mono,
-		&g_fonts.title, &g_fonts.heading, &g_fonts.icon, &g_fonts.send }) {
+		&g_fonts.title, &g_fonts.heading, &g_fonts.icon, &g_fonts.send,
+		&g_fonts.uiItalic, &g_fonts.boldItalic }) {
 		if (*f != nullptr) {
 			DeleteObject(*f);
 			*f = nullptr;
@@ -386,6 +406,8 @@ static void EnsureFonts() noexcept {
 	g_fonts.heading = MakeFont(15, true, L"Segoe UI");
 	g_fonts.icon = MakeFont(17, false, L"Segoe UI Symbol");
 	g_fonts.send = MakeFont(14, true, L"Segoe UI");
+	g_fonts.uiItalic = MakeFont(13, false, L"Segoe UI", true);
+	g_fonts.boldItalic = MakeFont(13, true, L"Segoe UI", true);
 	g_fonts.dpi = g_uCurrentDPI;
 	g_fonts.hUI = MeasureFontHeight(g_layoutDC, g_fonts.ui);
 	g_fonts.hSmall = MeasureFontHeight(g_layoutDC, g_fonts.smallFont);
@@ -403,9 +425,14 @@ static HFONT FontForStyle(const Fonts &f, int style, int *height = nullptr) noex
 	case ST_HEADING: font = f.heading; h = f.hHeading; break;
 	case ST_CODE:
 	case ST_CODE_PAD:
-	case ST_TOOLOUT: font = f.mono; h = f.hMono; break;
+	case ST_TOOLOUT:
+	case ST_INLINECODE: font = f.mono; h = f.hMono; break;
 	case ST_MUTED: font = f.smallFont; h = f.hSmall; break;
 	case ST_ERROR: font = f.ui; h = f.hUI; break;
+	case ST_BOLD: font = f.bold; h = f.hUI; break;
+	case ST_ITALIC: font = f.uiItalic; h = f.hUI; break;
+	case ST_BOLDITALIC: font = f.boldItalic; h = f.hUI; break;
+	case ST_TABLE_RULE: font = f.ui; h = f.hUI; break;
 	default: break;
 	}
 	if (height != nullptr) *height = h;
@@ -1441,7 +1468,583 @@ static void AddWrappedLines(std::vector<VisLine> &vis, const std::wstring &text,
 	}
 }
 
+//----------------------------------------------------------------------
+// markdown rendering through hax's built-in renderer
+//   hax_md_render() returns ANSI SGR text (fixed "dark" theme):
+//     heading = bold + fg 38, inline code = fg 38, code block = fg 31,
+//     link = underline + fg 31, list/quote/hr = dim, **x** = bold, *x* = italic
+//   It is parsed back into styled runs, then wrapped with our own fonts.
+//----------------------------------------------------------------------
+
+static int MdStyleFor(bool bold, bool dim, bool italic, bool underline, int fg) noexcept {
+	if (underline) return ST_LINK;
+	if (fg == 38) return bold ? ST_HEADING : ST_INLINECODE;
+	if (fg == 31) return ST_CODE;		// fenced code block
+	if (dim) return ST_MUTED;
+	if (bold && italic) return ST_BOLDITALIC;
+	if (bold) return ST_BOLD;
+	if (italic) return ST_ITALIC;
+	return ST_BODY;
+}
+
+struct MdSgr {
+	bool bold = false;
+	bool dim = false;
+	bool italic = false;
+	bool underline = false;
+	int fg = 0;		// 0 = default, otherwise SGR color number
+
+	int Style() const noexcept {
+		return MdStyleFor(bold, dim, italic, underline, fg);
+	}
+	void Reset() noexcept {
+		bold = dim = italic = underline = false;
+		fg = 0;
+	}
+};
+
+struct MdLine {
+	std::vector<VisRun> runs;
+	int blankStyle = ST_BODY;	// style of an empty line (e.g. blank line inside a code fence)
+};
+
+static void MdAppendRun(std::vector<VisRun> &runs, const WCHAR *text, int len, int style) noexcept {
+	if (len <= 0) return;
+	if (!runs.empty() && runs.back().style == style) {
+		runs.back().text.append(text, static_cast<size_t>(len));
+	} else {
+		VisRun run;
+		run.text.assign(text, static_cast<size_t>(len));
+		run.style = style;
+		runs.push_back(std::move(run));
+	}
+}
+
+static void MdTrimRuns(std::vector<VisRun> &runs) noexcept {
+	while (!runs.empty()) {
+		std::wstring &t = runs.back().text;
+		size_t k = t.size();
+		while (k > 0 && (t[k - 1] == L' ' || t[k - 1] == L'\t')) --k;
+		t.resize(k);
+		if (!t.empty()) break;
+		runs.pop_back();
+	}
+}
+
+static void MdApplySgr(MdSgr &sgr, const int *params, int count) noexcept {
+	for (int i = 0; i < count; ++i) {
+		const int p = params[i];
+		switch (p) {
+		case 0: sgr.Reset(); break;
+		case 1: sgr.bold = true; break;
+		case 2: sgr.dim = true; break;
+		case 3: sgr.italic = true; break;
+		case 4: sgr.underline = true; break;
+		case 22: sgr.bold = false; sgr.dim = false; break;
+		case 23: sgr.italic = false; break;
+		case 24: sgr.underline = false; break;
+		case 39: sgr.fg = 0; break;
+		case 38:
+			if (i + 2 < count && params[i + 1] == 5) {
+				sgr.fg = params[i + 2];
+				i += 2;
+			}
+			break;
+		default:
+			if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97)) sgr.fg = p;
+			break;
+		}
+	}
+}
+
+static void MdParseAnsi(const std::string &ansi, std::vector<MdLine> &lines) noexcept {
+	MdSgr sgr;
+	MdLine cur;
+	const size_t n = ansi.size();
+	size_t i = 0;
+
+	auto flushLine = [&]() {
+		MdTrimRuns(cur.runs);
+		cur.blankStyle = sgr.Style();
+		lines.push_back(std::move(cur));
+		cur = MdLine();
+	};
+
+	while (i < n) {
+		const unsigned char b = static_cast<unsigned char>(ansi[i]);
+		if (b == 0x1b) {
+			if (i + 1 < n && ansi[i + 1] == '[') {
+				// CSI: collect numeric parameters up to the final byte
+				int params[16];
+				int count = 0;
+				int val = -1;
+				size_t j = i + 2;
+				while (j < n) {
+					const char c = ansi[j];
+					if (c >= '0' && c <= '9') {
+						if (val < 0) val = 0;
+						val = val * 10 + (c - '0');
+					} else if (c == ';') {
+						if (count < 16) params[count++] = val < 0 ? 0 : val;
+						val = -1;
+					} else {
+						break;
+					}
+					++j;
+				}
+				if (val >= 0 && count < 16) params[count++] = val;
+				if (j < n && ansi[j] == 'm') MdApplySgr(sgr, params, count);
+				i = j + 1;
+				continue;
+			}
+			if (i + 1 < n && ansi[i + 1] == ']') {
+				// OSC (hyperlink): skip through BEL or ST
+				size_t j = i + 2;
+				while (j < n) {
+					if (ansi[j] == '\x07') { ++j; break; }
+					if (ansi[j] == '\x1b' && j + 1 < n && ansi[j + 1] == '\\') { j += 2; break; }
+					++j;
+				}
+				i = j;
+				continue;
+			}
+			i += 2;
+			continue;
+		}
+		if (b == '\n') {
+			flushLine();
+			++i;
+			continue;
+		}
+		if (b == '\r') {
+			++i;
+			continue;
+		}
+		// decode one UTF-8 code point
+		int len = 1;
+		if (b >= 0xF0) len = 4;
+		else if (b >= 0xE0) len = 3;
+		else if (b >= 0xC0) len = 2;
+		if (i + static_cast<size_t>(len) > n) len = static_cast<int>(n - i);
+		WCHAR wbuf[4] = {};
+		const int wlen = MultiByteToWideChar(CP_UTF8, 0, ansi.data() + i, len, wbuf, COUNTOF(wbuf));
+		if (wlen > 0) MdAppendRun(cur.runs, wbuf, wlen, sgr.Style());
+		i += static_cast<size_t>(len);
+	}
+	if (!cur.runs.empty()) flushLine();
+}
+
+static int MdCharWidth(WCHAR ch, int style) noexcept {
+	const HGDIOBJ old = SelectObject(g_layoutDC, FontForStyle(g_fonts, style));
+	SIZE sz = { 0, 0 };
+	GetTextExtentPoint32W(g_layoutDC, &ch, 1, &sz);
+	SelectObject(g_layoutDC, old);
+	return sz.cx;
+}
+
+static void MdWrapLine(const MdLine &src, int maxW, bool isCode, std::vector<VisLine> &out) noexcept {
+	struct MdChar {
+		WCHAR ch;
+		int style;
+	};
+	std::vector<MdChar> chars;
+	size_t total = 0;
+	for (const VisRun &r : src.runs) total += r.text.size();
+	chars.reserve(total);
+	for (const VisRun &r : src.runs) {
+		for (WCHAR ch : r.text) chars.push_back(MdChar{ ch, r.style });
+	}
+
+	auto emitLine = [&](size_t from, size_t to) {
+		VisLine vl;
+		for (size_t k = from; k < to; ++k) {
+			MdAppendRun(vl.runs, &chars[k].ch, 1, chars[k].style);
+		}
+		MdTrimRuns(vl.runs);
+		int lineStyle = ST_BODY;
+		for (const VisRun &r : vl.runs) {
+			vl.text += r.text;
+			if (!isCode) {
+				int h = 0, hb = 0;
+				FontForStyle(g_fonts, r.style, &h);
+				FontForStyle(g_fonts, lineStyle, &hb);
+				if (h > hb) lineStyle = r.style;
+			}
+		}
+		vl.style = isCode ? ST_CODE : lineStyle;
+		out.push_back(std::move(vl));
+	};
+
+	if (chars.empty()) {
+		emitLine(0, 0);
+		return;
+	}
+
+	const int limit = maxW > AgentScale(40) ? maxW : AgentScale(40);
+	size_t lineStart = 0;
+	size_t lastSpace = 0;
+	bool hasSpace = false;
+	int x = 0;
+	size_t i = 0;
+	while (i < chars.size()) {
+		const int cw = MdCharWidth(chars[i].ch, chars[i].style);
+		if (x + cw > limit && i > lineStart) {
+			const bool breakAtSpace = hasSpace && lastSpace > lineStart;
+			const size_t breakAt = breakAtSpace ? lastSpace : i;
+			const size_t nextStart = breakAtSpace ? lastSpace + 1 : i;
+			emitLine(lineStart, breakAt);
+			lineStart = nextStart;
+			hasSpace = false;
+			lastSpace = 0;
+			x = 0;
+			i = nextStart;
+			continue;
+		}
+		if (chars[i].ch == L' ') {
+			lastSpace = i;
+			hasSpace = true;
+		}
+		x += cw;
+		++i;
+	}
+	emitLine(lineStart, chars.size());
+}
+
+//----------------------------------------------------------------------
+// markdown tables: hax pads its grid with terminal columns, which do not
+// line up in a proportional font. Re-lay the rows here: split the cells,
+// measure them with our fonts and draw every column at its own offset.
+//----------------------------------------------------------------------
+
+typedef std::vector<VisRun> MdCell;
+typedef std::vector<MdCell> MdRow;
+
+static bool MdLineIsCode(const MdLine &l) noexcept {
+	if (l.blankStyle == ST_CODE) return true;
+	for (const VisRun &r : l.runs) {
+		if (r.style == ST_CODE) return true;
+	}
+	return false;
+}
+
+static bool MdLineIsTableRow(const MdLine &l) noexcept {
+	for (const VisRun &r : l.runs) {
+		if (r.text.find(L'│') != std::wstring::npos) return true;
+	}
+	return false;
+}
+
+static bool MdLineIsTableRule(const MdLine &l) noexcept {
+	bool hasRule = false;
+	for (const VisRun &r : l.runs) {
+		for (WCHAR ch : r.text) {
+			if (ch == L'─' || ch == L'┼') {
+				hasRule = true;
+			} else if (ch != L' ' && ch != L'│' && ch != L'┬' && ch != L'┴' &&
+					ch != L'┌' && ch != L'┐' && ch != L'└' && ch != L'┘') {
+				return false;
+			}
+		}
+	}
+	return hasRule;
+}
+
+static void MdSplitCells(const MdLine &line, MdRow &cells) noexcept {
+	cells.clear();
+	std::vector<VisRun> cur;
+	auto pushCell = [&]() {
+		MdTrimRuns(cur);
+		if (!cur.empty()) {
+			std::wstring &t = cur.front().text;
+			size_t k = 0;
+			while (k < t.size() && (t[k] == L' ' || t[k] == L'\t')) ++k;
+			if (k > 0) t.erase(0, k);
+			if (t.empty()) cur.erase(cur.begin());
+		}
+		cells.push_back(std::move(cur));
+		cur.clear();
+	};
+	for (const VisRun &r : line.runs) {
+		for (WCHAR ch : r.text) {
+			if (ch == L'│') {
+				pushCell();
+				continue;
+			}
+			MdAppendRun(cur, &ch, 1, r.style);
+		}
+	}
+	pushCell();
+	if (cells.size() > 1 && cells.front().empty()) cells.erase(cells.begin());
+	if (cells.size() > 1 && cells.back().empty()) cells.pop_back();
+}
+
+static int MdRunWidth(const VisRun &run) noexcept {
+	if (run.text.empty()) return 0;
+	const HGDIOBJ old = SelectObject(g_layoutDC, FontForStyle(g_fonts, run.style));
+	SIZE sz = { 0, 0 };
+	GetTextExtentPoint32W(g_layoutDC, run.text.c_str(), static_cast<int>(run.text.size()), &sz);
+	SelectObject(g_layoutDC, old);
+	return sz.cx;
+}
+
+// Narrow panels: reflow body rows into bulleted "label: value" records, the same
+// fallback hax uses for a table wider than the terminal.
+static void MdBuildTableRecords(const std::vector<MdRow> &rows, int availW, std::vector<VisLine> &out) noexcept {
+	if (rows.size() < 2) return;
+	const MdRow &header = rows[0];
+	for (size_t ri = 1; ri < rows.size(); ++ri) {
+		const MdRow &row = rows[ri];
+		bool first = true;
+		for (size_t c = 0; c < row.size(); ++c) {
+			if (row[c].empty()) continue;	// an empty value leaves out its line
+			MdLine ml;
+			if (first) {
+				MdAppendRun(ml.runs, L"• ", 2, ST_MUTED);
+				first = false;
+			} else {
+				MdAppendRun(ml.runs, L"  ", 2, ST_BODY);
+			}
+			if (c < header.size() && !header[c].empty()) {
+				for (const VisRun &hr : header[c]) {
+					MdAppendRun(ml.runs, hr.text.c_str(), static_cast<int>(hr.text.size()), hr.style);
+				}
+				MdAppendRun(ml.runs, L": ", 2, ST_MUTED);
+			}
+			for (const VisRun &vr : row[c]) {
+				MdAppendRun(ml.runs, vr.text.c_str(), static_cast<int>(vr.text.size()), vr.style);
+			}
+			MdWrapLine(ml, availW, false, out);
+		}
+	}
+}
+
+static void MdBuildTable(const std::vector<MdRow> &rows, int availW, std::vector<VisLine> &out) noexcept {
+	if (rows.empty()) return;
+	size_t cols = 0;
+	for (const MdRow &r : rows) cols = std::max(cols, r.size());
+	if (cols == 0) return;
+
+	const int minCol = AgentScale(20);
+	const int minReadable = AgentScale(80);
+	const int gap = AgentScale(18);
+	std::vector<int> colW(cols, minCol);
+	std::vector<int> colTotal(cols, 0);
+	for (const MdRow &r : rows) {
+		for (size_t c = 0; c < r.size(); ++c) {
+			int w = 0;
+			for (const VisRun &run : r[c]) w += MdRunWidth(run);
+			if (w > colW[c]) colW[c] = w;
+			colTotal[c] += w;
+		}
+	}
+	int total = 0;
+	for (size_t c = 0; c < cols; ++c) total += colW[c];
+	int avail = availW - gap * static_cast<int>(cols - 1);
+	if (avail < static_cast<int>(cols) * minCol) avail = static_cast<int>(cols) * minCol;
+	if (total > avail) {
+		// Too wide: columns narrower than a fair share keep their natural width; the wider
+		// ones share the rest in proportion to how much text they hold. That keeps short
+		// columns intact and gives the long prose column the room it needs, instead of
+		// squeezing every column to the same width.
+		std::vector<char> fixed(cols, 0);
+		for (;;) {
+			int used = 0;
+			int freeCols = 0;
+			for (size_t c = 0; c < cols; ++c) {
+				if (fixed[c]) used += colW[c];
+				else ++freeCols;
+			}
+			if (freeCols == 0) break;
+			const int share = (avail - used) / freeCols;
+			bool changed = false;
+			for (size_t c = 0; c < cols; ++c) {
+				if (!fixed[c] && colW[c] <= share) {
+					fixed[c] = 1;
+					changed = true;
+				}
+			}
+			if (changed) continue;
+			int left = avail - used;
+			int weights = 0;
+			for (size_t c = 0; c < cols; ++c) {
+				if (!fixed[c]) weights += std::max(colTotal[c], 1);
+			}
+			for (size_t c = 0; c < cols; ++c) {
+				if (fixed[c]) continue;
+				const int shareW = weights > 0 ? left * std::max(colTotal[c], 1) / weights : left / freeCols;
+				colW[c] = std::max(minCol, shareW);
+			}
+			// min-width clamping / rounding can overshoot: trim the widest free column(s)
+			int sum = 0;
+			for (size_t c = 0; c < cols; ++c) sum += colW[c];
+			while (sum > avail) {
+				size_t widest = cols;
+				for (size_t c = 0; c < cols; ++c) {
+					if (fixed[c] || colW[c] <= minCol) continue;
+					if (widest == cols || colW[c] > colW[widest]) widest = c;
+				}
+				if (widest == cols) break;
+				--colW[widest];
+				--sum;
+			}
+			break;
+		}
+		// If a shrunk column would be too narrow to read, switch to record lines.
+		if (rows.size() >= 2) {
+			for (size_t c = 0; c < cols; ++c) {
+				if (!fixed[c] && colW[c] < minReadable) {
+					MdBuildTableRecords(rows, availW, out);
+					return;
+				}
+			}
+		}
+	}
+
+	// Fixed horizontal origin of every column, measured from the line start. Rows align
+	// pixel-exactly because each row jumps to these offsets (VisRun::dx), not by counting spaces.
+	std::vector<int> startX(cols, 0);
+	{
+		int acc = 0;
+		for (size_t c = 0; c < cols; ++c) {
+			startX[c] = acc;
+			acc += colW[c] + (c + 1 < cols ? gap : 0);
+		}
+	}
+	const int spaceW = MdCharWidth(L' ', ST_BODY);
+	for (size_t ri = 0; ri < rows.size(); ++ri) {
+		const MdRow &row = rows[ri];
+		// wrap each cell inside its own column
+		std::vector<std::vector<VisLine>> cells(cols);
+		size_t maxLines = 1;
+		for (size_t c = 0; c < cols; ++c) {
+			if (c < row.size() && !row[c].empty()) {
+				MdLine ml;
+				ml.runs = row[c];
+				MdWrapLine(ml, colW[c], false, cells[c]);
+			}
+			if (cells[c].empty()) cells[c].emplace_back();
+			if (cells[c].size() > maxLines) maxLines = cells[c].size();
+		}
+		for (size_t k = 0; k < maxLines; ++k) {
+			VisLine vl;
+			int actualX = 0;
+			for (size_t c = 0; c < cols; ++c) {
+				if (k < cells[c].size()) {
+					const VisLine &cl = cells[c][k];
+					for (const VisRun &run : cl.runs) {
+						if (run.text.empty()) continue;
+						VisRun nr = run;
+						nr.dx = 0;
+						vl.runs.push_back(std::move(nr));
+						actualX += MdRunWidth(run);
+					}
+				}
+				if (c + 1 < cols && spaceW > 0) {
+					// a single space keeps copied text readable; dx puts the next column at startX[c+1]
+					VisRun sp;
+					sp.text = L" ";
+					sp.style = ST_BODY;
+					const int dx = startX[c + 1] - actualX - spaceW;
+					sp.dx = dx > 0 ? dx : 0;
+					vl.runs.push_back(std::move(sp));
+					actualX = startX[c + 1];
+				}
+			}
+			int bestStyle = ST_BODY;
+			int bestH = g_fonts.hUI;
+			for (const VisRun &run : vl.runs) {
+				vl.text += run.text;
+				int h = 0;
+				FontForStyle(g_fonts, run.style, &h);
+				if (h > bestH) {
+					bestH = h;
+					bestStyle = run.style;
+				}
+			}
+			vl.style = bestStyle;
+			out.push_back(std::move(vl));
+		}
+		if (ri == 0) {
+			VisLine rule;
+			rule.style = ST_TABLE_RULE;
+			out.push_back(std::move(rule));
+		}
+	}
+}
+
+// Renders the assistant markdown with the built-in hax renderer; returns false when the
+// loaded hax_core.dll has no markdown export, so the caller can fall back to plain text.
+static bool BuildAssistantVisMarkdown(Entry &e, int contentW) noexcept {
+	if (g_hax.md_render == nullptr || g_hax.md_free == nullptr) return false;
+	char *rendered = g_hax.md_render(e.text.c_str(), static_cast<int>(e.text.size()), 0);
+	if (rendered == nullptr) return false;
+	std::string ansi(rendered);
+	g_hax.md_free(rendered);
+
+	std::vector<MdLine> mdLines;
+	MdParseAnsi(ansi, mdLines);
+	auto isBlank = [](const MdLine &l) { return l.runs.empty() && l.blankStyle != ST_CODE; };
+	while (!mdLines.empty() && isBlank(mdLines.front())) mdLines.erase(mdLines.begin());
+	while (!mdLines.empty() && isBlank(mdLines.back())) mdLines.pop_back();
+	if (mdLines.empty()) return false;
+
+	const int codeMaxW = contentW - AgentScale(14);
+	const int bodyMaxW = contentW;
+	bool inCode = false;
+	for (size_t mi = 0; mi < mdLines.size();) {
+		const MdLine &ml = mdLines[mi];
+		const bool isCode = MdLineIsCode(ml);
+		if (!isCode && MdLineIsTableRow(ml)) {
+			// consume the whole table block: rows with │ plus the ─┼─ divider row
+			std::vector<MdRow> rows;
+			size_t mj = mi;
+			while (mj < mdLines.size()) {
+				const MdLine &t = mdLines[mj];
+				if (MdLineIsCode(t)) break;
+				if (MdLineIsTableRow(t)) {
+					MdRow row;
+					MdSplitCells(t, row);
+					if (!row.empty()) rows.push_back(std::move(row));
+					++mj;
+					continue;
+				}
+				if (MdLineIsTableRule(t)) {
+					++mj;
+					continue;
+				}
+				break;
+			}
+			if (!rows.empty()) {
+				if (inCode) {
+					VisLine pad;
+					pad.style = ST_CODE_PAD;
+					e.vis.push_back(std::move(pad));
+					inCode = false;
+				}
+				MdBuildTable(rows, bodyMaxW, e.vis);
+				mi = mj;
+				continue;
+			}
+		}
+		if (isCode != inCode) {
+			VisLine pad;
+			pad.style = ST_CODE_PAD;
+			e.vis.push_back(std::move(pad));
+			inCode = isCode;
+		}
+		MdWrapLine(ml, isCode ? codeMaxW : bodyMaxW, isCode, e.vis);
+		++mi;
+	}
+	if (inCode) {
+		VisLine pad;
+		pad.style = ST_CODE_PAD;
+		e.vis.push_back(std::move(pad));
+	}
+	return true;
+}
+
 static void BuildAssistantVis(Entry &e, int contentW) noexcept {
+	if (BuildAssistantVisMarkdown(e, contentW)) return;
 	const std::wstring wide = Utf8ToWide(e.text);
 	const int codeMaxW = contentW - AgentScale(14);
 	const int bodyMaxW = contentW;
@@ -1651,6 +2254,7 @@ static void RebuildLayout() noexcept {
 				int lh = g_fonts.hUI;
 				FontForStyle(g_fonts, vl.style, &lh);
 				if (vl.style == ST_CODE_PAD) lh = AgentScale(5);
+				if (vl.style == ST_TABLE_RULE) lh = AgentScale(9);
 				vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? AgentScale(8) : 0);
 				vl.y = cur;
 				vl.w = contentW - AgentScale(8);
@@ -1765,17 +2369,41 @@ static bool SelectionRangeForLine(int ei, int li, int len, int &startCh, int &en
 	return startCh < endCh;
 }
 
+// Pixel width of the first `chars` characters of a visual line, honouring per-run fonts.
+static int LinePrefixWidth(HDC dc, const VisLine &vl, int chars) noexcept {
+	if (chars <= 0) return 0;
+	if (vl.runs.empty()) {
+		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, vl.style));
+		SIZE sz = { 0, 0 };
+		GetTextExtentPoint32W(dc, vl.text.c_str(), chars, &sz);
+		SelectObject(dc, oldFont);
+		return sz.cx;
+	}
+	int total = 0;
+	int remain = chars;
+	for (const VisRun &run : vl.runs) {
+		if (remain <= 0) break;
+		total += run.dx;
+		const int n = static_cast<int>(run.text.size());
+		const int take = remain < n ? remain : n;
+		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, run.style));
+		SIZE sz = { 0, 0 };
+		GetTextExtentPoint32W(dc, run.text.c_str(), take, &sz);
+		SelectObject(dc, oldFont);
+		total += sz.cx;
+		remain -= take;
+	}
+	return total;
+}
+
 static void DrawSelectionForLine(HDC dc, int ei, int li, const VisLine &vl, int oy, COLORREF color) noexcept {
 	if (!g_hasSelection || vl.text.empty()) return;
 	int a = 0, b = 0;
 	const int len = static_cast<int>(vl.text.size());
 	if (!SelectionRangeForLine(ei, li, len, a, b)) return;
-	const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, vl.style));
-	SIZE s1 = { 0, 0 }, s2 = { 0, 0 };
-	if (a > 0) GetTextExtentPoint32W(dc, vl.text.c_str(), a, &s1);
-	GetTextExtentPoint32W(dc, vl.text.c_str(), b, &s2);
-	SelectObject(dc, oldFont);
-	RECT r = { vl.x + s1.cx, oy + vl.y, vl.x + s2.cx, oy + vl.y + (vl.h > 0 ? vl.h : g_fonts.hUI) };
+	const int w0 = LinePrefixWidth(dc, vl, a);
+	const int w1 = LinePrefixWidth(dc, vl, b);
+	RECT r = { vl.x + w0, oy + vl.y, vl.x + w1, oy + vl.y + (vl.h > 0 ? vl.h : g_fonts.hUI) };
 	const HBRUSH br = CreateSolidBrush(color);
 	FillRect(dc, &r, br);
 	DeleteObject(br);
@@ -1894,15 +2522,10 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 			const VisLine &vl = e.vis[static_cast<size_t>(bestLine)];
 			const int len = static_cast<int>(vl.text.size());
 			int ch = len;
-			const HGDIOBJ oldFont = SelectObject(g_layoutDC, FontForStyle(g_fonts, vl.style));
 			for (int i = 0; i < len; ++i) {
-				SIZE s0 = { 0, 0 }, s1 = { 0, 0 };
-				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), i, &s0);
-				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), i + 1, &s1);
-				const int mid = vl.x + (s0.cx + s1.cx) / 2;
+				const int mid = vl.x + (LinePrefixWidth(g_layoutDC, vl, i) + LinePrefixWidth(g_layoutDC, vl, i + 1)) / 2;
 				if (x < mid) { ch = i; break; }
 			}
-			SelectObject(g_layoutDC, oldFont);
 			out = { ei, bestLine, ch };
 			return true;
 		}
@@ -1916,6 +2539,81 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 		out = { lastEntry, lastLine, len };
 	}
 	return true;
+}
+
+// Draws a markdown visual line: inline-code backgrounds, selection highlight, then each
+// styled run with its own font and color (links are underlined in the accent color).
+static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RECT &clip, int oy,
+	int ei, int li, COLORREF selColor) noexcept {
+	if (vl.runs.empty()) return;
+	std::vector<int> xs, ws;
+	xs.reserve(vl.runs.size());
+	ws.reserve(vl.runs.size());
+	int x = vl.x;
+	for (const VisRun &run : vl.runs) {
+		x += run.dx;
+		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, run.style));
+		SIZE sz = { 0, 0 };
+		GetTextExtentPoint32W(dc, run.text.c_str(), static_cast<int>(run.text.size()), &sz);
+		SelectObject(dc, oldFont);
+		xs.push_back(x);
+		ws.push_back(sz.cx);
+		x += sz.cx;
+	}
+	const int y = oy + vl.y;
+	const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
+	// inline code background
+	for (size_t i = 0; i < vl.runs.size(); ++i) {
+		if (vl.runs[i].style != ST_INLINECODE) continue;
+		RECT br = { xs[i] - AgentScale(2), y, xs[i] + ws[i] + AgentScale(2), y + lh };
+		const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
+		FillRect(dc, &br, brCode);
+		DeleteObject(brCode);
+	}
+	// selection highlight (covers the code background, sits under the glyphs)
+	if (g_hasSelection) {
+		int a = 0, b = 0;
+		const int len = static_cast<int>(vl.text.size());
+		if (SelectionRangeForLine(ei, li, len, a, b)) {
+			RECT sr = { vl.x + LinePrefixWidth(dc, vl, a), y,
+				vl.x + LinePrefixWidth(dc, vl, b), y + lh };
+			const HBRUSH br = CreateSolidBrush(selColor);
+			FillRect(dc, &sr, br);
+			DeleteObject(br);
+		}
+	}
+	// glyphs
+	for (size_t i = 0; i < vl.runs.size(); ++i) {
+		const VisRun &run = vl.runs[i];
+		if (run.text.empty()) continue;
+		COLORREF color = pal.text;
+		switch (run.style) {
+		case ST_MUTED: color = pal.muted; break;
+		case ST_LINK: color = pal.accent; break;
+		case ST_INLINECODE:
+		case ST_CODE: color = pal.codeText; break;
+		default: break;
+		}
+		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, run.style));
+		SetBkMode(dc, TRANSPARENT);
+		SetTextColor(dc, color);
+		RECT r = clip;
+		r.left = xs[i];
+		r.top = y;
+		r.bottom = y + lh;
+		DrawTextW(dc, run.text.c_str(), static_cast<int>(run.text.size()), &r,
+			DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+		if (run.style == ST_LINK) {
+			const HPEN pen = CreatePen(PS_SOLID, 1, color);
+			const HGDIOBJ oldPen = SelectObject(dc, pen);
+			const int uy = y + lh - AgentScale(2);
+			MoveToEx(dc, xs[i], uy, nullptr);
+			LineTo(dc, xs[i] + ws[i], uy);
+			SelectObject(dc, oldPen);
+			DeleteObject(pen);
+		}
+		SelectObject(dc, oldFont);
+	}
 }
 
 static void PaintAgent(HDC hdc) noexcept {
@@ -2071,6 +2769,14 @@ static void PaintAgent(HDC hdc) noexcept {
 		} else {
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
+				if (vl.style == ST_TABLE_RULE) {
+					const int ry = oy + vl.y + vl.h / 2;
+					RECT lr = { AgentScale(14), ry, w - AgentScale(14), ry + 1 };
+					const HBRUSH brRule = CreateSolidBrush(pal.border);
+					FillRect(mem, &lr, brRule);
+					DeleteObject(brRule);
+					continue;
+				}
 				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
 					RECT cr = { AgentScale(10), oy + vl.y, w - AgentScale(10), oy + vl.y + vl.h };
 					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
@@ -2078,6 +2784,10 @@ static void PaintAgent(HDC hdc) noexcept {
 					DeleteObject(brCode);
 				}
 				if (vl.text.empty()) continue;
+				if (!vl.runs.empty()) {
+					DrawRichLine(mem, vl, pal, view, oy, ei, static_cast<int>(li), selColor);
+					continue;
+				}
 				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
 				HFONT font = FontForStyle(g_fonts, vl.style);
 				COLORREF color = pal.text;
