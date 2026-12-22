@@ -480,7 +480,7 @@ static void DispatchMessageMain(MSG *msg) noexcept {
 		}
 	}
 
-	if (TerminalEatsKey(msg) || QuickOpenEatsKey(msg) || SearchEatsKey(msg) || !TranslateAccelerator(hwndMain, hAccMain, msg)) {
+	if (TerminalEatsKey(msg) || QuickOpenEatsKey(msg) || SearchEatsKey(msg) || AgentPanelEatsKey(msg) || !TranslateAccelerator(hwndMain, hAccMain, msg)) {
 		TranslateMessage(msg);
 		DispatchMessage(msg);
 	}

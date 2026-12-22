@@ -311,6 +311,7 @@ static bool g_needLayout = true;
 static int g_lastContentW = -1;
 static int g_viewH = 0;
 static int g_editH = 40;
+static bool g_editHasText = false;
 static int g_busyY = 0;
 
 struct SelPos {
@@ -337,6 +338,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static void AdjustEditHeight() noexcept;
 static void PositionEdit() noexcept;
+static void SyncEditPlaceholder() noexcept;
 static void UpdateScrollBar() noexcept;
 static int AllocFreshConversationSlot() noexcept;
 static void ActivateConversation(int slot, bool saveDraft) noexcept;
@@ -1294,13 +1296,39 @@ static void UpdateScrollBar() noexcept {
 	SetScrollInfo(g_hwnd, SB_VERT, &si, TRUE);
 }
 
+static int EditPadX() noexcept {
+	return AgentScale(8);
+}
+
+static int EditPadY() noexcept {
+	return AgentScale(5);
+}
+
+static int EditLineHeight() noexcept {
+	return g_fonts.hUI > 0 ? g_fonts.hUI : AgentScale(16);
+}
+
 static void AdjustEditHeight() noexcept {
 	if (g_hwndEdit == nullptr) return;
 	int lines = static_cast<int>(SendMessageW(g_hwndEdit, EM_GETLINECOUNT, 0, 0));
 	if (lines < 1) lines = 1;
 	if (lines > 5) lines = 5;
-	const int lineH = g_fonts.hUI > 0 ? g_fonts.hUI : AgentScale(16);
-	g_editH = ClampI(lines * lineH + AgentScale(16), AgentScale(42), AgentScale(132));
+	const int lineH = EditLineHeight();
+	// one line of text plus the edit's vertical padding: a single line fits
+	// exactly, no phantom second line for an empty composer
+	g_editH = lines * lineH + 2 * EditPadY();
+}
+
+// Inner text margins of the edit (EM_SETRECTNP) so typed text and the
+// placeholder share the same origin and padding.
+static void UpdateEditRect() noexcept {
+	if (g_hwndEdit == nullptr) return;
+	RECT rc;
+	GetClientRect(g_hwndEdit, &rc);
+	RECT fr = { EditPadX(), EditPadY(), rc.right - EditPadX(), rc.bottom - EditPadY() };
+	if (fr.right < fr.left + AgentScale(16)) fr.right = fr.left + AgentScale(16);
+	if (fr.bottom <= fr.top) fr.bottom = fr.top + 1;
+	SendMessageW(g_hwndEdit, EM_SETRECTNP, 0, reinterpret_cast<LPARAM>(&fr));
 }
 
 static void PositionEdit() noexcept {
@@ -1309,7 +1337,25 @@ static void PositionEdit() noexcept {
 	GetClientRect(g_hwnd, &rc);
 	const int pad = AgentScale(10);
 	const int compTop = ComposerTop(rc.bottom);
+	const int oldH = g_editH;
 	MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+	// the width changed, so soft-wrapped line count may have changed too
+	AdjustEditHeight();
+	if (g_editH != oldH) {
+		MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+	}
+	UpdateEditRect();
+}
+
+// The placeholder is painted over the edit by the subclass; the edit only
+// repaints the region it thinks changed, so force a full repaint whenever the
+// composer switches between empty and non-empty.
+static void SyncEditPlaceholder() noexcept {
+	if (g_hwndEdit == nullptr) return;
+	const bool hasText = GetWindowTextLengthW(g_hwndEdit) > 0;
+	if (hasText == g_editHasText) return;
+	g_editHasText = hasText;
+	InvalidateRect(g_hwndEdit, nullptr, TRUE);
 }
 
 // Allocate a clean conversation slot. Unused slots are preferred; when all are
@@ -2168,13 +2214,15 @@ static void PaintEditPlaceholder(HWND hwnd) noexcept {
 	const std::wstring hint = U(
 		L"Ask NotaCode to build, fix or explain…",
 		L"描述你要做的修改，例如：帮我给这个项目加个功能…");
+	RECT cr;
+	GetClientRect(hwnd, &cr);
 	HDC dc = GetDC(hwnd);
 	if (dc != nullptr) {
 		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.ui);
 		SetBkMode(dc, TRANSPARENT);
 		SetTextColor(dc, pal.muted);
-		RECT rc = { AgentScale(6), AgentScale(6), 2000, AgentScale(40) };
-		DrawTextW(dc, hint.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+		RECT rc = { EditPadX(), EditPadY(), cr.right - EditPadX(), cr.bottom - EditPadY() };
+		DrawTextW(dc, hint.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		SelectObject(dc, oldFont);
 		ReleaseDC(hwnd, dc);
 	}
@@ -2192,6 +2240,11 @@ static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		} else if (wParam == VK_ESCAPE) {
 			if (g_busy) AgentCancelInternal();
 			return 0;
+		} else if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
+				(GetKeyState(VK_MENU) & 0x8000) == 0) {
+			// plain EDIT has no built-in Ctrl+A
+			SendMessageW(hwnd, EM_SETSEL, 0, -1);
+			return 0;
 		}
 		break;
 	case WM_CHAR:
@@ -2200,6 +2253,17 @@ static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			if (!shift) return 0;
 		}
 		break;
+	case WM_SETTEXT: {
+		const LRESULT r = CallWindowProcW(g_editOldProc, hwnd, umsg, wParam, lParam);
+		SyncEditPlaceholder();
+		if (g_hwnd != nullptr) {
+			// programmatic text changes (send / draft switch) may not send EN_CHANGE
+			const int oldH = g_editH;
+			AdjustEditHeight();
+			if (oldH != g_editH) PositionEdit();
+		}
+		return r;
+	}
 	case WM_PAINT: {
 		const LRESULT r = CallWindowProcW(g_editOldProc, hwnd, umsg, wParam, lParam);
 		PaintEditPlaceholder(hwnd);
@@ -2228,6 +2292,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 				reinterpret_cast<LONG_PTR>(AgentEditProc)));
 			SendMessageW(g_hwndEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fonts.ui), TRUE);
 			SendMessageW(g_hwndEdit, EM_SETLIMITTEXT, 32000, 0);
+			g_editHasText = false;
 		}
 		AdjustEditHeight();
 		PositionEdit();
@@ -2286,6 +2351,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			if (oldH != g_editH) {
 				PositionEdit();
 			}
+			SyncEditPlaceholder();
 			InvalidateRect(hwnd, nullptr, FALSE);
 			return 0;
 		}
@@ -2431,6 +2497,11 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 				SelectAllText();
 				return 0;
 			}
+			if (wParam == 'V' && g_hwndEdit != nullptr) {
+				SetFocus(g_hwndEdit);
+				SendMessageW(g_hwndEdit, WM_PASTE, 0, 0);
+				return 0;
+			}
 		}
 		break;
 
@@ -2479,6 +2550,25 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 //----------------------------------------------------------------------
 // public entry points
 //----------------------------------------------------------------------
+
+bool AgentPanelEatsKey(const MSG *msg) noexcept {
+	if (g_hwnd == nullptr || msg == nullptr) return false;
+	if (msg->hwnd != g_hwnd && msg->hwnd != g_hwndEdit) return false;
+	if (msg->message != WM_KEYDOWN && msg->message != WM_SYSKEYDOWN && msg->message != WM_CHAR) {
+		return false;
+	}
+	const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+	const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+	const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+	const UINT vk = static_cast<UINT>(msg->wParam);
+	// main-window toggles still work while the composer has the focus
+	if (bCtrl && bAlt && !bShift && (vk == 'A' || vk == 'L' || vk == 'P')) return false;	// chat / next terminal / quick open
+	if (bCtrl && !bAlt && !bShift && vk == VK_OEM_3) return false;							// bottom panel
+	if (bShift && bAlt && !bCtrl && vk == 'E') return false;								// sidebar
+	if (!bCtrl && !bAlt && !bShift && (vk == VK_F1 || vk == VK_F11)) return false;		// help / fullscreen
+	// every text-editing key (Ctrl+C/V/X/A/Z, Shift+Insert, ...) belongs to the composer
+	return true;
+}
 
 void AgentPanelCreate(HWND hwndMain) noexcept {
 	g_hwndMain = hwndMain;

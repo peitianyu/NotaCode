@@ -18,6 +18,10 @@
 void AgentPanelCreate(HWND hwndMain) noexcept;
 HWND AgentPanelGetHwnd() noexcept;
 
+// True when a key message aimed at the chat panel/composer must skip the main
+// window accelerator table (Ctrl+C/V/X/A/Z etc. belong to the composer edit).
+bool AgentPanelEatsKey(const MSG *msg) noexcept;
+
 // Called when the chat panel becomes visible: lazily connects hax_core.dll.
 void AgentPanelShow(HWND hwndMain) noexcept;
 
