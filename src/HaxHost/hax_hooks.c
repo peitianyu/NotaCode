@@ -170,6 +170,12 @@ static void hook_task_note(const char *text, void *user)
     if (text && *text) hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, text, -1, NULL, 0);
 }
 
+static char *hook_take_input(void *user)
+{
+    (void)user;
+    return hax__take_input();
+}
+
 void hax__hooks_fill(struct agent_loop_hooks *hooks)
 {
     if (!hooks) return;
@@ -182,6 +188,7 @@ void hax__hooks_fill(struct agent_loop_hooks *hooks)
     hooks->tool_call = hook_tool_call;
     hooks->compact = hook_compact;
     hooks->task_note = hook_task_note;
+    hooks->take_input = hook_take_input;
 }
 
 void hax__hooks_reset(void)

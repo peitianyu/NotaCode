@@ -30,6 +30,7 @@
 #include "AgentPanel.h"
 #include "HaxHost/hax_api.h"
 #include "ImageViewer.h"
+#include "resource.h"
 
 #define AGENT_CLASS_NAME	L"NP4AgentPanel"
 #define IDC_AGENT_EDIT		0x7B00
@@ -91,6 +92,7 @@ struct HaxApi {
 	int (*set_selection)(const char *, const char *) = nullptr;
 	void (*set_wsl_env)(const char *, const char *) = nullptr;
 	int (*send)(const char *) = nullptr;
+	int (*inject_input)(const char *) = nullptr;
 	void (*cancel)() = nullptr;
 	int (*busy)() = nullptr;
 	int (*poll)(hax_event *) = nullptr;
@@ -133,6 +135,7 @@ struct HaxApi {
 		set_selection = reinterpret_cast<decltype(set_selection)>(GetProcAddress(hMod, "hax_set_selection"));
 		set_wsl_env = reinterpret_cast<decltype(set_wsl_env)>(GetProcAddress(hMod, "hax_set_wsl_env"));
 		send = reinterpret_cast<decltype(send)>(GetProcAddress(hMod, "hax_send"));
+		inject_input = reinterpret_cast<decltype(inject_input)>(GetProcAddress(hMod, "hax_inject_input"));
 		cancel = reinterpret_cast<decltype(cancel)>(GetProcAddress(hMod, "hax_cancel"));
 		busy = reinterpret_cast<decltype(busy)>(GetProcAddress(hMod, "hax_busy"));
 		poll = reinterpret_cast<decltype(poll)>(GetProcAddress(hMod, "hax_poll"));
@@ -1405,13 +1408,42 @@ void AgentPanelCancel() noexcept {
 	AgentCancelInternal();
 }
 
+// Adds a file/folder mention to the chat composer (file tree context menu).
+void AgentPanelAddContextPath(LPCWSTR path) noexcept {
+	if (path == nullptr || *path == L'\0' || g_hwnd == nullptr) return;
+	if (!PanelIsVisible(PanelSlot_Chat) && g_hwndMain != nullptr) {
+		SendMessageW(g_hwndMain, WM_COMMAND, MAKEWPARAM(IDM_VIEW_CHAT, 0), 0);
+	}
+	if (g_hwndEdit == nullptr) return;
+	std::wstring rel;
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && *ws != L'\0') {
+		const size_t wsLen = lstrlenW(ws);
+		if (_wcsnicmp(ws, path, wsLen) == 0 && (path[wsLen] == L'\\' || path[wsLen] == L'/')) {
+			rel = path + wsLen + 1;
+		}
+	}
+	if (rel.empty()) rel = path;
+	for (WCHAR &ch : rel) {
+		if (ch == L'\\') ch = L'/';
+	}
+	const DWORD attr = GetFileAttributesW(path);
+	if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+		if (!rel.empty() && rel.back() != L'/') rel.push_back(L'/');
+	}
+	const std::wstring insertion = L"@" + rel + L" ";
+	const int len = GetWindowTextLengthW(g_hwndEdit);
+	SendMessageW(g_hwndEdit, EM_SETSEL, len, len);
+	SendMessageW(g_hwndEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(insertion.c_str()));
+	SetFocus(g_hwndEdit);
+}
+
 static void SendFromComposer() noexcept {
 	if (g_hwndEdit == nullptr) return;
 	if (!g_inited) {
 		EnsureInit();
 		if (!g_inited) return;
 	}
-	if (g_busy) return;
 	const int len = GetWindowTextLengthW(g_hwndEdit);
 	std::wstring text;
 	if (len > 0) {
@@ -1435,6 +1467,28 @@ static void SendFromComposer() noexcept {
 	}
 	message += text;
 	const std::string utf8 = WideToUtf8(message);
+	if (g_busy) {
+		// running: queue the input; the agent sees it before its next model request
+		if (g_hax.inject_input == nullptr || g_hax.inject_input(utf8.c_str()) != 0) {
+			AddNoteText(U(L"Agent is busy: could not queue the supplemental input.",
+				L"Agent 正在运行：补充输入入队失败。"), true);
+			InvalidateRect(g_hwnd, nullptr, FALSE);
+			return;
+		}
+		Entry &eu = AddEntry(K_User);
+		eu.text = utf8;
+		eu.dirty = true;
+		g_stickBottom = true;
+		g_hasSelection = false;
+		g_mouseSelecting = false;
+		g_attachments.clear();
+		SetWindowTextW(g_hwndEdit, L"");
+		if (g_hwnd != nullptr) PositionEdit();
+		g_status = U(L"supplemental input queued", L"补充输入已插入");
+		g_needLayout = true;
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
 	if (g_hax.send(utf8.c_str()) != 0) {
 		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
 		AddNoteText(U(L"Send failed: ", L"发送失败：") + err, true);

@@ -29,8 +29,9 @@ void hax__hooks_fill(struct agent_loop_hooks *hooks);
 /* 释放 hooks 里分配的资源（compact 用的缓冲等）。 */
 void hax__hooks_reset(void);
 
-/* 供 hax_api.c 使用的 host 内部入口。 */
+/* 供 hax_api.c / hax_hooks.c 使用的 host 内部入口。 */
 int hax__start_worker(char *prompt);
+char *hax__take_input(void);
 char *hax__dup_prompt(const char *prompt);
 int hax__is_inited(void);
 int hax__is_busy(void);

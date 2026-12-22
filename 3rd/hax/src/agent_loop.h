@@ -81,6 +81,9 @@ struct agent_loop_hooks {
     /* A background-task note was appended to history before this turn's request; text is
      * borrowed for the call. Display-only. */
     void (*task_note)(const char *text, void *user);
+    /* Input the user typed while the agent runs: returns an owned user message to append
+     * before the next model request, or NULL. */
+    char *(*take_input)(void *user);
 };
 
 /* Every outcome except COMPLETE leaves an incomplete user turn behind. PAUSED and MAX_TURNS stop

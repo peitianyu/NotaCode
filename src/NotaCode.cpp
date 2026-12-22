@@ -51,6 +51,7 @@
 #include "Update.h"
 #include "AgentPanel.h"
 #include "ImagePreview.h"
+#include "MarkdownPreview.h"
 #include "GitView.h"
 #include "resource.h"
 
@@ -1218,8 +1219,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				DestroyWindow(hDlgFindReplace);
 			}
 
-			// image preview window + GDI+ image cache
+			// image / markdown preview windows + GDI+ image cache
 			ImagePreviewDestroy();
+			MarkdownPreviewDestroy();
 
 			// stop the AI agent worker and unload hax_core.dll
 			AgentPanelDestroy();
@@ -1950,6 +1952,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	// a white/black window fades out on startup when using Direct2D.
 	EditCreate(hwnd);
 	ImagePreviewInit(hwnd);
+	MarkdownPreviewInit(hwnd);
 
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
 
@@ -2309,6 +2312,7 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 
 	SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
 	ImagePreviewLayout(x, y, cx, cy);
+	MarkdownPreviewLayout(x, y, cx, cy);
 
 	// resize Statusbar items
 	UpdateStatusbar();
@@ -5311,6 +5315,7 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 			++dwCurrentDocReversion;
 			UpdateStatusBarCacheLineColumn();
 			AutoSave_Start(false);
+			MarkdownPreviewContentChanged();
 			break;
 
 		case SCN_ZOOM:
@@ -7374,6 +7379,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		}
 		InstallFileWatching(true);
 		ImagePreviewSync(L"");
+		MarkdownPreviewSync(L"");
 		UpdateStatusBarCache(StatusItem_Lexer);
 		TabsRefresh();
 		return true;
@@ -7571,6 +7577,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		}
 		if (bImagePreview) {
 			ImagePreviewSync(szCurFile);
+			MarkdownPreviewSync(L"");
 			if (loadFlag & FileLoadFlag_Reload) {
 				ImagePreviewReload();
 			}
@@ -7580,6 +7587,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 			return fSuccess;
 		}
 		ImagePreviewSync(L"");	// text file: make sure an image preview is hidden
+		MarkdownPreviewSync(szCurFile);
 		// Show warning: Unicode file loaded as ANSI
 		if (status.bUnicodeError) {
 			MsgBoxWarn(MB_OK, IDS_ERR_UNICODE);
@@ -8884,6 +8892,7 @@ void TabBridgeResetToNew() noexcept {
 	SciCall_SetReadOnly(false);
 	Style_SetLexer(nullptr, true);
 	ImagePreviewSync(L"");
+	MarkdownPreviewSync(L"");
 	UpdateStatusBarCache(StatusItem_Lexer);
 }
 
@@ -8922,6 +8931,7 @@ void TabBridgeActivate(const TabDocState *st) noexcept {
 	InstallFileWatching(false);
 	UpdateDocumentModificationStatus();
 	ImagePreviewSync(st->file);
+	MarkdownPreviewSync(st->file);
 	UpdateStatusBarCache(StatusItem_Lexer);
 	UpdateStatusbar();
 }

@@ -78,6 +78,9 @@ HAX_API int hax_set_selection(const char *provider, const char *model);
 HAX_API void hax_set_wsl_env(const char *distro, const char *wsl_cwd);
 /* 发送一条用户消息；忙碌时返回 -1。0 = 已受理。 */
 HAX_API int hax_send(const char *prompt);
+/* 运行中插入补充输入：排队，在下一个模型请求前作为新的用户消息注入；一轮结束仍有
+ * 排队输入时自动继续处理。未在运行返回 -1，0 = 已入队。 */
+HAX_API int hax_inject_input(const char *prompt);
 /* 请求取消当前运行（等价 Esc）。 */
 HAX_API void hax_cancel(void);
 /* 1 = 正在跑一轮；0 = 空闲。 */

@@ -601,6 +601,7 @@
     <ClCompile Include="..\..\src\ImageViewer.cpp" />
     <ClCompile Include="..\..\src\ImagePreview.cpp" />
     <ClCompile Include="..\..\src\GitView.cpp" />
+    <ClCompile Include="..\..\src\MarkdownPreview.cpp" />
     <ClCompile Include="..\..\src\Dlapi.cpp" />
     <ClCompile Include="..\..\src\Edit.cpp" />
     <ClCompile Include="..\..\src\EditAutoC.cpp" />
@@ -779,6 +780,7 @@
     <ClInclude Include="..\..\src\ImageViewer.h" />
     <ClInclude Include="..\..\src\ImagePreview.h" />
     <ClInclude Include="..\..\src\GitView.h" />
+    <ClInclude Include="..\..\src\MarkdownPreview.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />
     <ClInclude Include="..\..\src\EditLexer.h" />

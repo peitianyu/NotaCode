@@ -284,6 +284,23 @@ static void loop_run_active(const struct agent_loop_params *params,
                 hooks->task_note(note, hooks->user);
         }
 
+        /* Supplemental input typed while the agent runs: delivered as a new user message at
+         * the next model request seam. */
+        if (hooks->take_input) {
+            char *extra = hooks->take_input(hooks->user);
+            if (extra) {
+                if (*extra) {
+                    agent_session_append(session, (struct item){
+                                                      .kind = ITEM_USER_MESSAGE,
+                                                      .text = extra,
+                                                  });
+                    loop_flush(params);
+                } else {
+                    free(extra);
+                }
+            }
+        }
+
         if (hooks->turn_begin)
             hooks->turn_begin(hooks->user);
 

@@ -24,6 +24,7 @@
 #include "Styles.h"
 #include "Tabs.h"
 #include "ImagePreview.h"
+#include "MarkdownPreview.h"
 
 #define TABBAR_CLASS_NAME	L"NP4TabBar"
 
@@ -39,10 +40,12 @@ static const int kTabCloseWidth = 18;
 static HWND hwndTabBar;
 static std::vector<TabDocState> g_tabs;
 static std::vector<RECT> g_tabRects;
+static RECT g_rcMdPreview = { 0, 0, 0, 0 };
 static int g_active = -1;
 static bool g_bTabBarShown = true;
 
 static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+static void TabShowContextMenu(HWND hwnd, int index) noexcept;
 
 static int TabScale(int v) noexcept {
 	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
@@ -175,6 +178,9 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		g_tabRects.clear();
 		int x = 0;
 		const int tabH = rcClient.bottom;
+		LPCWSTR curFile = TabBridgeCurrentFile();
+		const bool bMarkdown = curFile != nullptr && MarkdownPreviewIsMarkdownFile(curFile);
+		const int barRight = rcClient.right - (bMarkdown ? TabScale(74) : 0);
 		for (size_t i = 0; i < g_tabs.size(); i++) {
 			WCHAR szTitle[128];
 			TabTitleOf(&g_tabs[i], szTitle, COUNTOF(szTitle));
@@ -187,8 +193,8 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			if (w > TabScale(kTabMaxWidth)) {
 				w = TabScale(kTabMaxWidth);
 			}
-			if (x + w > rcClient.right) {
-				w = rcClient.right - x;
+			if (x + w > barRight) {
+				w = barRight - x;
 			}
 			if (w <= 0) {
 				break;
@@ -214,6 +220,28 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			x += w;
 		}
 
+		// Markdown preview toggle button (only for Markdown documents)
+		g_rcMdPreview = { 0, 0, 0, 0 };
+		if (bMarkdown) {
+			const bool bOn = MarkdownPreviewIsOn();
+			RECT r = { rcClient.right - TabScale(68), TabScale(4), rcClient.right - TabScale(6), rcClient.bottom - TabScale(5) };
+			if (r.bottom > r.top) {
+				const HBRUSH hbrBtn = CreateSolidBrush(bOn ? RGB(0, 122, 204) : (bDark ? RGB(62, 62, 68) : RGB(226, 226, 230)));
+				const HPEN penBtn = CreatePen(PS_SOLID, 1, crLine);
+				const HGDIOBJ oldBr = SelectObject(hdc, hbrBtn);
+				const HGDIOBJ oldPen = SelectObject(hdc, penBtn);
+				RoundRect(hdc, r.left, r.top, r.right, r.bottom, TabScale(6), TabScale(6));
+				SelectObject(hdc, oldBr);
+				SelectObject(hdc, oldPen);
+				DeleteObject(hbrBtn);
+				DeleteObject(penBtn);
+				SetTextColor(hdc, bOn ? RGB(255, 255, 255) : crText);
+				DrawTextW(hdc, UiText(L"Preview", L"预览"), -1, &r,
+					DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				g_rcMdPreview = r;
+			}
+		}
+
 		// bottom border line
 		RECT rcBottom = { 0, rcClient.bottom - 1, rcClient.right, rcClient.bottom };
 		const HBRUSH hbrLine = CreateSolidBrush(crLine);
@@ -226,7 +254,13 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 	}
 
 	case WM_LBUTTONDOWN: {
-		const int x = GET_X_LPARAM(lParam);
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		if (g_rcMdPreview.right > g_rcMdPreview.left && PtInRect(&g_rcMdPreview, pt)) {
+			MarkdownPreviewToggle();
+			TabsRefresh();
+			return 0;
+		}
+		const int x = pt.x;
 		bool bClose = false;
 		const int index = TabHitTest(x, &bClose);
 		if (index >= 0) {
@@ -247,6 +281,14 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			TabsCloseAt(index);
 			ImagePreviewFocus();
 		}
+		return 0;
+	}
+
+	case WM_RBUTTONUP: {
+		const int x = GET_X_LPARAM(lParam);
+		int index = TabHitTest(x, nullptr);
+		if (index < 0) index = g_active;
+		if (index >= 0) TabShowContextMenu(hwnd, index);
 		return 0;
 	}
 
@@ -378,6 +420,58 @@ bool TabsCloseCurrent() noexcept {
 	SciCall_ReleaseDocument(hDoc);
 	TabsRefresh();
 	return true;
+}
+
+enum {
+	TabCtx_Close = 1,
+	TabCtx_CloseOthers,
+	TabCtx_CloseRight,
+	TabCtx_CloseLeft,
+	TabCtx_CloseAll,
+};
+
+static void TabsCloseMany(int anchor, int mode) noexcept {
+	if (anchor < 0 || anchor >= static_cast<int>(g_tabs.size())) return;
+	const HANDLE protect = (mode == TabCtx_CloseOthers) ? g_tabs[anchor].doc : nullptr;
+	for (int i = static_cast<int>(g_tabs.size()) - 1; i >= 0; --i) {
+		if (i >= static_cast<int>(g_tabs.size())) continue;
+		if (protect != nullptr && g_tabs[i].doc == protect) continue;
+		bool kill = false;
+		switch (mode) {
+		case TabCtx_Close: kill = (i == anchor); break;
+		case TabCtx_CloseOthers: kill = true; break;
+		case TabCtx_CloseRight: kill = (i > anchor); break;
+		case TabCtx_CloseLeft: kill = (i < anchor); break;
+		case TabCtx_CloseAll: kill = true; break;
+		default: break;
+		}
+		if (!kill) continue;
+		if (!TabsCloseAt(i)) return;	// save prompt cancelled: stop
+	}
+}
+
+static void TabShowContextMenu(HWND hwnd, int index) noexcept {
+	HMENU menu = CreatePopupMenu();
+	if (menu == nullptr) return;
+	const int count = static_cast<int>(g_tabs.size());
+	AppendMenuW(menu, MF_STRING, TabCtx_Close, UiText(L"Close", L"关闭"));
+	AppendMenuW(menu, MF_STRING | (count > 1 ? 0 : MF_GRAYED), TabCtx_CloseOthers,
+		UiText(L"Close Others", L"关闭其他标签"));
+	AppendMenuW(menu, MF_STRING | (index + 1 < count ? 0 : MF_GRAYED), TabCtx_CloseRight,
+		UiText(L"Close to the Right", L"关闭右侧标签"));
+	AppendMenuW(menu, MF_STRING | (index > 0 ? 0 : MF_GRAYED), TabCtx_CloseLeft,
+		UiText(L"Close to the Left", L"关闭左侧标签"));
+	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(menu, MF_STRING, TabCtx_CloseAll, UiText(L"Close All", L"全部关闭"));
+	POINT pt;
+	GetCursorPos(&pt);
+	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+	DestroyMenu(menu);
+	if (cmd >= TabCtx_Close && cmd <= TabCtx_CloseAll) {
+		TabsCloseMany(index, cmd);
+		TabsRefresh();
+		ImagePreviewFocus();
+	}
 }
 
 void TabsNext() noexcept {

@@ -15,16 +15,17 @@
 | 功能 | 说明 | 快捷键 |
 |---|---|---|
 | **打开文件夹** | 选择工作区根目录，文件树 / 终端 cwd / 窗口标题随之生效；命令行或拖入文件夹也可直接打开 | — |
-| **文件树** | 懒加载 + 系统图标，双击打开，右键新建 / 重命名 / 删除 / 复制路径 / 在终端中打开；支持 WSL 软链接 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
+| **文件树** | 懒加载 + 系统图标，双击打开，右键新建 / 重命名 / 删除 / 复制路径 / 在终端中打开 / 添加到聊天（插入 @路径 到 Agent 输入框）/ Git 图谱；支持 WSL 软链接 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | **快速打开** | 工作区文件名模糊匹配，回车即开 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> |
 | **集成终端** | ConPTY 原生终端，256 色、滚动回滚、resize、鼠标选区、`Ctrl+C` 智能复制/中断、右键菜单、内置查找 | <kbd>Ctrl</kbd>+<kbd>`</kbd> |
 | **终端多标签 + 拆分** | 左右 / 上下拆分窗格，拖动分隔条调大小；隐藏面板不杀进程 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>`</kbd> 新建<br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>5</kbd> 左右拆<br><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>+</kbd>/<kbd>-</kbd> 上下拆<br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> 关闭窗格<br><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> 切标签 |
 | **WSL / SSH** | 自动检测 WSL 并优先使用，标签显示发行版名，Windows ↔ WSL 路径自动转换；状态栏一键切换 cmd / PowerShell / pwsh / WSL | — |
 | **搜索** | 搜索当前文件与所有已打开标签，结果按文件分组显示在下方搜索结果面板，跨标签跳转 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
-| **文档标签栏** | 多文档标签切换 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
+| **文档标签栏** | 多文档标签切换；右键菜单可「关闭 / 关闭其他标签 / 关闭右侧 / 关闭左侧 / 全部关闭」 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
 | **检查更新** | 帮助菜单检查 GitHub 最新 Release，一键下载安装并自动重启 | — |
-| **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）；`Ctrl+V` 可直接粘贴图片给 Agent，Agent 读取的图片 / 截图在对话里直接显示缩略图，点击即可弹出完整图片查看器（滚轮缩放 / 拖动平移 / 双击 100%）；支持运行中并行新开 Agent、按工作区保存/恢复历史并随时切回之前的 Agent；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
+| **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）；`Ctrl+V` 可直接粘贴图片给 Agent，Agent 读取的图片 / 截图在对话里直接显示缩略图，点击即可弹出完整图片查看器（滚轮缩放 / 拖动平移 / 双击 100%）；运行中可直接输入并回车插入补充输入（下一个模型请求前生效）；支持运行中并行新开 Agent、按工作区保存/恢复历史并随时切回之前的 Agent；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
 | **Git 图谱** | 状态栏 `Git` 按钮或文件树右键「Git 图谱」打开：彩色分支泳道、分支/标签徽标、提交详情与彩色 unified diff；首行「工作区改动」列出未提交文件及差异（含 Agent 的编辑），支持刷新 / 拖拽分隔条 / 滚轮与键盘浏览 | — |
+| **Markdown 预览** | 活动标签是 Markdown 文件时标签栏右侧出现「预览」按钮：渲染标题、强调、行内/围栏代码、列表、引用、表格、链接与分隔线，跟随编辑内容刷新，滚轮/滚动条/PgUp/PgDn 浏览，`Esc` 或按钮关闭 | — |
 | **图片预览** | 打开 PNG / JPEG / GIF / BMP / TIFF / ICO / WebP 文件时在编辑区直接显示图片（不再显示乱码字节）：滚轮缩放、拖动平移、双击 100%、`0` 适应窗口，状态栏显示格式与尺寸；图片标签页只读，标签切换 / 重新加载 / 文件变动提示照常工作 | — |
 
 **编辑与外观（继承自 Notepad2++）**

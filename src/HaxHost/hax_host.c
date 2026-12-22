@@ -64,6 +64,65 @@ struct hax_host {
 
 static struct hax_host g;
 
+static char *dup_str(const char *s);
+
+/* 运行中补充输入队列（UI 线程入队，worker 线程取走）。 */
+struct host_input {
+    char *text;
+    struct host_input *next;
+};
+static SRWLOCK g_input_lock = SRWLOCK_INIT;
+static struct host_input *g_input_head;
+static struct host_input *g_input_tail;
+
+static void host_input_clear(void)
+{
+    AcquireSRWLockExclusive(&g_input_lock);
+    struct host_input *node = g_input_head;
+    g_input_head = g_input_tail = NULL;
+    ReleaseSRWLockExclusive(&g_input_lock);
+    while (node) {
+        struct host_input *next = node->next;
+        free(node->text);
+        free(node);
+        node = next;
+    }
+}
+
+char *hax__take_input(void)
+{
+    AcquireSRWLockExclusive(&g_input_lock);
+    struct host_input *node = g_input_head;
+    if (node) {
+        g_input_head = node->next;
+        if (!g_input_head) g_input_tail = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_input_lock);
+    if (!node) return NULL;
+    char *text = node->text;
+    free(node);
+    return text;
+}
+
+int hax_inject_input(const char *prompt)
+{
+    if (!g.inited || !prompt || !*prompt) return -1;
+    if (InterlockedCompareExchange(&g.busy, 0, 0) == 0) return -1;
+    struct host_input *node = malloc(sizeof *node);
+    if (!node) return -1;
+    node->text = dup_str(prompt);
+    node->next = NULL;
+    if (!node->text) {
+        free(node);
+        return -1;
+    }
+    AcquireSRWLockExclusive(&g_input_lock);
+    if (g_input_tail) g_input_tail->next = node; else g_input_head = node;
+    g_input_tail = node;
+    ReleaseSRWLockExclusive(&g_input_lock);
+    return 0;
+}
+
 /* ------------------------------------------------------------ 内部小工具 */
 
 static char *dup_str(const char *s)
@@ -252,6 +311,26 @@ static DWORD WINAPI worker_main(LPVOID arg)
     struct agent_loop_result result;
     memset(&result, 0, sizeof result);
     agent_loop_run(&params, &result);
+    /* Supplemental input queued after the run finished: continue with it as a new turn. */
+    while (result.outcome == AGENT_LOOP_COMPLETE) {
+        char *extra = hax__take_input();
+        if (!extra) break;
+        agent_session_add_user(&g.session, extra);
+        free(extra);
+        struct agent_loop_result next;
+        memset(&next, 0, sizeof next);
+        agent_loop_run(&params, &next);
+        result.turns += next.turns;
+        result.last_context_tokens = next.last_context_tokens;
+        result.final_items_from = next.final_items_from;
+        result.final_items_to = next.final_items_to;
+        result.abort_marker_placed = next.abort_marker_placed;
+        free(result.error_message);
+        result.error_message = next.error_message;
+        next.error_message = NULL;
+        result.outcome = next.outcome;
+        agent_loop_result_destroy(&next);
+    }
     hax__hooks_reset();
 
     long elapsed_ms = monotonic_ms() - started_ms;
@@ -421,6 +500,7 @@ void hax_shutdown(void)
         config_free();
     }
     hax_queue_destroy(&g.queue);
+    host_input_clear();
     free(g.cwd);
     free(g.prompt);
     free(g.override_provider);
