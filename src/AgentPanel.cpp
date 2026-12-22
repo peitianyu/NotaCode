@@ -1438,6 +1438,64 @@ void AgentPanelAddContextPath(LPCWSTR path) noexcept {
 	SetFocus(g_hwndEdit);
 }
 
+// Sends a message to the active conversation: starts a turn when idle, or queues
+// it as supplemental input while the agent is running. `fromComposer` also clears
+// the composer text / attachment chips on success.
+static bool SubmitMessageUtf8(const std::string &utf8, bool fromComposer) noexcept {
+	if (utf8.empty()) return false;
+	if (!g_inited) {
+		EnsureInit();
+		if (!g_inited) return false;
+	}
+	if (g_busy) {
+		// running: queue the input; the agent sees it before its next model request
+		if (g_hax.inject_input == nullptr || g_hax.inject_input(utf8.c_str()) != 0) {
+			AddNoteText(U(L"Agent is busy: could not queue the supplemental input.",
+				L"Agent 正在运行：补充输入入队失败。"), true);
+			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+			return false;
+		}
+		Entry &eu = AddEntry(K_User);
+		eu.text = utf8;
+		eu.dirty = true;
+		g_stickBottom = true;
+		g_hasSelection = false;
+		g_mouseSelecting = false;
+		if (fromComposer) {
+			g_attachments.clear();
+			if (g_hwndEdit != nullptr) SetWindowTextW(g_hwndEdit, L"");
+			if (g_hwnd != nullptr) PositionEdit();
+		}
+		g_status = U(L"supplemental input queued", L"补充输入已插入");
+		g_needLayout = true;
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return true;
+	}
+	if (g_hax.send(utf8.c_str()) != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(U(L"Send failed: ", L"发送失败：") + err, true);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return false;
+	}
+	Entry &e = AddEntry(K_User);
+	e.text = utf8;
+	e.dirty = true;
+	g_stickBottom = true;
+	g_hasSelection = false;
+	g_mouseSelecting = false;
+	if (fromComposer) {
+		g_attachments.clear();
+		if (g_hwndEdit != nullptr) SetWindowTextW(g_hwndEdit, L"");
+		if (g_hwnd != nullptr) PositionEdit();
+	}
+	g_busy = true;
+	g_status = U(L"thinking…", L"思考中…");
+	if (g_hwnd != nullptr) SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
+	g_needLayout = true;
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+	return true;
+}
+
 static void SendFromComposer() noexcept {
 	if (g_hwndEdit == nullptr) return;
 	if (!g_inited) {
@@ -1467,48 +1525,7 @@ static void SendFromComposer() noexcept {
 	}
 	message += text;
 	const std::string utf8 = WideToUtf8(message);
-	if (g_busy) {
-		// running: queue the input; the agent sees it before its next model request
-		if (g_hax.inject_input == nullptr || g_hax.inject_input(utf8.c_str()) != 0) {
-			AddNoteText(U(L"Agent is busy: could not queue the supplemental input.",
-				L"Agent 正在运行：补充输入入队失败。"), true);
-			InvalidateRect(g_hwnd, nullptr, FALSE);
-			return;
-		}
-		Entry &eu = AddEntry(K_User);
-		eu.text = utf8;
-		eu.dirty = true;
-		g_stickBottom = true;
-		g_hasSelection = false;
-		g_mouseSelecting = false;
-		g_attachments.clear();
-		SetWindowTextW(g_hwndEdit, L"");
-		if (g_hwnd != nullptr) PositionEdit();
-		g_status = U(L"supplemental input queued", L"补充输入已插入");
-		g_needLayout = true;
-		InvalidateRect(g_hwnd, nullptr, FALSE);
-		return;
-	}
-	if (g_hax.send(utf8.c_str()) != 0) {
-		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
-		AddNoteText(U(L"Send failed: ", L"发送失败：") + err, true);
-		InvalidateRect(g_hwnd, nullptr, FALSE);
-		return;
-	}
-	Entry &e = AddEntry(K_User);
-	e.text = utf8;
-	e.dirty = true;
-	g_stickBottom = true;
-	g_hasSelection = false;
-	g_mouseSelecting = false;
-	g_attachments.clear();
-	SetWindowTextW(g_hwndEdit, L"");
-	if (g_hwnd != nullptr) PositionEdit();
-	g_busy = true;
-	g_status = U(L"thinking…", L"思考中…");
-	if (g_hwnd != nullptr) SetTimer(g_hwnd, IDT_AGENT_POLL, 80, nullptr);
-	g_needLayout = true;
-	InvalidateRect(g_hwnd, nullptr, FALSE);
+	SubmitMessageUtf8(utf8, true);
 }
 
 void AgentPanelNewSession() noexcept {
@@ -1546,6 +1563,265 @@ void AgentPanelNewSession() noexcept {
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"new session", L"新会话");
 	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+//----------------------------------------------------------------------
+// remote control (LAN web UI): state snapshot + commands, run on the UI thread
+//----------------------------------------------------------------------
+
+static void AppendJsonString(std::string &out, const std::string &s) noexcept {
+	out.push_back('"');
+	for (unsigned char c : s) {
+		switch (c) {
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (c < 0x20) {
+				WCHAR esc[8];
+				swprintf_s(esc, COUNTOF(esc), L"\\u%04x", static_cast<unsigned>(c));
+				out += WideToUtf8(esc);
+			} else {
+				out.push_back(static_cast<char>(c));
+			}
+			break;
+		}
+	}
+	out.push_back('"');
+}
+
+static std::string EncodeBase64(const std::string &bytes) noexcept {
+	static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve((bytes.size() + 2) / 3 * 4);
+	size_t i = 0;
+	while (i + 3 <= bytes.size()) {
+		const unsigned v = (static_cast<unsigned char>(bytes[i]) << 16)
+			| (static_cast<unsigned char>(bytes[i + 1]) << 8)
+			| static_cast<unsigned char>(bytes[i + 2]);
+		out.push_back(kTable[(v >> 18) & 63]);
+		out.push_back(kTable[(v >> 12) & 63]);
+		out.push_back(kTable[(v >> 6) & 63]);
+		out.push_back(kTable[v & 63]);
+		i += 3;
+	}
+	const size_t rem = bytes.size() - i;
+	if (rem == 1) {
+		const unsigned v = static_cast<unsigned char>(bytes[i]) << 16;
+		out.push_back(kTable[(v >> 18) & 63]);
+		out.push_back(kTable[(v >> 12) & 63]);
+		out += "==";
+	} else if (rem == 2) {
+		const unsigned v = (static_cast<unsigned char>(bytes[i]) << 16)
+			| (static_cast<unsigned char>(bytes[i + 1]) << 8);
+		out.push_back(kTable[(v >> 18) & 63]);
+		out.push_back(kTable[(v >> 12) & 63]);
+		out.push_back(kTable[(v >> 6) & 63]);
+		out.push_back('=');
+	}
+	return out;
+}
+
+static bool ReadRemoteImageFile(const std::wstring &path, std::string &bytes, size_t maxBytes) noexcept {
+	bytes.clear();
+	if (path.empty()) return false;
+	HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	LARGE_INTEGER size;
+	size.QuadPart = 0;
+	if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0
+		|| static_cast<unsigned long long>(size.QuadPart) > maxBytes) {
+		CloseHandle(h);
+		return false;
+	}
+	bytes.resize(static_cast<size_t>(size.QuadPart));
+	DWORD got = 0;
+	const BOOL ok = ReadFile(h, &bytes[0], static_cast<DWORD>(bytes.size()), &got, nullptr);
+	CloseHandle(h);
+	if (!ok || got == 0) {
+		bytes.clear();
+		return false;
+	}
+	bytes.resize(got);
+	return true;
+}
+
+static std::string RemoteMimeFromPath(const std::wstring &path) noexcept {
+	const size_t dot = path.find_last_of(L'.');
+	const std::wstring ext = (dot == std::wstring::npos) ? std::wstring() : path.substr(dot + 1);
+	if (_wcsicmp(ext.c_str(), L"jpg") == 0 || _wcsicmp(ext.c_str(), L"jpeg") == 0) return "image/jpeg";
+	if (_wcsicmp(ext.c_str(), L"gif") == 0) return "image/gif";
+	if (_wcsicmp(ext.c_str(), L"webp") == 0) return "image/webp";
+	return "image/png";
+}
+
+static void AppendRemoteImages(std::string &out, const std::vector<std::wstring> &paths, size_t &budget) noexcept {
+	out += "[";
+	bool first = true;
+	for (const std::wstring &path : paths) {
+		if (budget == 0) break;
+		if (!first) out += ",";
+		std::string bytes;
+		const size_t cap = std::min<size_t>(budget, 1500000);
+		if (!ReadRemoteImageFile(path, bytes, cap)) {
+			out += "null";
+		} else {
+			budget -= bytes.size();
+			out += "\"data:";
+			out += RemoteMimeFromPath(path);
+			out += ";base64,";
+			out += EncodeBase64(bytes);
+			out += "\"";
+		}
+		first = false;
+	}
+	out += "]";
+}
+
+static std::string TruncateUtf8(const std::string &s, size_t maxBytes) noexcept {
+	if (s.size() <= maxBytes) return s;
+	size_t n = maxBytes;
+	while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+	std::string out = s.substr(0, n);
+	out += "\n[...]";
+	return out;
+}
+
+static void RemoteBuildStateJson(std::string &out, bool includeImages) noexcept {
+	out.clear();
+	std::wstring ws;
+	LPCWSTR folder = WorkspaceGetFolder();
+	if (folder != nullptr && *folder != L'\0') {
+		ws = folder;
+	} else if (!g_agentCwd.empty()) {
+		ws = g_agentCwd;
+	}
+	const std::string wsUtf8 = WideToUtf8(ws);
+	const std::wstring wsName = FileNameOf(ws);
+
+	out += "{";
+	out += "\"workspace\":";
+	AppendJsonString(out, wsUtf8);
+	out += ",\"workspaceName\":";
+	AppendJsonString(out, WideToUtf8(wsName));
+	out += ",\"busy\":";
+	out += g_busy ? "true" : "false";
+	out += ",\"status\":";
+	AppendJsonString(out, WideToUtf8(g_status));
+	out += ",\"model\":";
+	AppendJsonString(out, WideToUtf8(g_model));
+	out += ",\"provider\":";
+	AppendJsonString(out, (g_hax.provider_name != nullptr) ? std::string(g_hax.provider_name()) : std::string());
+	out += ",\"canSend\":";
+	out += g_inited ? "true" : "false";
+	size_t imgSig = 0;
+	for (const Entry &e : g_entries) {
+		// reasoning and tool entries stay visible on the remote page even when the
+		// desktop chat folds them away at the end of a turn
+		if (e.kind == K_Fold) continue;
+		if (e.hidden && e.kind != K_Tool && e.kind != K_Reasoning) continue;
+		if (e.kind == K_Tool) {
+			imgSig += e.images.size();
+		} else if (e.kind == K_User) {
+			std::vector<std::wstring> paths;
+			ExtractPastedImages(Utf8ToWide(e.text), paths);
+			imgSig += paths.size();
+		}
+	}
+	out += ",\"imgSig\":";
+	out += std::to_string(imgSig);
+	out += ",\"entries\":[";
+	size_t imageBudget = 4u << 20;
+	bool firstEntry = true;
+	for (const Entry &e : g_entries) {
+		if (e.kind == K_Fold) continue;
+		if (e.hidden && e.kind != K_Tool && e.kind != K_Reasoning) continue;
+		const char *kind = nullptr;
+		switch (e.kind) {
+		case K_User: kind = "user"; break;
+		case K_Assistant: kind = "assistant"; break;
+		case K_Tool: kind = "tool"; break;
+		case K_Reasoning: kind = "reasoning"; break;
+		case K_Note: kind = "note"; break;
+		case K_Error: kind = "error"; break;
+		case K_Done: kind = "done"; break;
+		default: continue;
+		}
+		if (!firstEntry) out += ",";
+		firstEntry = false;
+		out += "{\"kind\":";
+		AppendJsonString(out, kind);
+		if (e.kind == K_User) {
+			std::vector<std::wstring> paths;
+			const std::wstring text = ExtractPastedImages(Utf8ToWide(e.text), paths);
+			out += ",\"text\":";
+			AppendJsonString(out, WideToUtf8(text));
+			out += ",\"images\":";
+			if (includeImages) {
+				AppendRemoteImages(out, paths, imageBudget);
+			} else {
+				out += "null";
+			}
+		} else if (e.kind == K_Tool) {
+			out += ",\"name\":";
+			AppendJsonString(out, e.name);
+			const char *status = e.active ? "running"
+				: (e.action == 1 ? "denied" : (e.action == 2 ? "skipped" : "done"));
+			out += ",\"status\":";
+			AppendJsonString(out, status);
+			if (!e.output.empty()) {
+				out += ",\"output\":";
+				AppendJsonString(out, TruncateUtf8(e.output, 4000));
+			}
+			out += ",\"images\":";
+			if (includeImages) {
+				AppendRemoteImages(out, e.images, imageBudget);
+			} else {
+				out += "null";
+			}
+		} else {
+			out += ",\"text\":";
+			AppendJsonString(out, TruncateUtf8(e.text, 60000));
+		}
+		out += "}";
+	}
+	out += "]}";
+}
+
+static void AgentRemoteHandle(AgentRemoteRequest &req) noexcept {
+	req.result = -1;
+	switch (req.type) {
+	case 1:
+		if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+		RemoteBuildStateJson(req.output, false);
+		req.result = 0;
+		break;
+	case 5:
+		if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+		RemoteBuildStateJson(req.output, true);
+		req.result = 0;
+		break;
+	case 2:
+		if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+		req.result = SubmitMessageUtf8(req.input, false) ? 0 : -1;
+		break;
+	case 3:
+		if (g_inited && g_busy) {
+			AgentCancelInternal();
+			req.result = 0;
+		}
+		break;
+	case 4:
+		if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+		AgentPanelNewSession();
+		req.result = 0;
+		break;
+	default:
+		break;
+	}
 }
 
 static void OpenHaxConfig() noexcept {
@@ -3726,6 +4002,13 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			return 0;
 		}
 		break;
+
+	case WM_AGENT_REMOTE: {
+		AgentRemoteRequest *req = reinterpret_cast<AgentRemoteRequest *>(lParam);
+		if (req == nullptr) return 0;
+		AgentRemoteHandle(*req);
+		return 1;
+	}
 
 	case WM_AGENT_WAKE:
 		// Background conversations keep their events queued in their own DLL

@@ -53,6 +53,7 @@
 #include "ImagePreview.h"
 #include "MarkdownPreview.h"
 #include "GitView.h"
+#include "RemoteControl.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -327,9 +328,11 @@ struct CachedStatusItem {
 	LPCWSTR pszTermButton;
 	LPCWSTR pszAgentButton;
 	LPCWSTR pszGitButton;
+	LPCWSTR pszRemoteButton;
 	WCHAR tchTermButton[32];
 	WCHAR tchAgentButton[32];
 	WCHAR tchGitButton[32];
+	WCHAR tchRemoteButton[32];
 
 	WCHAR tchItemFormat[128]; // IDS_STATUSITEM_FORMAT
 	WCHAR tchLexerName[MAX_EDITLEXER_NAME_SIZE];
@@ -1219,6 +1222,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				DestroyWindow(hDlgFindReplace);
 			}
 
+			// LAN web remote control server (stop before tearing down the panel)
+			RemoteControlDestroy();
+
 			// image / markdown preview windows + GDI+ image cache
 			ImagePreviewDestroy();
 			MarkdownPreviewDestroy();
@@ -1953,6 +1959,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	EditCreate(hwnd);
 	ImagePreviewInit(hwnd);
 	MarkdownPreviewInit(hwnd);
+	RemoteControlInit(hwnd);
 
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
 
@@ -2109,6 +2116,9 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 		label = L"Git";
 		lstrcpynW(cachedStatusItem.tchGitButton, label.c_str(), COUNTOF(cachedStatusItem.tchGitButton));
 		cachedStatusItem.pszGitButton = cachedStatusItem.tchGitButton;
+		label = UiText(L"Remote", L"远程");
+		lstrcpynW(cachedStatusItem.tchRemoteButton, label.c_str(), COUNTOF(cachedStatusItem.tchRemoteButton));
+		cachedStatusItem.pszRemoteButton = cachedStatusItem.tchRemoteButton;
 	}
 	const DWORD dwStatusbarStyle = bShowStatusbar ? (WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE) : (WS_CHILD | WS_CLIPSIBLINGS);
 	hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
@@ -2351,6 +2361,13 @@ void UpdateStatusBarCache(int item) noexcept {
 		TerminalEnvLabel(cachedStatusItem.tchTerminal, COUNTOF(cachedStatusItem.tchTerminal));
 		cachedStatusItem.pszTerminal = cachedStatusItem.tchTerminal;
 		break;
+
+	case StatusItem_RemoteBtn: {
+		const std::wstring label = RemoteControlIsRunning()
+			? UiText(L"Remote ●", L"远程●") : UiText(L"Remote", L"远程");
+		lstrcpynW(cachedStatusItem.tchRemoteButton, label.c_str(), COUNTOF(cachedStatusItem.tchRemoteButton));
+		cachedStatusItem.pszRemoteButton = cachedStatusItem.tchRemoteButton;
+	} break;
 	}
 }
 
@@ -5488,6 +5505,12 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 				SendWMCommand(hwnd, IDM_VIEW_GIT);
 				return TRUE;
 
+			case StatusItem_RemoteBtn:
+				RemoteControlShowDialog(hwnd);
+				UpdateStatusBarCache(StatusItem_RemoteBtn);
+				UpdateStatusbar();
+				return TRUE;
+
 			default:
 				return FALSE;
 			}
@@ -7128,6 +7151,7 @@ void UpdateStatusbar() noexcept {
 	items[StatusItem_TermBtn] = cachedStatusItem.pszTermButton;
 	items[StatusItem_AgentBtn] = cachedStatusItem.pszAgentButton;
 	items[StatusItem_GitBtn] = cachedStatusItem.pszGitButton;
+	items[StatusItem_RemoteBtn] = cachedStatusItem.pszRemoteButton;
 
 	static int cachedWidth[StatusItem_ItemCount];
 	int aWidth[StatusItem_ItemCount];
@@ -7144,7 +7168,7 @@ void UpdateStatusbar() noexcept {
 			//GetTextExtentPoint32(hdc, lpsz, lstrlen(lpsz), &size);
 			GetTextExtentExPoint(hdc, lpsz, lstrlen(lpsz), 0, nullptr, nullptr, &size);
 			width = NP2_align_up(size.cx + size.cy/2U, 8);
-			if (i == StatusItem_GitBtn) {
+			if (i == StatusItem_RemoteBtn) {
 				width += size.cy; // keep the last item clear of the resize grip
 			}
 			cachedWidth[i] = width;

@@ -10,9 +10,21 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 
 // posted by AgentPanel after a write/edit tool modified a file (lParam = std::wstring*)
 #define WM_AGENT_FILE_CHANGED	(WM_APP + 0x52)
+
+// Remote control (LAN HTTP server) dispatches requests to the chat panel through
+// this message on the UI thread; lParam = AgentRemoteRequest*.
+#define WM_AGENT_REMOTE			(WM_APP + 0x53)
+struct AgentRemoteRequest {
+	int type = 0;			// 1 = state JSON, 2 = send text, 3 = cancel, 4 = new session,
+							// 5 = state JSON including inline images
+	std::string input;		// send text (UTF-8)
+	std::string output;		// state JSON (filled for type 1)
+	int result = 0;			// 0 = ok, < 0 = failed
+};
 
 // Creates the chat panel window inside PanelSlot_Chat (idempotent).
 void AgentPanelCreate(HWND hwndMain) noexcept;
