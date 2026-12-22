@@ -117,6 +117,7 @@ enum {
 	StatusItem_Terminal,
 	StatusItem_TermBtn,
 	StatusItem_AgentBtn,
+	StatusItem_GitBtn,
 	StatusItem_ItemCount,
 };
 #define STATUS_HELP			(255 | SBT_NOBORDERS)

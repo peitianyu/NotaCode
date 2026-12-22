@@ -51,6 +51,7 @@
 #include "Update.h"
 #include "AgentPanel.h"
 #include "ImagePreview.h"
+#include "GitView.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -324,8 +325,10 @@ struct CachedStatusItem {
 
 	LPCWSTR pszTermButton;
 	LPCWSTR pszAgentButton;
+	LPCWSTR pszGitButton;
 	WCHAR tchTermButton[32];
 	WCHAR tchAgentButton[32];
+	WCHAR tchGitButton[32];
 
 	WCHAR tchItemFormat[128]; // IDS_STATUSITEM_FORMAT
 	WCHAR tchLexerName[MAX_EDITLEXER_NAME_SIZE];
@@ -1189,6 +1192,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				FileLoad(static_cast<FileLoadFlag>(FileLoadFlag_DontSave | FileLoadFlag_Reload), szCurFile);
 			}
 		}
+		GitViewNotifyChanged();
 		return 0;
 	}
 
@@ -1219,6 +1223,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 
 			// stop the AI agent worker and unload hax_core.dll
 			AgentPanelDestroy();
+
+			// git graph / changes window
+			GitViewDestroy();
 
 			// call SaveSettings() when hwndToolbar is still valid
 			SaveAllSettings(true);
@@ -2096,6 +2103,9 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 		label = L"Agent";
 		lstrcpynW(cachedStatusItem.tchAgentButton, label.c_str(), COUNTOF(cachedStatusItem.tchAgentButton));
 		cachedStatusItem.pszAgentButton = cachedStatusItem.tchAgentButton;
+		label = L"Git";
+		lstrcpynW(cachedStatusItem.tchGitButton, label.c_str(), COUNTOF(cachedStatusItem.tchGitButton));
+		cachedStatusItem.pszGitButton = cachedStatusItem.tchGitButton;
 	}
 	const DWORD dwStatusbarStyle = bShowStatusbar ? (WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE) : (WS_CHILD | WS_CLIPSIBLINGS);
 	hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
@@ -4432,6 +4442,10 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		}
 		break;
 
+	case IDM_VIEW_GIT:
+		GitViewToggle(hwnd);
+		break;
+
 	case IDM_VIEW_CHAT:
 		PanelToggle(PanelSlot_Chat, hwnd);
 		if (PanelIsVisible(PanelSlot_Chat)) {
@@ -5463,6 +5477,10 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 			case StatusItem_AgentBtn:
 				SendWMCommand(hwnd, IDM_VIEW_CHAT);
+				return TRUE;
+
+			case StatusItem_GitBtn:
+				SendWMCommand(hwnd, IDM_VIEW_GIT);
 				return TRUE;
 
 			default:
@@ -7104,6 +7122,7 @@ void UpdateStatusbar() noexcept {
 	items[StatusItem_Terminal] = cachedStatusItem.pszTerminal;
 	items[StatusItem_TermBtn] = cachedStatusItem.pszTermButton;
 	items[StatusItem_AgentBtn] = cachedStatusItem.pszAgentButton;
+	items[StatusItem_GitBtn] = cachedStatusItem.pszGitButton;
 
 	static int cachedWidth[StatusItem_ItemCount];
 	int aWidth[StatusItem_ItemCount];
@@ -7120,7 +7139,7 @@ void UpdateStatusbar() noexcept {
 			//GetTextExtentPoint32(hdc, lpsz, lstrlen(lpsz), &size);
 			GetTextExtentExPoint(hdc, lpsz, lstrlen(lpsz), 0, nullptr, nullptr, &size);
 			width = NP2_align_up(size.cx + size.cy/2U, 8);
-			if (i == StatusItem_AgentBtn) {
+			if (i == StatusItem_GitBtn) {
 				width += size.cy; // keep the last item clear of the resize grip
 			}
 			cachedWidth[i] = width;

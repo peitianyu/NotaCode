@@ -27,6 +27,7 @@
 #include "Workspace.h"
 #include "FileTree.h"
 #include "Terminal.h"
+#include "GitView.h"
 
 #define FILETREE_CLASS_NAME		L"NP4FileTree"
 
@@ -286,6 +287,7 @@ enum {
 	TreeCmd_Rename,
 	TreeCmd_Delete,
 	TreeCmd_Refresh,
+	TreeCmd_GitGraph,
 };
 
 struct TreePromptData {
@@ -686,6 +688,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	AppendMenuW(hMenu, MF_STRING | (bRoot ? MF_GRAYED : 0), TreeCmd_Delete, UiText(L"Delete", L"删除"));
 	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_Refresh, UiText(L"Refresh", L"刷新"));
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_GitGraph, UiText(L"Git Graph", L"Git 图谱"));
 
 	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
 		screenX, screenY, 0, hwndTree, nullptr);
@@ -717,6 +720,9 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		break;
 	case TreeCmd_Refresh:
 		if (hDirItem != nullptr) TreeRefreshDir(hDirItem, false);
+		break;
+	case TreeCmd_GitGraph:
+		GitViewToggle(g_hwndMain);
 		break;
 	default:
 		break;

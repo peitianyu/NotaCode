@@ -24,6 +24,7 @@
 | **文档标签栏** | 多文档标签切换 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
 | **检查更新** | 帮助菜单检查 GitHub 最新 Release，一键下载安装并自动重启 | — |
 | **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）；`Ctrl+V` 可直接粘贴图片给 Agent，Agent 读取的图片 / 截图在对话里直接显示缩略图，点击即可弹出完整图片查看器（滚轮缩放 / 拖动平移 / 双击 100%）；支持运行中并行新开 Agent、按工作区保存/恢复历史并随时切回之前的 Agent；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
+| **Git 图谱** | 状态栏 `Git` 按钮或文件树右键「Git 图谱」打开：彩色分支泳道、分支/标签徽标、提交详情与彩色 unified diff；首行「工作区改动」列出未提交文件及差异（含 Agent 的编辑），支持刷新 / 拖拽分隔条 / 滚轮与键盘浏览 | — |
 | **图片预览** | 打开 PNG / JPEG / GIF / BMP / TIFF / ICO / WebP 文件时在编辑区直接显示图片（不再显示乱码字节）：滚轮缩放、拖动平移、双击 100%、`0` 适应窗口，状态栏显示格式与尺寸；图片标签页只读，标签切换 / 重新加载 / 文件变动提示照常工作 | — |
 
 **编辑与外观（继承自 Notepad2++）**

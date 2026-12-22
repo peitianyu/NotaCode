@@ -82,10 +82,10 @@ static void hook_tool_seen(const struct item *call, void *user)
               call->tool_arguments_json ? call->tool_arguments_json : "", -1);
 }
 
-/* 工具实时输出：字节数明确，二进制安全。 */
+/* 工具实时输出：字节数明确，二进制安全。data 指向 “是否已流式输出” 的标记。 */
 static void hook_tool_display(const char *bytes, size_t n, void *data)
 {
-    (void)data;
+    if (data && n > 0) *(int *)data = 1;
     if (!bytes || n == 0) return;
     hax__emit(HAX_EV_TOOL_DISPLAY, 0, 0, 0, 0, bytes, (int)n, NULL, 0);
 }
@@ -111,10 +111,15 @@ static struct item hook_tool_call(const struct item *call, enum agent_loop_tool_
     } else {
         struct tool_run_ctx run_ctx;
         memset(&run_ctx, 0, sizeof run_ctx);
+        int shown = 0;
         run_ctx.display = hook_tool_display;
-        run_ctx.display_data = NULL;
+        run_ctx.display_data = &shown;
         run_ctx.image_input = image_input;
         char *output = agent_tool_call_run(&prepared, &run_ctx);
+        /* 非流式工具（read / write / edit 等）的结果也发到卡片里显示：
+         * write / edit 返回的统一差异（unified diff）借此可视化，方便检查改动 */
+        if (!shown && output && *output)
+            hax__emit(HAX_EV_TOOL_DISPLAY, 0, 0, 0, 0, output, -1, NULL, 0);
         result = agent_tool_result_make(call, output, &run_ctx);
         free(output);
     }

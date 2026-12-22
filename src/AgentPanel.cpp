@@ -191,6 +191,10 @@ enum EStyle {
 	ST_ITALIC,		// *emphasis*
 	ST_BOLDITALIC,	// ***strong emphasis***
 	ST_TABLE_RULE,	// horizontal divider between a table's header and its body
+	ST_DIFF_ADD,	// "+" line of a unified diff in a tool card
+	ST_DIFF_DEL,	// "-" line of a unified diff
+	ST_DIFF_HUNK,	// "@@" hunk header
+	ST_DIFF_META,	// "diff --git", "index", "+++", "---" headers
 };
 
 // A styled segment of a visual line (assistant markdown only).
@@ -476,7 +480,11 @@ static HFONT FontForStyle(const Fonts &f, int style, int *height = nullptr) noex
 	case ST_CODE:
 	case ST_CODE_PAD:
 	case ST_TOOLOUT:
-	case ST_INLINECODE: font = f.mono; h = f.hMono; break;
+	case ST_INLINECODE:
+	case ST_DIFF_ADD:
+	case ST_DIFF_DEL:
+	case ST_DIFF_HUNK:
+	case ST_DIFF_META: font = f.mono; h = f.hMono; break;
 	case ST_MUTED: font = f.smallFont; h = f.hSmall; break;
 	case ST_ERROR: font = f.ui; h = f.hUI; break;
 	case ST_BOLD: font = f.bold; h = f.hUI; break;
@@ -2408,6 +2416,42 @@ static void BuildAssistantVis(Entry &e, int contentW) noexcept {
 	}
 }
 
+// Tool output as colored lines: unified-diff lines from write/edit results get
+// add/remove/hunk colors so agent file edits can be reviewed in the chat.
+static void AddToolOutputLines(std::vector<VisLine> &vis, const std::wstring &text, int maxW) noexcept {
+	size_t start = 0;
+	while (start <= text.size()) {
+		size_t end = text.find(L'\n', start);
+		if (end == std::wstring::npos) end = text.size();
+		std::wstring line = text.substr(start, end - start);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		int style = ST_TOOLOUT;
+		if (line.rfind(L"diff --git", 0) == 0 || line.rfind(L"index ", 0) == 0
+			|| line.rfind(L"new file", 0) == 0 || line.rfind(L"deleted file", 0) == 0
+			|| line.rfind(L"old mode", 0) == 0 || line.rfind(L"new mode", 0) == 0
+			|| line.rfind(L"similarity index", 0) == 0 || line.rfind(L"rename ", 0) == 0
+			|| line.rfind(L"Binary files", 0) == 0
+			|| line.rfind(L"+++", 0) == 0 || line.rfind(L"---", 0) == 0) {
+			style = ST_DIFF_META;
+		} else if (line.rfind(L"@@", 0) == 0) {
+			style = ST_DIFF_HUNK;
+		} else if (!line.empty() && line[0] == L'+') {
+			style = ST_DIFF_ADD;
+		} else if (!line.empty() && line[0] == L'-') {
+			style = ST_DIFF_DEL;
+		}
+		if (line.empty()) {
+			VisLine blank;
+			blank.style = ST_TOOLOUT;
+			vis.push_back(blank);
+		} else {
+			AddWrappedLines(vis, line, style, maxW);
+		}
+		if (end == text.size()) break;
+		start = end + 1;
+	}
+}
+
 static void BuildVis(Entry &e, int contentW) noexcept {
 	e.vis.clear();
 	const int bodyMaxW = contentW;
@@ -2485,7 +2529,7 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 					blank.style = ST_CODE_PAD;
 					e.vis.push_back(blank);
 				}
-				AddWrappedLines(e.vis, Utf8ToWide(e.output), ST_TOOLOUT, maxW);
+				AddToolOutputLines(e.vis, Utf8ToWide(e.output), maxW);
 			}
 		}
 		break;
@@ -3265,7 +3309,11 @@ static void PaintAgent(HDC hdc) noexcept {
 				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_CODE_PAD) continue;
 				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
-				COLORREF col = vl.style == ST_TOOLOUT ? pal.muted : pal.text;
+				COLORREF col = pal.text;
+				if (vl.style == ST_TOOLOUT || vl.style == ST_DIFF_META) col = pal.muted;
+				else if (vl.style == ST_DIFF_ADD) col = pal.success;
+				else if (vl.style == ST_DIFF_DEL) col = pal.error;
+				else if (vl.style == ST_DIFF_HUNK) col = pal.accent;
 				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		} else {

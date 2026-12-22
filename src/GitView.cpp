@@ -1,0 +1,1656 @@
+// This file is part of NotaCode.
+// See License.txt for details about distribution and modification.
+//======================================================================
+// GitView.cpp - Git graph + working-tree diff review window
+//
+//  - runs git.exe (CreateProcessW + pipe, no console window) against the
+//    workspace repository: rev-parse / log / status / show / diff
+//  - left pane: commit graph (colored lanes, refs badges, subject, date);
+//    row 0 is the working tree entry (uncommitted changes)
+//  - right pane: selected commit details (or changed-file status for the
+//    working tree) on top, colorized unified diff below
+//  - doubles as the agent-edit review view: agent file changes show up as
+//    working-tree changes; the window refreshes on agent edits
+//======================================================================
+#include <windows.h>
+#include <windowsx.h>
+#include <shlwapi.h>
+#include <shellapi.h>
+#include <commctrl.h>
+#include <uxtheme.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
+#include "config.h"
+#include "Helpers.h"
+#include "DarkMode.h"
+#include "Workspace.h"
+#include "GitView.h"
+
+extern HWND hwndMain;
+// Tabs.h -> Edit.h pulls in Scintilla; only this one query is needed here.
+LPCWSTR TabBridgeCurrentFile() noexcept;
+
+namespace {
+
+//----------------------------------------------------------------------
+// small helpers
+//----------------------------------------------------------------------
+
+const WCHAR *const kGitClass = L"NP4GitView";
+
+int Scale(int v) noexcept {
+	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+}
+
+std::wstring Utf8ToWide(const std::string &s) noexcept {
+	if (s.empty()) return std::wstring();
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+	if (n <= 0) return std::wstring();
+	std::wstring out(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n);
+	return out;
+}
+
+std::wstring U(const WCHAR *en, const WCHAR *zh) noexcept {
+	return UiText(en, zh);
+}
+
+std::wstring Trim(const std::wstring &s) noexcept {
+	size_t a = 0, b = s.size();
+	while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) ++a;
+	while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
+	return s.substr(a, b - a);
+}
+
+std::vector<std::wstring> Split(const std::wstring &s, WCHAR sep) noexcept {
+	std::vector<std::wstring> out;
+	size_t start = 0;
+	for (;;) {
+		const size_t pos = s.find(sep, start);
+		if (pos == std::wstring::npos) {
+			out.push_back(s.substr(start));
+			break;
+		}
+		out.push_back(s.substr(start, pos - start));
+		start = pos + 1;
+	}
+	return out;
+}
+
+//----------------------------------------------------------------------
+// git.exe runner
+//----------------------------------------------------------------------
+
+std::wstring g_gitExe;
+bool g_gitLookedUp = false;
+
+const std::wstring &FindGitExe() noexcept {
+	if (g_gitLookedUp) return g_gitExe;
+	g_gitLookedUp = true;
+	WCHAR buf[MAX_PATH];
+	if (SearchPathW(nullptr, L"git.exe", nullptr, COUNTOF(buf), buf, nullptr) == 0) {
+		WCHAR pf[MAX_PATH];
+		if (GetEnvironmentVariableW(L"ProgramFiles", pf, COUNTOF(pf)) != 0) {
+			PathCombineW(buf, pf, L"Git\\cmd\\git.exe");
+			if (GetFileAttributesW(buf) == INVALID_FILE_ATTRIBUTES) {
+				PathCombineW(buf, pf, L"Git\\bin\\git.exe");
+			}
+			if (GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) {
+				g_gitExe = buf;
+				return g_gitExe;
+			}
+		}
+		WCHAR local[MAX_PATH];
+		if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, COUNTOF(local)) != 0) {
+			PathCombineW(buf, local, L"Programs\\Git\\cmd\\git.exe");
+			if (GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) {
+				g_gitExe = buf;
+				return g_gitExe;
+			}
+		}
+		return g_gitExe;
+	}
+	g_gitExe = buf;
+	return g_gitExe;
+}
+
+// Runs `git <args>` in `cwd`, returning stdout+stderr as UTF-8 text.
+std::string RunGit(const std::wstring &args, const std::wstring &cwd, bool *okOut = nullptr) noexcept {
+	if (okOut != nullptr) *okOut = false;
+	const std::wstring &exe = FindGitExe();
+	if (exe.empty()) return std::string();
+
+	std::wstring cmdline = L"\"" + exe + L"\" -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
+
+	SECURITY_ATTRIBUTES sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.nLength = sizeof(sa);
+	sa.bInheritHandle = TRUE;
+	HANDLE rd = nullptr, wr = nullptr;
+	if (!CreatePipe(&rd, &wr, &sa, 0)) return std::string();
+	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+	const HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		&sa, OPEN_EXISTING, 0, nullptr);
+
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	si.hStdInput = nul;
+	si.hStdOutput = wr;
+	si.hStdError = wr;
+
+	std::wstring mutableCmd = cmdline;
+	const BOOL created = CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW, nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+	CloseHandle(wr);
+	if (!created) {
+		CloseHandle(rd);
+		if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+		return std::string();
+	}
+	CloseHandle(pi.hThread);
+
+	std::string output;
+	char chunk[16384];
+	for (;;) {
+		DWORD got = 0;
+		if (!ReadFile(rd, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
+		output.append(chunk, got);
+		if (output.size() > (16u << 20)) break;	// safety cap
+	}
+	CloseHandle(rd);
+	if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+	if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) {
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 2000);
+	}
+	DWORD exitCode = 1;
+	GetExitCodeProcess(pi.hProcess, &exitCode);
+	CloseHandle(pi.hProcess);
+	if (okOut != nullptr) *okOut = (exitCode == 0);
+	return output;
+}
+
+std::wstring RunGitW(const std::wstring &args, const std::wstring &cwd, bool *okOut = nullptr) noexcept {
+	return Utf8ToWide(RunGit(args, cwd, okOut));
+}
+
+//----------------------------------------------------------------------
+// repository data
+//----------------------------------------------------------------------
+
+struct GitCommit {
+	std::wstring hash;
+	std::vector<std::wstring> parents;
+	std::wstring author;
+	long long time = 0;
+	std::wstring refs;
+	std::wstring subject;
+	int lane = 0;
+	int color = 0;
+	std::vector<int> passLanes;		// lanes continuing vertically through this row
+	std::vector<int> parentLanes;	// target lane of each parent edge
+	std::vector<int> parentColors;
+};
+
+struct StatusEntry {
+	WCHAR x = L' ';
+	WCHAR y = L' ';
+	std::wstring path;
+};
+
+enum RLineStyle {
+	RL_TITLE = 0,
+	RL_SUBJECT,
+	RL_META,
+	RL_BODY,
+	RL_STATUS_MOD,
+	RL_STATUS_ADD,
+	RL_STATUS_DEL,
+	RL_STATUS_OTHER,
+};
+
+struct RLine {
+	std::wstring text;
+	int style = RL_BODY;
+};
+
+enum DiffLineStyle {
+	DL_CTX = 0,
+	DL_ADD,
+	DL_DEL,
+	DL_HUNK,
+	DL_META,
+	DL_FILEHDR,
+};
+
+struct DiffLine {
+	std::wstring text;
+	int style = DL_CTX;
+};
+
+HWND g_hwnd = nullptr;
+HWND g_sbLeft = nullptr;
+HWND g_sbRight = nullptr;
+bool g_visible = false;
+
+std::wstring g_repoRoot;
+std::wstring g_branch;
+std::wstring g_error;		// non-empty: show centered message
+std::vector<GitCommit> g_commits;
+std::vector<StatusEntry> g_status;
+int g_maxLane = 0;
+int g_leftW = 0;
+
+// selection: row 0 = working tree, row i+1 = commits[i]
+int g_selRow = 0;
+std::wstring g_selHash;		// commit hash when a commit row is selected
+
+std::vector<RLine> g_headLines;		// wrapped details lines (UI font)
+std::vector<DiffLine> g_diffLines;	// diff lines (mono font)
+
+int g_leftScroll = 0;
+int g_rightScroll = 0;
+int g_splitX = 0;
+int g_listTop = 0;
+int g_diffTop = 0;
+int g_diffH = 0;
+bool g_draggingSplit = false;
+int g_dragOffset = 0;
+
+// layout rects (client coords)
+RECT g_rcRefresh = { 0, 0, 0, 0 };
+RECT g_rcLeftList = { 0, 0, 0, 0 };
+RECT g_rcRightHead = { 0, 0, 0, 0 };
+RECT g_rcRightDiff = { 0, 0, 0, 0 };
+
+//----------------------------------------------------------------------
+// fonts / palette
+//----------------------------------------------------------------------
+
+struct GitFonts {
+	UINT dpi = 0;
+	HFONT ui = nullptr;
+	HFONT bold = nullptr;
+	HFONT smallFont = nullptr;
+	HFONT mono = nullptr;
+	HFONT monoBold = nullptr;
+	int hUI = 14, hSmall = 12, hMono = 13;
+};
+
+GitFonts g_fonts;
+HDC g_measureDC = nullptr;
+
+HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
+	return CreateFontW(-Scale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+		DEFAULT_PITCH | FF_DONTCARE, face);
+}
+
+int FontHeight(HDC dc, HFONT font) noexcept {
+	const HGDIOBJ old = SelectObject(dc, font);
+	TEXTMETRICW tm;
+	GetTextMetricsW(dc, &tm);
+	SelectObject(dc, old);
+	return tm.tmHeight + tm.tmExternalLeading;
+}
+
+void DestroyFonts() noexcept {
+	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.mono, &g_fonts.monoBold }) {
+		if (*f != nullptr) {
+			DeleteObject(*f);
+			*f = nullptr;
+		}
+	}
+	g_fonts.dpi = 0;
+}
+
+void EnsureFonts() noexcept {
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	DestroyFonts();
+	if (g_measureDC == nullptr) g_measureDC = CreateCompatibleDC(nullptr);
+	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
+	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
+	g_fonts.smallFont = MakeFont(11, false, L"Segoe UI");
+	g_fonts.mono = MakeFont(12, false, L"Consolas");
+	g_fonts.monoBold = MakeFont(12, true, L"Consolas");
+	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.hUI = FontHeight(g_measureDC, g_fonts.ui);
+	g_fonts.hSmall = FontHeight(g_measureDC, g_fonts.smallFont);
+	g_fonts.hMono = FontHeight(g_measureDC, g_fonts.mono);
+}
+
+struct Palette {
+	COLORREF bg, panel, head, border, text, muted, accent, accentText, selection, hover;
+	COLORREF add, del, hunk, addBg, delBg, badgeBg, badgeText;
+	COLORREF lanes[10];
+};
+
+Palette GetPalette() noexcept {
+	const bool dark = DarkMode_IsActive() != 0;
+	Palette p = {};
+	if (dark) {
+		p.bg = RGB(30, 30, 32);
+		p.panel = RGB(37, 37, 40);
+		p.head = RGB(43, 43, 47);
+		p.border = RGB(62, 62, 66);
+		p.text = RGB(220, 220, 224);
+		p.muted = RGB(145, 145, 152);
+		p.accent = RGB(64, 140, 220);
+		p.accentText = RGB(255, 255, 255);
+		p.selection = RGB(52, 78, 112);
+		p.hover = RGB(50, 50, 55);
+		p.add = RGB(110, 200, 125);
+		p.del = RGB(235, 110, 110);
+		p.hunk = RGB(110, 160, 225);
+		p.addBg = RGB(34, 58, 40);
+		p.delBg = RGB(66, 38, 40);
+		p.badgeBg = RGB(58, 82, 112);
+		p.badgeText = RGB(205, 228, 255);
+		const COLORREF lanes[10] = {
+			RGB(88, 166, 255), RGB(247, 129, 102), RGB(63, 185, 80), RGB(210, 153, 34), RGB(188, 140, 255),
+			RGB(57, 197, 207), RGB(219, 97, 162), RGB(227, 179, 65), RGB(126, 231, 135), RGB(121, 192, 255),
+		};
+		for (int i = 0; i < 10; ++i) p.lanes[i] = lanes[i];
+	} else {
+		p.bg = RGB(250, 250, 250);
+		p.panel = RGB(243, 243, 245);
+		p.head = RGB(238, 238, 241);
+		p.border = RGB(212, 212, 216);
+		p.text = RGB(30, 30, 32);
+		p.muted = RGB(108, 108, 114);
+		p.accent = RGB(0, 122, 204);
+		p.accentText = RGB(255, 255, 255);
+		p.selection = RGB(204, 228, 250);
+		p.hover = RGB(234, 234, 238);
+		p.add = RGB(22, 130, 60);
+		p.del = RGB(190, 45, 45);
+		p.hunk = RGB(0, 105, 180);
+		p.addBg = RGB(226, 245, 230);
+		p.delBg = RGB(252, 228, 228);
+		p.badgeBg = RGB(214, 231, 248);
+		p.badgeText = RGB(18, 62, 108);
+		const COLORREF lanes[10] = {
+			RGB(9, 105, 218), RGB(207, 34, 46), RGB(26, 127, 55), RGB(154, 103, 0), RGB(130, 80, 223),
+			RGB(27, 124, 131), RGB(191, 57, 137), RGB(149, 56, 0), RGB(17, 99, 41), RGB(5, 80, 174),
+		};
+		for (int i = 0; i < 10; ++i) p.lanes[i] = lanes[i];
+	}
+	return p;
+}
+
+//----------------------------------------------------------------------
+// data loading
+//----------------------------------------------------------------------
+
+std::wstring FindStartDir() noexcept {
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && *ws != L'\0' && GetFileAttributesW(ws) != INVALID_FILE_ATTRIBUTES) {
+		return ws;
+	}
+	LPCWSTR cur = TabBridgeCurrentFile();
+	if (cur != nullptr && *cur != L'\0') {
+		std::wstring dir = cur;
+		const size_t slash = dir.find_last_of(L"\\/");
+		if (slash != std::wstring::npos) return dir.substr(0, slash);
+	}
+	WCHAR cwd[MAX_PATH];
+	if (GetCurrentDirectoryW(COUNTOF(cwd), cwd) != 0) return cwd;
+	return std::wstring();
+}
+
+void BuildGraph() noexcept {
+	const size_t n = g_commits.size();
+	if (n == 0) {
+		g_maxLane = 0;
+		return;
+	}
+	// hash set of commits present in the list (parents outside are ignored)
+	std::vector<const std::wstring *> known;
+	known.reserve(n);
+	for (const GitCommit &c : g_commits) known.push_back(&c.hash);
+	auto isKnown = [&](const std::wstring &h) {
+		for (const std::wstring *k : known) {
+			if (*k == h) return true;
+		}
+		return false;
+	};
+
+	std::vector<std::wstring> laneHead;
+	std::vector<int> laneColor;
+	int nextColor = 0;
+	auto allocColor = [&]() {
+		const int c = nextColor % 10;
+		++nextColor;
+		return c;
+	};
+
+	int maxLane = 0;
+	for (size_t i = 0; i < n; ++i) {
+		GitCommit &c = g_commits[i];
+		std::vector<std::wstring> parents;
+		for (const std::wstring &p : c.parents) {
+			if (isKnown(p)) parents.push_back(p);
+		}
+
+		int lane = -1;
+		for (size_t l = 0; l < laneHead.size(); ++l) {
+			if (laneHead[l] == c.hash) {
+				lane = static_cast<int>(l);
+				break;
+			}
+		}
+		if (lane < 0) {
+			for (size_t l = 0; l < laneHead.size(); ++l) {
+				if (laneHead[l].empty()) {
+					lane = static_cast<int>(l);
+					break;
+				}
+			}
+			if (lane < 0) {
+				lane = static_cast<int>(laneHead.size());
+				laneHead.emplace_back();
+				laneColor.push_back(allocColor());
+			} else {
+				laneColor[static_cast<size_t>(lane)] = allocColor();
+			}
+		}
+		if (laneColor.size() < laneHead.size()) laneColor.resize(laneHead.size(), 0);
+		c.lane = lane;
+		c.color = laneColor[static_cast<size_t>(lane)];
+
+		// lanes that continue through this row
+		c.passLanes.clear();
+		for (size_t l = 0; l < laneHead.size(); ++l) {
+			if (static_cast<int>(l) != lane && !laneHead[l].empty()) {
+				c.passLanes.push_back(static_cast<int>(l));
+			}
+		}
+
+		// place parents: first parent reuses own lane unless another lane already awaits it
+		laneHead[static_cast<size_t>(lane)].clear();
+		c.parentLanes.clear();
+		c.parentColors.clear();
+		for (size_t k = 0; k < parents.size(); ++k) {
+			const std::wstring &p = parents[k];
+			int target = -1;
+			for (size_t l = 0; l < laneHead.size(); ++l) {
+				if (laneHead[l] == p) {
+					target = static_cast<int>(l);
+					break;
+				}
+			}
+			if (target < 0) {
+				if (k == 0) {
+					target = lane;
+					laneHead[static_cast<size_t>(target)] = p;
+				} else {
+					for (size_t l = 0; l < laneHead.size(); ++l) {
+						if (laneHead[l].empty()) {
+							target = static_cast<int>(l);
+							break;
+						}
+					}
+					if (target < 0) {
+						target = static_cast<int>(laneHead.size());
+						laneHead.emplace_back();
+						laneColor.push_back(allocColor());
+					} else {
+						laneColor[static_cast<size_t>(target)] = allocColor();
+					}
+					laneHead[static_cast<size_t>(target)] = p;
+				}
+			}
+			c.parentLanes.push_back(target);
+			c.parentColors.push_back(laneColor[static_cast<size_t>(target)]);
+			maxLane = std::max(maxLane, target);
+		}
+		maxLane = std::max(maxLane, lane);
+	}
+	g_maxLane = std::min(maxLane + 1, 14);
+}
+
+void ClassifyDiffLine(const std::wstring &line, int &style) noexcept {
+	if (line.rfind(L"diff --git", 0) == 0 || line.rfind(L"index ", 0) == 0
+		|| line.rfind(L"new file", 0) == 0 || line.rfind(L"deleted file", 0) == 0
+		|| line.rfind(L"old mode", 0) == 0 || line.rfind(L"new mode", 0) == 0
+		|| line.rfind(L"similarity index", 0) == 0 || line.rfind(L"rename ", 0) == 0
+		|| line.rfind(L"Binary files", 0) == 0) {
+		style = DL_META;
+	} else if (line.rfind(L"@@", 0) == 0) {
+		style = DL_HUNK;
+	} else if (line.rfind(L"+++", 0) == 0 || line.rfind(L"---", 0) == 0) {
+		style = DL_FILEHDR;
+	} else if (!line.empty() && line[0] == L'+') {
+		style = DL_ADD;
+	} else if (!line.empty() && line[0] == L'-') {
+		style = DL_DEL;
+	} else {
+		style = DL_CTX;
+	}
+}
+
+void AppendDiffLines(const std::wstring &diffText) noexcept {
+	static const size_t kMaxLines = 20000;
+	size_t start = 0;
+	while (start <= diffText.size()) {
+		size_t end = diffText.find(L'\n', start);
+		if (end == std::wstring::npos) end = diffText.size();
+		std::wstring line = diffText.substr(start, end - start);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		if (!line.empty() || end < diffText.size()) {
+			DiffLine dl;
+			dl.text = std::move(line);
+			ClassifyDiffLine(dl.text, dl.style);
+			g_diffLines.push_back(std::move(dl));
+		}
+		if (g_diffLines.size() >= kMaxLines) {
+			DiffLine more;
+			more.text = U(L"[... diff truncated ...]", L"[... 差异过长，已截断 ...]");
+			more.style = DL_META;
+			g_diffLines.push_back(std::move(more));
+			break;
+		}
+		if (end == diffText.size()) break;
+		start = end + 1;
+	}
+}
+
+void AppendUntrackedDiff(const std::wstring &rel) noexcept {
+	// only synthesize for small text files
+	std::wstring full = g_repoRoot + L"\\" + rel;
+	for (WCHAR &ch : full) {
+		if (ch == L'/') ch = L'\\';
+	}
+	HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return;
+	LARGE_INTEGER size;
+	size.QuadPart = 0;
+	GetFileSizeEx(h, &size);
+	if (size.QuadPart <= 0 || size.QuadPart > (256 * 1024)) {
+		CloseHandle(h);
+		return;
+	}
+	std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+	DWORD got = 0;
+	const BOOL ok = ReadFile(h, &bytes[0], static_cast<DWORD>(bytes.size()), &got, nullptr);
+	CloseHandle(h);
+	if (!ok || got == 0) return;
+	bytes.resize(got);
+	if (memchr(bytes.data(), '\0', bytes.size()) != nullptr) return;	// binary
+	std::wstring text = Utf8ToWide(bytes);
+
+	auto addLine = [&](const std::wstring &t, int style) {
+		DiffLine dl;
+		dl.text = t;
+		dl.style = style;
+		g_diffLines.push_back(std::move(dl));
+	};
+	std::wstring quoted = rel;
+	for (WCHAR &ch : quoted) {
+		if (ch == L'\\') ch = L'/';
+	}
+	addLine(L"diff --git a/" + quoted + L" b/" + quoted, DL_META);
+	addLine(L"new file mode 100644", DL_META);
+	addLine(L"--- /dev/null", DL_FILEHDR);
+	addLine(L"+++ b/" + quoted, DL_FILEHDR);
+	const size_t lineCount = static_cast<size_t>(std::count(text.begin(), text.end(), L'\n'))
+		+ ((!text.empty() && text.back() != L'\n') ? 1 : 0);
+	WCHAR hunk[64];
+	swprintf_s(hunk, COUNTOF(hunk), L"@@ -0,0 +1,%zu @@", lineCount);
+	addLine(hunk, DL_HUNK);
+	for (const std::wstring &line : Split(text, L'\n')) {
+		std::wstring t = line;
+		if (!t.empty() && t.back() == L'\r') t.pop_back();
+		addLine(L"+" + t, DL_ADD);
+	}
+}
+
+int WrapHeadText(const std::wstring &text, int style, int maxW, std::vector<RLine> &out) noexcept {
+	if (text.empty()) return 0;
+	HFONT font = (style == RL_TITLE || style == RL_SUBJECT) ? g_fonts.bold : g_fonts.ui;
+	const HGDIOBJ old = SelectObject(g_measureDC, font);
+	int added = 0;
+
+	std::wstring line;
+	for (size_t i = 0; i < text.size(); ++i) {
+		const WCHAR ch = text[i] == L'\t' ? L' ' : text[i];
+		if (ch == L'\n') {
+			RLine rl;
+			rl.text = line;
+			rl.style = style;
+			out.push_back(std::move(rl));
+			line.clear();
+			++added;
+			continue;
+		}
+		std::wstring cand = line;
+		cand.push_back(ch);
+		SIZE sz;
+		GetTextExtentPoint32W(g_measureDC, cand.c_str(), static_cast<int>(cand.size()), &sz);
+		if (sz.cx > maxW && !line.empty()) {
+			// wrap at last space when possible
+			const size_t sp = line.rfind(L' ');
+			if (sp != std::wstring::npos && sp > 0) {
+				RLine rl;
+				rl.text = line.substr(0, sp);
+				rl.style = style;
+				out.push_back(std::move(rl));
+				line = line.substr(sp + 1);
+				line.push_back(ch);
+				++added;
+				continue;
+			}
+			RLine rl;
+			rl.text = line;
+			rl.style = style;
+			out.push_back(std::move(rl));
+			line.clear();
+			line.push_back(ch);
+			++added;
+			continue;
+		}
+		line.push_back(ch);
+	}
+	if (!line.empty()) {
+		RLine rl;
+		rl.text = line;
+		rl.style = style;
+		out.push_back(std::move(rl));
+		++added;
+	}
+	SelectObject(g_measureDC, old);
+	return added;
+}
+
+int HeadTextWidth() noexcept {
+	EnsureFonts();
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int rightW = rc.right - g_splitX;
+	return std::max(rightW - Scale(28), Scale(80));
+}
+
+// raw (unwrapped) head text is kept here between layout passes
+std::vector<RLine> g_headRaw;
+
+void RewrapHead() noexcept {
+	if (g_hwnd == nullptr) return;
+	EnsureFonts();
+	const int maxW = HeadTextWidth();
+	g_headLines.clear();
+	for (const RLine &rl : g_headRaw) {
+		if (rl.text.empty()) {
+			g_headLines.push_back(rl);
+			continue;
+		}
+		WrapHeadText(rl.text, rl.style, maxW, g_headLines);
+	}
+}
+
+void LoadHeadRawForWorktree() noexcept {
+	g_headRaw.clear();
+	RLine title;
+	title.text = U(L"Working tree changes", L"工作区改动");
+	title.style = RL_TITLE;
+	g_headRaw.push_back(title);
+	RLine meta;
+	meta.text = (g_branch.empty() ? U(L"(detached HEAD)", L"（游离 HEAD）") : g_branch);
+	for (const StatusEntry &s : g_status) {
+		RLine rl;
+		std::wstring marks;
+		marks.push_back(s.x);
+		marks.push_back(s.y);
+		rl.text = L"  " + Trim(marks) + L"  " + s.path;
+		const WCHAR c = (s.x != L' ' && s.x != L'?') ? s.x : s.y;
+		rl.style = (c == L'A') ? RL_STATUS_ADD : (c == L'D' ? RL_STATUS_DEL : (c == L'?' ? RL_STATUS_OTHER : RL_STATUS_MOD));
+		g_headRaw.push_back(std::move(rl));
+	}
+	RLine branch;
+	branch.text = U(L"branch: ", L"分支：") + meta.text;
+	branch.style = RL_META;
+	g_headRaw.insert(g_headRaw.begin() + 1, std::move(branch));
+}
+
+void LoadDetailsForSelection() noexcept {
+	g_headRaw.clear();
+	g_diffLines.clear();
+	if (!g_error.empty()) {
+		RewrapHead();
+		return;
+	}
+	if (g_selRow <= 0 || g_selRow > static_cast<int>(g_commits.size())) {
+		// working tree
+		LoadHeadRawForWorktree();
+		bool ok = false;
+		std::wstring diff = RunGitW(L"diff --no-color HEAD --", g_repoRoot, &ok);
+		if (!ok) {
+			diff = RunGitW(L"diff --no-color --cached --", g_repoRoot);
+			diff += RunGitW(L"diff --no-color --", g_repoRoot);
+		}
+		AppendDiffLines(diff);
+		for (const StatusEntry &s : g_status) {
+			if (s.x == L'?' && s.y == L'?') AppendUntrackedDiff(s.path);
+		}
+		if (g_diffLines.empty()) {
+			DiffLine none;
+			none.text = U(L"(no uncommitted changes)", L"（没有未提交的改动）");
+			none.style = DL_META;
+			g_diffLines.push_back(std::move(none));
+		}
+		RewrapHead();
+		return;
+	}
+	const GitCommit &c = g_commits[static_cast<size_t>(g_selRow - 1)];
+	RLine title;
+	title.text = c.subject;
+	title.style = RL_TITLE;
+	g_headRaw.push_back(title);
+	RLine meta;
+	meta.text = c.author + L"  ·  " + c.hash.substr(0, 8);
+	meta.style = RL_META;
+	g_headRaw.push_back(meta);
+	if (!c.refs.empty()) {
+		RLine refs;
+		refs.text = c.refs;
+		refs.style = RL_META;
+		g_headRaw.push_back(refs);
+	}
+	bool ok = false;
+	const std::wstring details = RunGitW(
+		L"show -s --no-color --format=%ct%x1f%b --date=unix " + c.hash, g_repoRoot, &ok);
+	if (ok && !details.empty()) {
+		const std::vector<std::wstring> fields = Split(details, L'\x1f');
+		if (fields.size() >= 2) {
+			WCHAR dateBuf[64] = L"";
+			const long long t = _wtoi64(Trim(fields[0]).c_str());
+			time_t tt = static_cast<time_t>(t);
+			struct tm lt;
+			if (localtime_s(&lt, &tt) == 0) {
+				swprintf_s(dateBuf, COUNTOF(dateBuf), L"%04d-%02d-%02d %02d:%02d",
+					lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+			}
+			RLine dateLine;
+			dateLine.text = dateBuf;
+			dateLine.style = RL_META;
+			g_headRaw.insert(g_headRaw.begin() + 2, std::move(dateLine));
+			std::wstring body = fields[1];
+			while (!body.empty() && (body.back() == L'\n' || body.back() == L'\r')) body.pop_back();
+			if (!Trim(body).empty()) {
+				for (const std::wstring &line : Split(body, L'\n')) {
+					RLine rl;
+					rl.text = line;
+					rl.style = RL_BODY;
+					g_headRaw.push_back(std::move(rl));
+				}
+			}
+		}
+	}
+	std::wstring diff = RunGitW(L"show --no-color --patch --find-renames --format= -U3 " + c.hash, g_repoRoot, &ok);
+	AppendDiffLines(diff);
+	if (g_diffLines.empty()) {
+		DiffLine none;
+		none.text = U(L"(empty commit)", L"（空提交）");
+		none.style = DL_META;
+		g_diffLines.push_back(std::move(none));
+	}
+	RewrapHead();
+}
+
+void RefreshRepo(bool keepSelection) noexcept {
+	EnsureFonts();
+	if (!keepSelection) {
+		g_selRow = 0;
+		g_selHash.clear();
+	}
+	g_leftScroll = 0;
+	g_rightScroll = 0;
+	g_commits.clear();
+	g_status.clear();
+	g_branch.clear();
+	g_repoRoot.clear();
+	g_error.clear();
+
+	const std::wstring &gitExe = FindGitExe();
+	if (gitExe.empty()) {
+		g_error = U(L"git.exe was not found on PATH.", L"未在 PATH 中找到 git.exe。");
+		LoadDetailsForSelection();
+		return;
+	}
+	const std::wstring startDir = FindStartDir();
+	bool ok = false;
+	std::wstring root = RunGitW(L"rev-parse --show-toplevel", startDir, &ok);
+	root = Trim(root);
+	if (!ok || root.empty()) {
+		g_error = U(L"The workspace is not a Git repository.", L"当前工作区不是 Git 仓库。");
+		LoadDetailsForSelection();
+		return;
+	}
+	g_repoRoot = root;
+
+	std::wstring branch = Trim(RunGitW(L"symbolic-ref --short HEAD", g_repoRoot));
+	if (branch.empty()) {
+		branch = Trim(RunGitW(L"rev-parse --abbrev-ref HEAD", g_repoRoot));
+	}
+	if (branch == L"HEAD") branch.clear();
+	g_branch = branch;
+
+	// commits
+	std::wstring log = RunGitW(
+		L"log --all --date-order --max-count=400 --pretty=format:%x1e%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s",
+		g_repoRoot, &ok);
+	if (ok && !log.empty()) {
+		// records are separated by 0x1e; fields by 0x1f
+		std::vector<std::wstring> records = Split(log, L'\x1e');
+		for (const std::wstring &rec : records) {
+			std::wstring r = rec;
+			while (!r.empty() && (r.front() == L'\n' || r.front() == L'\r')) r.erase(0, 1);
+			if (r.empty()) continue;
+			const std::vector<std::wstring> f = Split(r, L'\x1f');
+			if (f.size() < 6) continue;
+			GitCommit c;
+			c.hash = f[0];
+			for (const std::wstring &p : Split(f[1], L' ')) {
+				if (!p.empty()) c.parents.push_back(p);
+			}
+			c.author = f[2];
+			c.time = _wtoi64(f[3].c_str());
+			c.refs = f[4];
+			c.subject = f[5];
+			while (!c.subject.empty() && (c.subject.back() == L'\n' || c.subject.back() == L'\r')) c.subject.pop_back();
+			g_commits.push_back(std::move(c));
+		}
+	}
+	BuildGraph();
+
+	// working tree status
+	std::wstring st = RunGitW(L"status --porcelain=v1 -uall", g_repoRoot, &ok);
+	if (ok && !st.empty()) {
+		for (const std::wstring &raw : Split(st, L'\n')) {
+			std::wstring line = raw;
+			if (!line.empty() && line.back() == L'\r') line.pop_back();
+			if (line.size() < 4) continue;
+			StatusEntry e;
+			e.x = line[0];
+			e.y = line[1];
+			std::wstring path = line.substr(3);
+			const size_t arrow = path.rfind(L" -> ");
+			if (arrow != std::wstring::npos) path = path.substr(arrow + 4);
+			if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') {
+				path = path.substr(1, path.size() - 2);
+			}
+			e.path = path;
+			if (g_status.size() < 500) g_status.push_back(std::move(e));
+		}
+	}
+
+	// keep the selected commit when it still exists
+	g_selRow = 0;
+	if (keepSelection && !g_selHash.empty()) {
+		for (size_t i = 0; i < g_commits.size(); ++i) {
+			if (g_commits[i].hash == g_selHash) {
+				g_selRow = static_cast<int>(i) + 1;
+				break;
+			}
+		}
+	}
+	LoadDetailsForSelection();
+}
+
+//----------------------------------------------------------------------
+// geometry
+//----------------------------------------------------------------------
+
+int TopBarHeight() noexcept {
+	return Scale(36);
+}
+
+int RowHeight() noexcept {
+	return Scale(28);
+}
+
+int LaneWidth() noexcept {
+	return Scale(11);
+}
+
+int LeftContentHeight() noexcept {
+	const int rows = 1 + static_cast<int>(g_commits.size());
+	return rows * RowHeight() + Scale(8);
+}
+
+int GraphWidth() noexcept {
+	return (std::max(g_maxLane, 1) + 1) * LaneWidth();
+}
+
+int HeadHeight() noexcept {
+	if (g_headLines.empty()) return Scale(20);
+	int h = 0;
+	for (const RLine &rl : g_headLines) {
+		if (rl.style == RL_TITLE) h += g_fonts.hUI + Scale(4);
+		else if (rl.style == RL_META) h += g_fonts.hSmall + Scale(1);
+		else h += g_fonts.hUI;
+	}
+	return std::min(h + Scale(16), Scale(260));
+}
+
+void UpdateScrollbars() noexcept;
+
+void Layout() noexcept {
+	if (g_hwnd == nullptr) return;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int w = rc.right;
+	const int h = rc.bottom;
+	const int top = TopBarHeight();
+	if (g_leftW <= 0) g_leftW = std::max(Scale(260), std::min(Scale(560), w * 46 / 100));
+	g_leftW = std::max(Scale(180), std::min(g_leftW, std::max(Scale(180), w - Scale(240))));
+	const int sbW = GetSystemMetrics(SM_CXVSCROLL);
+	g_splitX = g_leftW;
+	g_listTop = top;
+	g_rcLeftList = { 0, top, g_splitX - sbW, h };
+	g_rcRefresh = { w - Scale(84), (top - Scale(26)) / 2, w - Scale(10), (top - Scale(26)) / 2 + Scale(26) };
+
+	const int rightX = g_splitX;
+	g_rcRightHead = { rightX, top, w - sbW, top + HeadHeight() };
+	g_diffTop = g_rcRightHead.bottom + 1;
+	g_diffH = std::max(0, h - g_diffTop);
+	g_rcRightDiff = { rightX, g_diffTop, w - sbW, h };
+
+	SetWindowPos(g_sbLeft, nullptr, g_splitX - sbW, top, sbW, std::max(0, h - top),
+		SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(g_sbRight, nullptr, w - sbW, g_diffTop, sbW, g_diffH,
+		SWP_NOZORDER | SWP_NOACTIVATE);
+	RewrapHead();
+	UpdateScrollbars();
+}
+
+void UpdateScrollbars() noexcept {
+	if (g_hwnd == nullptr) return;
+	const int rowH = RowHeight();
+	const int leftPage = std::max(1, static_cast<int>(g_rcLeftList.bottom - g_rcLeftList.top));
+	const int leftMax = std::max(0, LeftContentHeight() - leftPage);
+	g_leftScroll = std::max(0, std::min(g_leftScroll, leftMax));
+	SCROLLINFO si;
+	memset(&si, 0, sizeof(si));
+	si.cbSize = sizeof(si);
+	si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+	si.nMin = 0;
+	si.nMax = LeftContentHeight();
+	si.nPage = static_cast<UINT>(leftPage);
+	si.nPos = g_leftScroll / std::max(1, rowH) * rowH;
+	SetScrollInfo(g_sbLeft, SB_CTL, &si, TRUE);
+
+	const int lineH = g_fonts.hMono;
+	const int rightPage = std::max(1, g_diffH);
+	const int rightMax = std::max(0, static_cast<int>(g_diffLines.size()) * lineH - rightPage);
+	g_rightScroll = std::max(0, std::min(g_rightScroll, rightMax));
+	si.nMin = 0;
+	si.nMax = static_cast<int>(g_diffLines.size()) * lineH;
+	si.nPage = static_cast<UINT>(rightPage);
+	si.nPos = g_rightScroll;
+	SetScrollInfo(g_sbRight, SB_CTL, &si, TRUE);
+}
+
+void EnsureSelectionVisible() noexcept {
+	if (g_selRow < 0) return;
+	const int rowH = RowHeight();
+	const int y = g_selRow * rowH;
+	const int viewH = g_rcLeftList.bottom - g_rcLeftList.top;
+	if (y < g_leftScroll) g_leftScroll = y;
+	else if (y + rowH > g_leftScroll + viewH) g_leftScroll = y + rowH - viewH;
+	if (g_leftScroll < 0) g_leftScroll = 0;
+}
+
+//----------------------------------------------------------------------
+// painting
+//----------------------------------------------------------------------
+
+void FillRectColor(HDC dc, const RECT &r, COLORREF color) noexcept {
+	const HBRUSH br = CreateSolidBrush(color);
+	FillRect(dc, &r, br);
+	DeleteObject(br);
+}
+
+void DrawTextAt(HDC dc, HFONT font, COLORREF color, const RECT &clip, int x, int y,
+	const std::wstring &text, UINT flags = 0) noexcept {
+	if (text.empty()) return;
+	const HGDIOBJ oldFont = SelectObject(dc, font);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, color);
+	RECT r = clip;
+	UINT f = flags | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
+	if ((f & (DT_CENTER | DT_RIGHT)) == 0) {
+		r.left = x;
+		f |= DT_LEFT;
+	}
+	r.top = y;
+	DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &r, f);
+	SelectObject(dc, oldFont);
+}
+
+void DrawCommitGraphRow(HDC dc, const GitCommit &c, int rowTop, int rowH, int graphX, const Palette &pal) noexcept {
+	const int laneW = LaneWidth();
+	const int yc = rowTop + rowH / 2;
+	const int yTop = rowTop;
+	const int yBot = rowTop + rowH;
+	auto lx = [&](int lane) { return graphX + lane * laneW + laneW / 2; };
+
+	// pass-through lanes
+	for (int lane : c.passLanes) {
+		if (lane >= 14) continue;
+		const HPEN pen = CreatePen(PS_SOLID, Scale(2), pal.lanes[lane % 10]);
+		const HGDIOBJ oldPen = SelectObject(dc, pen);
+		MoveToEx(dc, lx(lane), yTop, nullptr);
+		LineTo(dc, lx(lane), yBot);
+		SelectObject(dc, oldPen);
+		DeleteObject(pen);
+	}
+	// edges to parents
+	for (size_t i = 0; i < c.parentLanes.size(); ++i) {
+		const int target = c.parentLanes[i];
+		if (target >= 14) continue;
+		const COLORREF col = pal.lanes[c.parentColors[i] % 10];
+		const HPEN pen = CreatePen(PS_SOLID, Scale(2), col);
+		const HGDIOBJ oldPen = SelectObject(dc, pen);
+		const int x0 = lx(c.lane), x1 = lx(target);
+		if (x1 == x0) {
+			MoveToEx(dc, x0, yc, nullptr);
+			LineTo(dc, x0, yBot);
+		} else {
+			// smooth S-curve from (x0, yc) to (x1, yBot)
+			POINT pts[9];
+			for (int k = 0; k <= 8; ++k) {
+				const double t = k / 8.0;
+				const double u = 1.0 - t;
+				const double p0 = u * u * u, p1 = 3 * u * u * t, p2 = 3 * u * t * t, p3 = t * t * t;
+				const double cx0 = x0, cy0 = yc;
+				const double cx1 = x0, cy1 = yc + (yBot - yc) / 2.0;
+				const double cx2 = x1, cy2 = yBot - (yBot - yc) / 2.0;
+				const double cx3 = x1, cy3 = yBot;
+				pts[k].x = static_cast<LONG>(p0 * cx0 + p1 * cx1 + p2 * cx2 + p3 * cx3);
+				pts[k].y = static_cast<LONG>(p0 * cy0 + p1 * cy1 + p2 * cy2 + p3 * cy3);
+			}
+			Polyline(dc, pts, 9);
+		}
+		SelectObject(dc, oldPen);
+		DeleteObject(pen);
+	}
+	// node
+	const int r = Scale(4);
+	const COLORREF col = pal.lanes[c.color % 10];
+	const HPEN pen = CreatePen(PS_SOLID, Scale(2), col);
+	const HBRUSH br = CreateSolidBrush(pal.bg);
+	const HGDIOBJ oldPen = SelectObject(dc, pen);
+	const HGDIOBJ oldBr = SelectObject(dc, br);
+	Ellipse(dc, lx(c.lane) - r, yc - r, lx(c.lane) + r, yc + r);
+	SelectObject(dc, oldBr);
+	SelectObject(dc, oldPen);
+	DeleteObject(br);
+	DeleteObject(pen);
+}
+
+void DrawRefBadges(HDC dc, const std::wstring &refs, const RECT &clip, int &x, int y, int rowH, const Palette &pal) noexcept {
+	if (refs.empty()) return;
+	const HGDIOBJ oldFont = SelectObject(dc, g_fonts.smallFont);
+	SetBkMode(dc, TRANSPARENT);
+	for (const std::wstring &raw : Split(refs, L',')) {
+		std::wstring name = Trim(raw);
+		if (name.empty()) continue;
+		bool isHead = false;
+		if (name.rfind(L"HEAD -> ", 0) == 0) {
+			name = name.substr(8);
+			isHead = true;
+		} else if (name == L"HEAD") {
+			isHead = true;
+		}
+		bool isTag = false;
+		if (name.rfind(L"tag: ", 0) == 0) {
+			name = name.substr(5);
+			isTag = true;
+		}
+		SIZE sz;
+		GetTextExtentPoint32W(dc, name.c_str(), static_cast<int>(name.size()), &sz);
+		const int pad = Scale(5);
+		const int badgeW = sz.cx + pad * 2;
+		const int badgeH = g_fonts.hSmall + Scale(2);
+		if (x + badgeW > clip.right - Scale(6)) break;
+		RECT brc = { x, y + (rowH - badgeH) / 2, x + badgeW, y + (rowH + badgeH) / 2 };
+		const COLORREF bg = isHead ? pal.accent : (isTag ? RGB(180, 130, 40) : pal.badgeBg);
+		const COLORREF fg = isHead ? pal.accentText : (isTag ? RGB(255, 255, 255) : pal.badgeText);
+		const HBRUSH br = CreateSolidBrush(bg);
+		FillRect(dc, &brc, br);
+		DeleteObject(br);
+		SetTextColor(dc, fg);
+		RECT tr = brc;
+		DrawTextW(dc, name.c_str(), static_cast<int>(name.size()), &tr,
+			DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		x += badgeW + Scale(4);
+	}
+	SelectObject(dc, oldFont);
+}
+
+std::wstring FormatShortDate(long long t) noexcept {
+	time_t tt = static_cast<time_t>(t);
+	struct tm lt;
+	WCHAR buf[32] = L"";
+	if (localtime_s(&lt, &tt) == 0) {
+		swprintf_s(buf, COUNTOF(buf), L"%02d-%02d %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+	}
+	return buf;
+}
+
+void Paint(HDC hdc) noexcept {
+	EnsureFonts();
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int w = rc.right;
+	const int h = rc.bottom;
+	const Palette pal = GetPalette();
+
+	HDC mem = CreateCompatibleDC(hdc);
+	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+	const HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+	FillRectColor(mem, rc, pal.bg);
+
+	// ---- top bar ----
+	const int topH = TopBarHeight();
+	RECT bar = { 0, 0, w, topH };
+	FillRectColor(mem, bar, pal.head);
+	{
+		std::wstring title = U(L"Git Graph", L"Git 图谱");
+		RECT tr = { Scale(10), 0, w - Scale(100), topH };
+		DrawTextAt(mem, g_fonts.bold, pal.text, tr, tr.left, (topH - g_fonts.hUI) / 2, title);
+		if (!g_repoRoot.empty()) {
+			std::wstring branch = g_branch.empty() ? U(L"(detached)", L"（游离）") : g_branch;
+			WCHAR info[256];
+			swprintf_s(info, COUNTOF(info),
+				U(L"  ·  %s  ·  %s  ·  %d commits  ·  %d changes",
+				  L"  ·  %s  ·  %s  ·  %d 个提交  ·  %d 处改动").c_str(),
+				PathFindFileNameW(g_repoRoot.c_str()), branch.c_str(),
+				static_cast<int>(g_commits.size()), static_cast<int>(g_status.size()));
+			RECT ir = { Scale(100), 0, w - Scale(100), topH };
+			DrawTextAt(mem, g_fonts.smallFont, pal.muted, ir, ir.left, (topH - g_fonts.hSmall) / 2, info,
+				DT_END_ELLIPSIS);
+		}
+		// refresh button
+		const HBRUSH brBtn = CreateSolidBrush(pal.panel);
+		const HPEN penBtn = CreatePen(PS_SOLID, 1, pal.border);
+		const HGDIOBJ oldBr = SelectObject(mem, brBtn);
+		const HGDIOBJ oldPen = SelectObject(mem, penBtn);
+		RoundRect(mem, g_rcRefresh.left, g_rcRefresh.top, g_rcRefresh.right, g_rcRefresh.bottom, Scale(6), Scale(6));
+		SelectObject(mem, oldBr);
+		SelectObject(mem, oldPen);
+		DeleteObject(brBtn);
+		DeleteObject(penBtn);
+		RECT rr = g_rcRefresh;
+		DrawTextAt(mem, g_fonts.smallFont, pal.text, rr, rr.left + Scale(8), rr.top + (rr.bottom - rr.top - g_fonts.hSmall) / 2,
+			U(L"Refresh", L"刷新"), DT_CENTER);
+	}
+	{
+		RECT line = { 0, topH - 1, w, topH };
+		FillRectColor(mem, line, pal.border);
+	}
+
+	if (!g_error.empty()) {
+		RECT r = { 0, topH, w, h };
+		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.ui);
+		SetBkMode(mem, TRANSPARENT);
+		SetTextColor(mem, pal.muted);
+		DrawTextW(mem, g_error.c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		SelectObject(mem, oldFont);
+	} else {
+		// ---- left list ----
+		const int rowH = RowHeight();
+		const int listH = g_rcLeftList.bottom - g_rcLeftList.top;
+		const int listRight = g_rcLeftList.right;
+		const int saved = SaveDC(mem);
+		IntersectClipRect(mem, 0, g_rcLeftList.top, listRight, g_rcLeftList.bottom);
+		const int firstRow = std::max(0, g_leftScroll / rowH);
+		const int lastRow = std::min(static_cast<int>(g_commits.size()), firstRow + listH / rowH + 2);
+		const int graphX = Scale(8);
+		const int textX = graphX + GraphWidth() + Scale(6);
+		const int rowEnd = lastRow;
+		for (int row = firstRow; row <= rowEnd && row <= static_cast<int>(g_commits.size()); ++row) {
+			const int rowTop = g_rcLeftList.top + row * rowH - g_leftScroll;
+			if (rowTop + rowH < g_rcLeftList.top || rowTop > g_rcLeftList.bottom) continue;
+			RECT rowRect = { 0, rowTop, listRight, rowTop + rowH };
+			if (row == g_selRow) FillRectColor(mem, rowRect, pal.selection);
+			if (row == 0) {
+				// working tree entry
+				const int yc = rowTop + rowH / 2;
+				const int r = Scale(5);
+				const COLORREF dotCol = g_status.empty() ? pal.muted : pal.add;
+				const HBRUSH br = CreateSolidBrush(dotCol);
+				const HPEN pen = CreatePen(PS_NULL, 0, dotCol);
+				const HGDIOBJ ob = SelectObject(mem, br);
+				const HGDIOBJ op = SelectObject(mem, pen);
+				Ellipse(mem, graphX + LaneWidth() / 2 - r, yc - r, graphX + LaneWidth() / 2 + r, yc + r);
+				SelectObject(mem, ob);
+				SelectObject(mem, op);
+				DeleteObject(br);
+				DeleteObject(pen);
+				WCHAR label[128];
+				if (g_status.empty()) {
+					swprintf_s(label, COUNTOF(label), U(L"Working tree (clean)", L"工作区改动（无）").c_str());
+				} else {
+					swprintf_s(label, COUNTOF(label), U(L"Working tree (%d files)", L"工作区改动（%d 个文件）").c_str(),
+						static_cast<int>(g_status.size()));
+				}
+				RECT tr = { textX, rowTop, listRight - Scale(8), rowTop + rowH };
+				DrawTextAt(mem, g_fonts.bold, g_status.empty() ? pal.muted : pal.text, tr, tr.left,
+					rowTop + (rowH - g_fonts.hUI) / 2, label, DT_END_ELLIPSIS);
+			} else {
+				const GitCommit &c = g_commits[static_cast<size_t>(row - 1)];
+				DrawCommitGraphRow(mem, c, rowTop, rowH, graphX, pal);
+				int x = textX;
+				RECT clipRow = { textX, rowTop, listRight - Scale(8), rowTop + rowH };
+				DrawRefBadges(mem, c.refs, clipRow, x, rowTop, rowH, pal);
+				std::wstring subject = c.subject;
+				const int metaW = Scale(150);
+				const int subjectRight = std::max(x + Scale(20), listRight - Scale(8) - metaW);
+				RECT sr = { x, rowTop, subjectRight, rowTop + rowH };
+				DrawTextAt(mem, g_fonts.ui, pal.text, sr, x, rowTop + (rowH - g_fonts.hUI) / 2, subject,
+					DT_END_ELLIPSIS);
+				if (listRight - Scale(8) - subjectRight > Scale(60)) {
+					const std::wstring meta = c.hash.substr(0, 7) + L"  " + FormatShortDate(c.time);
+					RECT mr = { subjectRight, rowTop, listRight - Scale(8), rowTop + rowH };
+					DrawTextAt(mem, g_fonts.smallFont, pal.muted, mr, mr.left,
+						rowTop + (rowH - g_fonts.hSmall) / 2, meta, DT_RIGHT | DT_END_ELLIPSIS);
+				}
+			}
+		}
+		RestoreDC(mem, saved);
+
+		// divider
+		RECT dv = { g_splitX - 1, topH, g_splitX + 1, h };
+		FillRectColor(mem, dv, pal.border);
+
+		// ---- right: details head ----
+		{
+			const int savedR = SaveDC(mem);
+			IntersectClipRect(mem, g_rcRightHead.left, g_rcRightHead.top, g_rcRightHead.right, g_rcRightHead.bottom);
+			int y = g_rcRightHead.top + Scale(8);
+			for (const RLine &rl : g_headLines) {
+				int lh = g_fonts.hUI;
+				HFONT font = g_fonts.ui;
+				COLORREF color = pal.text;
+				switch (rl.style) {
+				case RL_TITLE: font = g_fonts.bold; lh = g_fonts.hUI + Scale(4); color = pal.text; break;
+				case RL_SUBJECT: font = g_fonts.bold; color = pal.text; break;
+				case RL_META: font = g_fonts.smallFont; lh = g_fonts.hSmall + Scale(1); color = pal.muted; break;
+				case RL_BODY: color = pal.text; break;
+				case RL_STATUS_MOD: color = pal.hunk; break;
+				case RL_STATUS_ADD: color = pal.add; break;
+				case RL_STATUS_DEL: color = pal.del; break;
+				case RL_STATUS_OTHER: color = pal.accent; break;
+				default: break;
+				}
+				RECT tr = { g_rcRightHead.left + Scale(12), y, g_rcRightHead.right - Scale(8), y + lh };
+				DrawTextAt(mem, font, color, tr, tr.left, y, rl.text, DT_END_ELLIPSIS);
+				y += lh;
+				if (y > g_rcRightHead.bottom) break;
+			}
+			RestoreDC(mem, savedR);
+			RECT hline = { g_splitX, g_rcRightHead.bottom, w, g_rcRightHead.bottom + 1 };
+			FillRectColor(mem, hline, pal.border);
+		}
+
+		// ---- right: diff ----
+		{
+			const int savedR = SaveDC(mem);
+			IntersectClipRect(mem, g_rcRightDiff.left, g_rcRightDiff.top, g_rcRightDiff.right, g_rcRightDiff.bottom);
+			const int lineH = g_fonts.hMono;
+			const int firstLine = std::max(0, g_rightScroll / lineH);
+			const int visible = g_diffH / lineH + 2;
+			for (int i = firstLine; i < static_cast<int>(g_diffLines.size()) && i < firstLine + visible; ++i) {
+				const DiffLine &dl = g_diffLines[static_cast<size_t>(i)];
+				const int y = g_rcRightDiff.top + (i - firstLine) * lineH;
+				if (y + lineH < g_rcRightDiff.top || y > g_rcRightDiff.bottom) continue;
+				COLORREF color = pal.text;
+				bool bg = false;
+				switch (dl.style) {
+				case DL_ADD: color = pal.add; bg = true; break;
+				case DL_DEL: color = pal.del; bg = true; break;
+				case DL_HUNK: color = pal.hunk; break;
+				case DL_META: color = pal.muted; break;
+				case DL_FILEHDR: color = pal.muted; break;
+				default: break;
+				}
+				if (bg) {
+					RECT br = { g_rcRightDiff.left, y, g_rcRightDiff.right, y + lineH };
+					FillRectColor(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
+				}
+				RECT tr = { g_rcRightDiff.left + Scale(8), y, g_rcRightDiff.right - Scale(4), y + lineH };
+				DrawTextAt(mem, g_fonts.mono, color, tr, tr.left, y, dl.text, 0);
+			}
+			RestoreDC(mem, savedR);
+		}
+	}
+
+	BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+	SelectObject(mem, oldBmp);
+	DeleteObject(bmp);
+	DeleteDC(mem);
+}
+
+//----------------------------------------------------------------------
+// selection / actions
+//----------------------------------------------------------------------
+
+void SelectRow(int row) noexcept {
+	const int maxRow = static_cast<int>(g_commits.size());
+	if (row < 0) row = 0;
+	if (row > maxRow) row = maxRow;
+	if (row == g_selRow) return;
+	g_selRow = row;
+	g_selHash = (row > 0) ? g_commits[static_cast<size_t>(row - 1)].hash : std::wstring();
+	g_rightScroll = 0;
+	LoadDetailsForSelection();
+	EnsureSelectionVisible();
+	Layout();
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void ScrollBy(bool leftPane, int delta) noexcept {
+	if (leftPane) {
+		g_leftScroll += delta;
+		if (g_leftScroll < 0) g_leftScroll = 0;
+	} else {
+		g_rightScroll += delta;
+		if (g_rightScroll < 0) g_rightScroll = 0;
+	}
+	UpdateScrollbars();
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void RefreshKeepSelection() noexcept {
+	RefreshRepo(true);
+	if (g_hwnd != nullptr) {
+		Layout();
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+}
+
+//----------------------------------------------------------------------
+// window procedure
+//----------------------------------------------------------------------
+
+LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	switch (umsg) {
+	case WM_CREATE: {
+		EnsureFonts();
+		g_sbLeft = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
+			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B30)),
+			GetModuleHandleW(nullptr), nullptr);
+		g_sbRight = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
+			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B31)),
+			GetModuleHandleW(nullptr), nullptr);
+		if (DarkMode_IsActive()) DarkMode_SetDarkTitleBar(hwnd, TRUE);
+		Layout();
+		return 0;
+	}
+	case WM_SIZE:
+		if (wParam != SIZE_MINIMIZED) {
+			Layout();
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		return 0;
+	case WM_GETMINMAXINFO: {
+		MINMAXINFO *mmi = reinterpret_cast<MINMAXINFO *>(lParam);
+		mmi->ptMinTrackSize.x = Scale(640);
+		mmi->ptMinTrackSize.y = Scale(400);
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hwnd, &ps);
+		if (hdc != nullptr) Paint(hdc);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	case WM_THEMECHANGED:
+	case WM_SETTINGCHANGE:
+		if (DarkMode_IsActive()) DarkMode_SetDarkTitleBar(hwnd, TRUE);
+		DestroyFonts();
+		EnsureFonts();
+		Layout();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	case WM_APP + 0x61:
+		// posted by GitViewNotifyChanged() after agent edits / file changes
+		RefreshKeepSelection();
+		return 0;
+	case WM_ACTIVATE:
+		if (LOWORD(wParam) != WA_INACTIVE && g_visible) {
+			RefreshKeepSelection();
+		}
+		return 0;
+	case WM_VSCROLL: {
+		HWND sb = reinterpret_cast<HWND>(lParam);
+		const bool left = (sb == g_sbLeft);
+		SCROLLINFO si;
+		memset(&si, 0, sizeof(si));
+		si.cbSize = sizeof(si);
+		si.fMask = SIF_ALL;
+		GetScrollInfo(sb, SB_CTL, &si);
+		const int cur = left ? g_leftScroll : g_rightScroll;
+		const int step = left ? RowHeight() : g_fonts.hMono;
+		const int page = left ? (g_rcLeftList.bottom - g_rcLeftList.top) : g_diffH;
+		int pos = cur;
+		switch (LOWORD(wParam)) {
+		case SB_LINEUP: pos -= step; break;
+		case SB_LINEDOWN: pos += step; break;
+		case SB_PAGEUP: pos -= page; break;
+		case SB_PAGEDOWN: pos += page; break;
+		case SB_THUMBTRACK:
+		case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+		case SB_TOP: pos = 0; break;
+		case SB_BOTTOM: pos = si.nMax; break;
+		default: break;
+		}
+		ScrollBy(left, pos - cur);
+		return 0;
+	}
+	case WM_MOUSEWHEEL: {
+		POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		ScreenToClient(hwnd, &pt);
+		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+		const int lines = (delta / WHEEL_DELTA) * 3;
+		const bool left = pt.x < g_splitX;
+		ScrollBy(left, -lines * (left ? RowHeight() : g_fonts.hMono));
+		return 0;
+	}
+	case WM_LBUTTONDOWN: {
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		SetFocus(hwnd);
+		if (PtInRect(&g_rcRefresh, pt)) {
+			RefreshKeepSelection();
+			return 0;
+		}
+		// splitter drag
+		if (std::abs(pt.x - g_splitX) <= Scale(5)) {
+			g_draggingSplit = true;
+			g_dragOffset = pt.x;
+			SetCapture(hwnd);
+			return 0;
+		}
+		if (pt.y >= g_rcLeftList.top && pt.x < g_rcLeftList.right) {
+			const int row = (pt.y - g_rcLeftList.top + g_leftScroll) / RowHeight();
+			if (row >= 0 && row <= static_cast<int>(g_commits.size())) {
+				SelectRow(row);
+			}
+		}
+		return 0;
+	}
+	case WM_MOUSEMOVE:
+		if (g_draggingSplit) {
+			const int x = GET_X_LPARAM(lParam);
+			g_leftW += x - g_dragOffset;
+			g_dragOffset = x;
+			Layout();
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		return 0;
+	case WM_LBUTTONUP:
+		if (g_draggingSplit) {
+			g_draggingSplit = false;
+			ReleaseCapture();
+		}
+		return 0;
+	case WM_SETCURSOR:
+		if (LOWORD(lParam) == HTCLIENT) {
+			POINT pt;
+			GetCursorPos(&pt);
+			ScreenToClient(hwnd, &pt);
+			if (std::abs(pt.x - g_splitX) <= Scale(5)) {
+				SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+				return TRUE;
+			}
+		}
+		break;
+	case WM_KEYDOWN:
+		switch (wParam) {
+		case VK_F5:
+			RefreshKeepSelection();
+			return 0;
+		case VK_ESCAPE:
+		case VK_F4:
+			PostMessageW(hwnd, WM_CLOSE, 0, 0);
+			return 0;
+		case VK_UP:
+			SelectRow(g_selRow - 1);
+			return 0;
+		case VK_DOWN:
+			SelectRow(g_selRow + 1);
+			return 0;
+		case VK_PRIOR:
+			ScrollBy(false, -std::max(RowHeight(), g_diffH - RowHeight()));
+			return 0;
+		case VK_NEXT:
+			ScrollBy(false, std::max(RowHeight(), g_diffH - RowHeight()));
+			return 0;
+		default:
+			break;
+		}
+		break;
+	case WM_CLOSE:
+		ShowWindow(hwnd, SW_HIDE);
+		g_visible = false;
+		return 0;
+	case WM_DESTROY:
+		if (g_measureDC != nullptr) {
+			DeleteDC(g_measureDC);
+			g_measureDC = nullptr;
+		}
+		DestroyFonts();
+		g_hwnd = nullptr;
+		g_sbLeft = nullptr;
+		g_sbRight = nullptr;
+		g_visible = false;
+		return 0;
+	default:
+		break;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+bool EnsureWindow(HWND owner) noexcept {
+	if (g_hwnd != nullptr) return true;
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = GitWndProc;
+	wc.hInstance = GetModuleHandleW(nullptr);
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.lpszClassName = kGitClass;
+	RegisterClassExW(&wc);
+
+	RECT wa = { 0, 0, 1280, 720 };
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+	const int w = std::min(Scale(1080),
+		std::max(Scale(720), static_cast<int>(wa.right - wa.left) - Scale(120)));
+	const int h = std::min(Scale(760),
+		std::max(Scale(480), static_cast<int>(wa.bottom - wa.top) - Scale(120)));
+	int x = wa.left + (wa.right - wa.left - w) / 2;
+	int y = wa.top + (wa.bottom - wa.top - h) / 2;
+	if (owner != nullptr && IsWindowVisible(owner)) {
+		RECT ow;
+		GetWindowRect(owner, &ow);
+		x = (ow.left + ow.right - w) / 2;
+		y = (ow.top + ow.bottom - h) / 2;
+	}
+	if (x < wa.left) x = wa.left;
+	if (y < wa.top) y = wa.top;
+	g_hwnd = CreateWindowExW(0, kGitClass, U(L"Git Graph - NotaCode", L"Git 图谱 - NotaCode").c_str(),
+		WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+	if (g_hwnd == nullptr) return false;
+	// centre owner as owner window
+	if (owner != nullptr) SetWindowLongPtrW(g_hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+	return true;
+}
+
+} // namespace
+
+//----------------------------------------------------------------------
+// public interface
+//----------------------------------------------------------------------
+
+void GitViewShow(HWND ownerMain) noexcept {
+	if (!EnsureWindow(ownerMain != nullptr ? ownerMain : hwndMain)) return;
+	RefreshRepo(false);
+	g_selRow = 0;
+	LoadDetailsForSelection();
+	g_leftScroll = 0;
+	g_rightScroll = 0;
+	Layout();
+	g_visible = true;
+	ShowWindow(g_hwnd, SW_SHOWNORMAL);
+	SetForegroundWindow(g_hwnd);
+	SetFocus(g_hwnd);
+	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void GitViewHide() noexcept {
+	if (g_hwnd != nullptr && IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_HIDE);
+	g_visible = false;
+}
+
+bool GitViewIsShown() noexcept {
+	return g_hwnd != nullptr && g_visible;
+}
+
+void GitViewToggle(HWND ownerMain) noexcept {
+	if (g_hwnd != nullptr && g_visible && IsWindowVisible(g_hwnd)) {
+		GitViewHide();
+		return;
+	}
+	GitViewShow(ownerMain);
+}
+
+void GitViewNotifyChanged() noexcept {
+	if (g_hwnd == nullptr || !g_visible || !IsWindowVisible(g_hwnd)) return;
+	// refresh on the next message-loop turn so bursts of edits coalesce
+	PostMessageW(g_hwnd, WM_APP + 0x61, 0, 0);
+}
+
+void GitViewDestroy() noexcept {
+	if (g_hwnd != nullptr) {
+		HWND h = g_hwnd;
+		g_hwnd = nullptr;
+		if (IsWindow(h)) DestroyWindow(h);
+	}
+	g_visible = false;
+}
