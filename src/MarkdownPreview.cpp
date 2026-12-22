@@ -29,11 +29,13 @@
 #include "Helpers.h"
 #include "DarkMode.h"
 #include "MarkdownPreview.h"
+#include "ImageViewer.h"
 
 extern HWND hwndEdit;
 extern HWND hwndMain;
 LPCWSTR TabBridgeCurrentFile() noexcept;
 void TabsRefresh() noexcept;
+void NotaCodeOpenDocument(LPCWSTR path) noexcept;
 
 namespace {
 
@@ -101,12 +103,14 @@ enum MdStyle {
 	MK_TABLE,
 	MK_TABLEHDR,
 	MK_HR,
+	MK_IMAGE,
 };
 
 struct MdRun {
 	std::wstring text;
 	int style = MK_BODY;
 	int dx = 0;				// extra pixels before this run (table column alignment)
+	std::wstring link;		// hyperlink target (MK_LINK runs)
 };
 
 // A parsed table: cells already have inline markup / HTML stripped.
@@ -120,11 +124,14 @@ struct MdLogical {
 	int indent = 0;			// list nesting level
 	int gapAfter = 0;		// extra pixels after the block
 	int tableIndex = -1;	// index into g_tables for MK_TABLE
+	std::wstring imagePath;	// MK_IMAGE: resolved local image path
+	std::wstring imageAlt;	// MK_IMAGE: alt text (fallback when loading fails)
 };
 
 struct MdVisLine {
 	std::vector<MdRun> runs;
 	std::wstring text;
+	std::wstring imagePath;	// MK_IMAGE lines
 	int style = MK_BODY;
 	int x = 0, y = 0, w = 0, h = 0;
 };
@@ -264,6 +271,69 @@ MdPal GetPal() noexcept {
 // markdown parsing
 //----------------------------------------------------------------------
 
+// Directory of the current document (image / link targets resolve against it).
+std::wstring GetDocumentDir() noexcept {
+	LPCWSTR cur = TabBridgeCurrentFile();
+	if (cur == nullptr || *cur == L'\0') return std::wstring();
+	const std::wstring path = cur;
+	const size_t slash = path.find_last_of(L"\\/");
+	return (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash);
+}
+
+std::wstring DecodePercentEscapes(const std::wstring &s) noexcept {
+	std::wstring out;
+	out.reserve(s.size());
+	auto hex = [](WCHAR c) -> int {
+		if (c >= L'0' && c <= L'9') return c - L'0';
+		if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+		if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+		return -1;
+	};
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] == L'%' && i + 2 < s.size()) {
+			const int hi = hex(s[i + 1]);
+			const int lo = hex(s[i + 2]);
+			if (hi >= 0 && lo >= 0) {
+				out.push_back(static_cast<WCHAR>((hi << 4) | lo));
+				i += 2;
+				continue;
+			}
+		}
+		out.push_back(s[i]);
+	}
+	return out;
+}
+
+// Resolves a Markdown link / image target relative to the document folder.
+// Returns empty for remote URLs (http/https/mailto/data) or empty input.
+std::wstring ResolveDocumentPath(const std::wstring &target) noexcept {
+	std::wstring t = TrimW(target);
+	if (t.empty()) return std::wstring();
+	if (t.rfind(L"http://", 0) == 0 || t.rfind(L"https://", 0) == 0
+		|| t.rfind(L"mailto:", 0) == 0 || t.rfind(L"data:", 0) == 0) {
+		return std::wstring();
+	}
+	if (t.rfind(L"file:///", 0) == 0) t = t.substr(8);
+	else if (t.rfind(L"file://", 0) == 0) t = t.substr(7);
+	t = DecodePercentEscapes(t);
+	for (WCHAR &ch : t) {
+		if (ch == L'/') ch = L'\\';
+	}
+	// strip fragment identifier
+	const size_t hash = t.find(L'#');
+	if (hash != std::wstring::npos) t = t.substr(0, hash);
+	if (t.empty()) return std::wstring();
+	const bool absolute = (t.size() >= 3 && iswalpha(t[0]) && t[1] == L':' && (t[2] == L'\\' || t[2] == L'/'));
+	if (!absolute && t[0] != L'\\') {
+		const std::wstring dir = GetDocumentDir();
+		if (!dir.empty()) {
+			if (!dir.empty() && dir.back() != L'\\') t = dir + L"\\" + t;
+			else t = dir + t;
+		}
+	}
+	return t;
+}
+
 // Value of `name="value"` / `name='value'` inside an HTML tag body.
 std::wstring ExtractAttr(const std::wstring &tag, const WCHAR *name) noexcept {
 	const size_t nameLen = wcslen(name);
@@ -299,14 +369,15 @@ int InlineStyleFor(int base, bool bold, bool italic) noexcept {
 void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out) noexcept {
 	bool bold = false, italic = false;
 	std::wstring buf;
-	auto push = [&](const std::wstring &t, int style) {
+	auto push = [&](const std::wstring &t, int style, const std::wstring &link = std::wstring()) {
 		if (t.empty()) return;
-		if (!out.empty() && out.back().style == style) {
+		if (!out.empty() && out.back().style == style && out.back().link == link) {
 			out.back().text += t;
 		} else {
 			MdRun run;
 			run.text = t;
 			run.style = style;
+			run.link = link;
 			out.push_back(std::move(run));
 		}
 	};
@@ -351,6 +422,13 @@ void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out
 			const size_t gt = src.find(L'>', i + 1);
 			if (gt != std::wstring::npos && gt - i <= 200) {
 				const std::wstring tag = src.substr(i + 1, gt - i - 1);
+				if (tag.rfind(L"http://", 0) == 0 || tag.rfind(L"https://", 0) == 0
+					|| tag.rfind(L"mailto:", 0) == 0) {
+					flush();
+					push(tag, MK_LINK, tag);
+					i = gt + 1;
+					continue;
+				}
 				if (!tag.empty() && (iswalpha(tag[0]) || tag[0] == L'/' || tag[0] == L'!')) {
 					std::wstring name;
 					for (WCHAR tc : tag) {
@@ -428,7 +506,16 @@ void InlineParse(const std::wstring &src, int baseStyle, std::vector<MdRun> &out
 				const size_t rp = src.find(L')', rb + 2);
 				if (rp != std::wstring::npos) {
 					flush();
-					push(src.substr(i + 1, rb - i - 1), MK_LINK);
+					std::wstring target = TrimW(src.substr(rb + 2, rp - rb - 2));
+					if (!target.empty() && target[0] == L'<' ) {
+						const size_t closeAngle = target.find(L'>');
+						if (closeAngle != std::wstring::npos) target = target.substr(1, closeAngle - 1);
+					} else {
+						// strip optional title: [text](url "title")
+						const size_t sp = target.find_first_of(L" \t");
+						if (sp != std::wstring::npos) target = target.substr(0, sp);
+					}
+					push(src.substr(i + 1, rb - i - 1), MK_LINK, target);
 					i = rp + 1;
 					continue;
 				}
@@ -582,6 +669,47 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 		if (line.empty()) {
 			flushPara();
 			continue;
+		}
+
+		// standalone image block: ![alt](src) / ![](src)
+		if (tr.size() >= 4 && tr[0] == L'!' && tr[1] == L'[') {
+			const size_t rb = tr.find(L"](", 2);
+			if (rb != std::wstring::npos && tr.back() == L')') {
+				std::wstring alt = tr.substr(2, rb - 2);
+				std::wstring src = TrimW(tr.substr(rb + 2, tr.size() - rb - 3));
+				if (!src.empty() && src[0] == L'<') {
+					const size_t closeAngle = src.find(L'>');
+					if (closeAngle != std::wstring::npos) src = src.substr(1, closeAngle - 1);
+				} else {
+					const size_t sp = src.find_first_of(L" \t");
+					if (sp != std::wstring::npos) src = src.substr(0, sp);
+				}
+				flushPara();
+				MdLogical bl;
+				bl.style = MK_IMAGE;
+				bl.imagePath = ResolveDocumentPath(src);
+				bl.imageAlt = alt;
+				bl.gapAfter = Scale(10);
+				g_logical.push_back(std::move(bl));
+				continue;
+			}
+		}
+		// standalone HTML image: <img src="..." alt="...">
+		if (tr.size() >= 5 && towlower(tr[0]) == L'<' && (tr[1] == L'i' || tr[1] == L'I')
+			&& (tr[2] == L'm' || tr[2] == L'M') && (tr[3] == L'g' || tr[3] == L'G') && tr.back() == L'>') {
+			const std::wstring body = tr.substr(1, tr.size() - 2);
+			const std::wstring src = ExtractAttr(body, L"src");
+			if (!src.empty()) {
+				const std::wstring alt = ExtractAttr(body, L"alt");
+				flushPara();
+				MdLogical bl;
+				bl.style = MK_IMAGE;
+				bl.imagePath = ResolveDocumentPath(src);
+				bl.imageAlt = alt;
+				bl.gapAfter = Scale(10);
+				g_logical.push_back(std::move(bl));
+				continue;
+			}
 		}
 
 		// ATX heading
@@ -750,14 +878,16 @@ void WrapCellText(const std::wstring &text, int maxW, std::vector<std::wstring> 
 	if (!cur.empty() || out.empty()) out.push_back(cur);
 }
 
-void AppendRunTo(std::vector<MdRun> &runs, const std::wstring &text, int style) noexcept {
+void AppendRunTo(std::vector<MdRun> &runs, const std::wstring &text, int style,
+	const std::wstring &link = std::wstring()) noexcept {
 	if (text.empty()) return;
-	if (!runs.empty() && runs.back().style == style) {
+	if (!runs.empty() && runs.back().style == style && runs.back().link == link) {
 		runs.back().text += text;
 	} else {
 		MdRun run;
 		run.text = text;
 		run.style = style;
+		run.link = link;
 		runs.push_back(std::move(run));
 	}
 }
@@ -767,10 +897,12 @@ void WrapRuns(const MdLogical &bl, int maxW, int lineStyle, int x, int &y,
 	std::vector<MdVisLine> &vis, int gapAfter) noexcept {
 	std::vector<WCHAR> chars;
 	std::vector<int> styles;
+	std::vector<std::wstring> links;
 	for (const MdRun &run : bl.runs) {
 		for (WCHAR ch : run.text) {
 			chars.push_back(ch);
 			styles.push_back(run.style);
+			links.push_back(run.link);
 		}
 	}
 	if (chars.empty()) {
@@ -794,7 +926,9 @@ void WrapRuns(const MdLogical &bl, int maxW, int lineStyle, int x, int &y,
 	auto emit = [&](size_t from, size_t to) {
 		MdVisLine vl;
 		vl.style = lineStyle;
-		for (size_t k = from; k < to; ++k) AppendRunTo(vl.runs, std::wstring(1, chars[k]), styles[k]);
+		for (size_t k = from; k < to; ++k) {
+			AppendRunTo(vl.runs, std::wstring(1, chars[k]), styles[k], links[k]);
+		}
 		while (!vl.runs.empty()) {
 			std::wstring &t = vl.runs.back().text;
 			size_t n = t.size();
@@ -866,6 +1000,43 @@ void RebuildLayout() noexcept {
 				vl.h = Scale(14);
 				g_vis.push_back(std::move(vl));
 				y += Scale(14) + bl.gapAfter;
+				continue;
+			}
+			if (bl.style == MK_IMAGE) {
+				int iw = 0, ih = 0;
+				void *img = bl.imagePath.empty() ? nullptr : ImageLoadCached(bl.imagePath, &iw, &ih);
+				if (img == nullptr || iw <= 0 || ih <= 0) {
+					std::wstring alt = bl.imageAlt.empty() ? bl.imagePath : bl.imageAlt;
+					if (alt.empty()) alt = L"image";
+					MdVisLine vl;
+					vl.style = MK_MUTED;
+					MdRun run;
+					run.text = L"[" + alt + L"]";
+					run.style = MK_MUTED;
+					vl.runs.push_back(std::move(run));
+					vl.text = vl.runs[0].text;
+					vl.x = marginX;
+					vl.y = y;
+					vl.w = textW;
+					vl.h = g_fonts.hUI;
+					g_vis.push_back(std::move(vl));
+					y += g_fonts.hUI + bl.gapAfter;
+					continue;
+				}
+				const int maxH = Scale(460);
+				const double s = std::min(1.0,
+					std::min(static_cast<double>(textW) / iw, static_cast<double>(maxH) / ih));
+				const int dw = std::max(1, static_cast<int>(iw * s));
+				const int dh = std::max(1, static_cast<int>(ih * s));
+				MdVisLine vl;
+				vl.style = MK_IMAGE;
+				vl.imagePath = bl.imagePath;
+				vl.x = marginX + std::max(0, (textW - dw) / 2);
+				vl.y = y;
+				vl.w = dw;
+				vl.h = dh;
+				g_vis.push_back(std::move(vl));
+				y += dh + bl.gapAfter;
 				continue;
 			}
 			if (bl.style == MK_TABLE && bl.tableIndex >= 0
@@ -1031,6 +1202,17 @@ void Paint(HDC hdc) noexcept {
 			if (lr.right > lr.left) FillRectColor(mem, lr, pal.border);
 			continue;
 		}
+		if (vl.style == MK_IMAGE) {
+			RECT box = { vl.x, top, vl.x + vl.w, top + vl.h };
+			void *img = vl.imagePath.empty() ? nullptr : ImageLoadCached(vl.imagePath, nullptr, nullptr);
+			if (img != nullptr) {
+				ImageDrawScaled(mem, img, box);
+			}
+			const HBRUSH br = CreateSolidBrush(pal.border);
+			FrameRect(mem, &box, br);
+			DeleteObject(br);
+			continue;
+		}
 		if (vl.style == MK_CODEBLOCK) {
 			RECT bg = { Scale(14), top, w - Scale(18), top + vl.h };
 			if (bg.right > bg.left) FillRectColor(mem, bg, pal.codeBg);
@@ -1107,6 +1289,49 @@ void Paint(HDC hdc) noexcept {
 //----------------------------------------------------------------------
 // window / lifecycle
 //----------------------------------------------------------------------
+
+// Ctrl+click targets: returns the link target of a visited run, or the image
+// path of a visited image line.
+bool HitTestLinkAt(POINT pt, std::wstring &target, std::wstring &imagePath) noexcept {
+	EnsureFonts();
+	const int cy = pt.y + g_scroll;
+	for (const MdVisLine &vl : g_vis) {
+		if (cy < vl.y || cy >= vl.y + vl.h) continue;
+		if (vl.style == MK_IMAGE) {
+			if (pt.x >= vl.x && pt.x <= vl.x + vl.w && !vl.imagePath.empty()) {
+				imagePath = vl.imagePath;
+				return true;
+			}
+			continue;
+		}
+		int x = vl.x;
+		for (const MdRun &run : vl.runs) {
+			x += run.dx;
+			const int rw = MeasureWidth(run.text, run.style);
+			if (pt.x >= x && pt.x < x + rw && !run.link.empty()) {
+				target = run.link;
+				return true;
+			}
+			x += rw;
+		}
+	}
+	return false;
+}
+
+void FollowLinkTarget(const std::wstring &target) noexcept {
+	const std::wstring t = TrimW(target);
+	if (t.empty()) return;
+	if (t.rfind(L"http://", 0) == 0 || t.rfind(L"https://", 0) == 0
+		|| t.rfind(L"mailto:", 0) == 0) {
+		ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		return;
+	}
+	const std::wstring path = ResolveDocumentPath(t);
+	if (path.empty()) return;
+	if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+		NotaCodeOpenDocument(path.c_str());
+	}
+}
 
 void PositionOverEdit() noexcept {
 	if (g_hwnd == nullptr) return;
@@ -1213,6 +1438,39 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 		ScrollBy(-(delta / WHEEL_DELTA) * Scale(48) * 2);
 		return 0;
 	}
+	case WM_LBUTTONDOWN: {
+		if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+			const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			std::wstring target;
+			std::wstring imagePath;
+			if (HitTestLinkAt(pt, target, imagePath)) {
+				if (!target.empty()) {
+					FollowLinkTarget(target);
+				} else if (!imagePath.empty()) {
+					if (GetFileAttributesW(imagePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+						NotaCodeOpenDocument(imagePath.c_str());
+					}
+				}
+				return 0;
+			}
+		}
+		SetFocus(hwnd);
+		return 0;
+	}
+	case WM_SETCURSOR:
+		if (LOWORD(lParam) == HTCLIENT && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+			POINT pt;
+			if (GetCursorPos(&pt) && g_hwnd != nullptr) {
+				ScreenToClient(g_hwnd, &pt);
+				std::wstring target;
+				std::wstring imagePath;
+				if (HitTestLinkAt(pt, target, imagePath)) {
+					SetCursor(LoadCursorW(nullptr, IDC_HAND));
+					return TRUE;
+				}
+			}
+		}
+		break;
 	case WM_KEYDOWN:
 		switch (wParam) {
 		case VK_ESCAPE:

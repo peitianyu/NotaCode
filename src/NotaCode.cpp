@@ -8900,6 +8900,13 @@ LPCWSTR TabBridgeCurrentFile() noexcept {
 	return szCurFile;
 }
 
+// Open a document from other UI modules (e.g. Markdown preview Ctrl+Click links).
+void NotaCodeOpenDocument(LPCWSTR path) noexcept {
+	if (path != nullptr && *path != L'\0') {
+		FileLoad(FileLoadFlag_Default, path);
+	}
+}
+
 void TabBridgeResetToNew() noexcept {
 	SetStrEmpty(szCurFile);
 	SetDlgItemText(hwndMain, IDC_FILENAME, szCurFile);
