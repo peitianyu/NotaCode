@@ -494,30 +494,6 @@ static void WrapWide(HDC dc, HFONT font, const std::wstring &text, int maxWidth,
 }
 
 //----------------------------------------------------------------------
-// placeholder helper - replaced below
-//----------------------------------------------------------------------
-
-static std::wstring CleanInline(const std::wstring &s) noexcept {
-	std::wstring out;
-	out.reserve(s.size());
-	for (size_t i = 0; i < s.size(); ++i) {
-		if (s[i] == L'*' && i + 1 < s.size() && s[i + 1] == L'*') { ++i; continue; }
-		if (s[i] == L'_' && i + 1 < s.size() && s[i + 1] == L'_') { ++i; continue; }
-		if (s[i] == L'`') continue;
-		out.push_back(s[i]);
-	}
-	return out;
-}
-
-static std::wstring TrimW(const std::wstring &s) noexcept {
-	size_t a = 0;
-	while (a < s.size() && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r')) ++a;
-	size_t b = s.size();
-	while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r')) --b;
-	return s.substr(a, b - a);
-}
-
-//----------------------------------------------------------------------
 // entry building
 //----------------------------------------------------------------------
 
@@ -1634,44 +1610,55 @@ static void MdParseAnsi(const std::string &ansi, std::vector<MdLine> &lines) noe
 	if (!cur.runs.empty()) flushLine();
 }
 
-static int MdCharWidth(WCHAR ch, int style) noexcept {
-	const HGDIOBJ old = SelectObject(g_layoutDC, FontForStyle(g_fonts, style));
+static int MdTextWidth(HDC dc, const WCHAR *text, int len, int style) noexcept {
+	const HGDIOBJ old = SelectObject(dc, FontForStyle(g_fonts, style));
 	SIZE sz = { 0, 0 };
-	GetTextExtentPoint32W(g_layoutDC, &ch, 1, &sz);
-	SelectObject(g_layoutDC, old);
+	GetTextExtentPoint32W(dc, text, len, &sz);
+	SelectObject(dc, old);
 	return sz.cx;
 }
 
-static void MdWrapLine(const MdLine &src, int maxW, bool isCode, std::vector<VisLine> &out) noexcept {
+static int MdRunWidth(const VisRun &run) noexcept {
+	return MdTextWidth(g_layoutDC, run.text.c_str(), static_cast<int>(run.text.size()), run.style);
+}
+
+static void MdAppendRuns(std::vector<VisRun> &dst, const std::vector<VisRun> &src) noexcept {
+	for (const VisRun &r : src) {
+		MdAppendRun(dst, r.text.c_str(), static_cast<int>(r.text.size()), r.style);
+	}
+}
+
+// Fills in the plain text and the line style (the tallest run decides the row height).
+static void MdFinishLine(VisLine &vl, bool isCode = false) noexcept {
+	vl.style = isCode ? ST_CODE : ST_BODY;
+	int bestH = g_fonts.hUI;
+	for (const VisRun &r : vl.runs) {
+		vl.text += r.text;
+		if (isCode) continue;
+		int h = 0;
+		FontForStyle(g_fonts, r.style, &h);
+		if (h > bestH) {
+			bestH = h;
+			vl.style = r.style;
+		}
+	}
+}
+
+static void MdWrapLine(const std::vector<VisRun> &runs, int maxW, bool isCode, std::vector<VisLine> &out) noexcept {
 	struct MdChar {
 		WCHAR ch;
 		int style;
 	};
 	std::vector<MdChar> chars;
-	size_t total = 0;
-	for (const VisRun &r : src.runs) total += r.text.size();
-	chars.reserve(total);
-	for (const VisRun &r : src.runs) {
+	for (const VisRun &r : runs) {
 		for (WCHAR ch : r.text) chars.push_back(MdChar{ ch, r.style });
 	}
 
 	auto emitLine = [&](size_t from, size_t to) {
 		VisLine vl;
-		for (size_t k = from; k < to; ++k) {
-			MdAppendRun(vl.runs, &chars[k].ch, 1, chars[k].style);
-		}
+		for (size_t k = from; k < to; ++k) MdAppendRun(vl.runs, &chars[k].ch, 1, chars[k].style);
 		MdTrimRuns(vl.runs);
-		int lineStyle = ST_BODY;
-		for (const VisRun &r : vl.runs) {
-			vl.text += r.text;
-			if (!isCode) {
-				int h = 0, hb = 0;
-				FontForStyle(g_fonts, r.style, &h);
-				FontForStyle(g_fonts, lineStyle, &hb);
-				if (h > hb) lineStyle = r.style;
-			}
-		}
-		vl.style = isCode ? ST_CODE : lineStyle;
+		MdFinishLine(vl, isCode);
 		out.push_back(std::move(vl));
 	};
 
@@ -1681,23 +1668,19 @@ static void MdWrapLine(const MdLine &src, int maxW, bool isCode, std::vector<Vis
 	}
 
 	const int limit = maxW > AgentScale(40) ? maxW : AgentScale(40);
-	size_t lineStart = 0;
-	size_t lastSpace = 0;
+	size_t lineStart = 0, lastSpace = 0;
 	bool hasSpace = false;
 	int x = 0;
-	size_t i = 0;
-	while (i < chars.size()) {
-		const int cw = MdCharWidth(chars[i].ch, chars[i].style);
+	for (size_t i = 0; i < chars.size();) {
+		const int cw = MdTextWidth(g_layoutDC, &chars[i].ch, 1, chars[i].style);
 		if (x + cw > limit && i > lineStart) {
-			const bool breakAtSpace = hasSpace && lastSpace > lineStart;
-			const size_t breakAt = breakAtSpace ? lastSpace : i;
-			const size_t nextStart = breakAtSpace ? lastSpace + 1 : i;
-			emitLine(lineStart, breakAt);
-			lineStart = nextStart;
+			const bool atSpace = hasSpace && lastSpace > lineStart;
+			emitLine(lineStart, atSpace ? lastSpace : i);
+			lineStart = atSpace ? lastSpace + 1 : i;
 			hasSpace = false;
 			lastSpace = 0;
 			x = 0;
-			i = nextStart;
+			i = lineStart;
 			continue;
 		}
 		if (chars[i].ch == L' ') {
@@ -1778,15 +1761,6 @@ static void MdSplitCells(const MdLine &line, MdRow &cells) noexcept {
 	if (cells.size() > 1 && cells.back().empty()) cells.pop_back();
 }
 
-static int MdRunWidth(const VisRun &run) noexcept {
-	if (run.text.empty()) return 0;
-	const HGDIOBJ old = SelectObject(g_layoutDC, FontForStyle(g_fonts, run.style));
-	SIZE sz = { 0, 0 };
-	GetTextExtentPoint32W(g_layoutDC, run.text.c_str(), static_cast<int>(run.text.size()), &sz);
-	SelectObject(g_layoutDC, old);
-	return sz.cx;
-}
-
 // Narrow panels: reflow body rows into bulleted "label: value" records, the same
 // fallback hax uses for a table wider than the terminal.
 static void MdBuildTableRecords(const std::vector<MdRow> &rows, int availW, std::vector<VisLine> &out) noexcept {
@@ -1797,23 +1771,15 @@ static void MdBuildTableRecords(const std::vector<MdRow> &rows, int availW, std:
 		bool first = true;
 		for (size_t c = 0; c < row.size(); ++c) {
 			if (row[c].empty()) continue;	// an empty value leaves out its line
-			MdLine ml;
-			if (first) {
-				MdAppendRun(ml.runs, L"• ", 2, ST_MUTED);
-				first = false;
-			} else {
-				MdAppendRun(ml.runs, L"  ", 2, ST_BODY);
-			}
+			std::vector<VisRun> runs;
+			MdAppendRun(runs, first ? L"• " : L"  ", 2, first ? ST_MUTED : ST_BODY);
+			first = false;
 			if (c < header.size() && !header[c].empty()) {
-				for (const VisRun &hr : header[c]) {
-					MdAppendRun(ml.runs, hr.text.c_str(), static_cast<int>(hr.text.size()), hr.style);
-				}
-				MdAppendRun(ml.runs, L": ", 2, ST_MUTED);
+				MdAppendRuns(runs, header[c]);
+				MdAppendRun(runs, L": ", 2, ST_MUTED);
 			}
-			for (const VisRun &vr : row[c]) {
-				MdAppendRun(ml.runs, vr.text.c_str(), static_cast<int>(vr.text.size()), vr.style);
-			}
-			MdWrapLine(ml, availW, false, out);
+			MdAppendRuns(runs, row[c]);
+			MdWrapLine(runs, availW, false, out);
 		}
 	}
 }
@@ -1839,57 +1805,44 @@ static void MdBuildTable(const std::vector<MdRow> &rows, int availW, std::vector
 	}
 	int total = 0;
 	for (size_t c = 0; c < cols; ++c) total += colW[c];
-	int avail = availW - gap * static_cast<int>(cols - 1);
-	if (avail < static_cast<int>(cols) * minCol) avail = static_cast<int>(cols) * minCol;
+	const int avail = std::max(availW - gap * static_cast<int>(cols - 1), static_cast<int>(cols) * minCol);
 	if (total > avail) {
-		// Too wide: columns narrower than a fair share keep their natural width; the wider
-		// ones share the rest in proportion to how much text they hold. That keeps short
-		// columns intact and gives the long prose column the room it needs, instead of
-		// squeezing every column to the same width.
+		// Columns narrower than a fair share keep their natural width; the wide ones share
+		// the rest by text volume, so the long prose column gets the room it needs.
 		std::vector<char> fixed(cols, 0);
-		for (;;) {
-			int used = 0;
-			int freeCols = 0;
-			for (size_t c = 0; c < cols; ++c) {
-				if (fixed[c]) used += colW[c];
-				else ++freeCols;
-			}
-			if (freeCols == 0) break;
+		int used = 0, freeCols = static_cast<int>(cols);
+		for (bool changed = true; changed && freeCols > 0;) {
+			changed = false;
 			const int share = (avail - used) / freeCols;
-			bool changed = false;
 			for (size_t c = 0; c < cols; ++c) {
 				if (!fixed[c] && colW[c] <= share) {
 					fixed[c] = 1;
+					used += colW[c];
+					--freeCols;
 					changed = true;
 				}
 			}
-			if (changed) continue;
-			int left = avail - used;
-			int weights = 0;
-			for (size_t c = 0; c < cols; ++c) {
-				if (!fixed[c]) weights += std::max(colTotal[c], 1);
-			}
-			for (size_t c = 0; c < cols; ++c) {
-				if (fixed[c]) continue;
-				const int shareW = weights > 0 ? left * std::max(colTotal[c], 1) / weights : left / freeCols;
-				colW[c] = std::max(minCol, shareW);
-			}
-			// min-width clamping / rounding can overshoot: trim the widest free column(s)
+		}
+		int weights = 0;
+		for (size_t c = 0; c < cols; ++c) {
+			if (!fixed[c]) weights += std::max(colTotal[c], 1);
+		}
+		for (size_t c = 0; c < cols; ++c) {
+			if (!fixed[c]) colW[c] = std::max(minCol, (avail - used) * std::max(colTotal[c], 1) / std::max(weights, 1));
+		}
+		// min-width clamping / rounding can overshoot: trim the widest free column(s)
+		for (;;) {
 			int sum = 0;
 			for (size_t c = 0; c < cols; ++c) sum += colW[c];
-			while (sum > avail) {
-				size_t widest = cols;
-				for (size_t c = 0; c < cols; ++c) {
-					if (fixed[c] || colW[c] <= minCol) continue;
-					if (widest == cols || colW[c] > colW[widest]) widest = c;
-				}
-				if (widest == cols) break;
-				--colW[widest];
-				--sum;
+			if (sum <= avail) break;
+			int widest = -1;
+			for (size_t c = 0; c < cols; ++c) {
+				if (!fixed[c] && colW[c] > minCol && (widest < 0 || colW[c] > colW[widest])) widest = static_cast<int>(c);
 			}
-			break;
+			if (widest < 0) break;
+			--colW[widest];
 		}
-		// If a shrunk column would be too narrow to read, switch to record lines.
+		// a column squeezed below the readable minimum: switch to record lines instead
 		if (rows.size() >= 2) {
 			for (size_t c = 0; c < cols; ++c) {
 				if (!fixed[c] && colW[c] < minReadable) {
@@ -1900,68 +1853,43 @@ static void MdBuildTable(const std::vector<MdRow> &rows, int availW, std::vector
 		}
 	}
 
-	// Fixed horizontal origin of every column, measured from the line start. Rows align
-	// pixel-exactly because each row jumps to these offsets (VisRun::dx), not by counting spaces.
+	// Fixed start offset of every column: rows align pixel-exactly by jumping to these
+	// offsets (VisRun::dx) instead of padding with spaces.
+	const int spaceW = MdTextWidth(g_layoutDC, L" ", 1, ST_BODY);
 	std::vector<int> startX(cols, 0);
-	{
-		int acc = 0;
-		for (size_t c = 0; c < cols; ++c) {
-			startX[c] = acc;
-			acc += colW[c] + (c + 1 < cols ? gap : 0);
-		}
+	for (int acc = 0, c = 0; c < static_cast<int>(cols); ++c) {
+		startX[c] = acc;
+		acc += colW[c] + gap;
 	}
-	const int spaceW = MdCharWidth(L' ', ST_BODY);
 	for (size_t ri = 0; ri < rows.size(); ++ri) {
 		const MdRow &row = rows[ri];
-		// wrap each cell inside its own column
+		// wrap each cell inside its column; a row is as tall as its tallest cell
 		std::vector<std::vector<VisLine>> cells(cols);
 		size_t maxLines = 1;
 		for (size_t c = 0; c < cols; ++c) {
-			if (c < row.size() && !row[c].empty()) {
-				MdLine ml;
-				ml.runs = row[c];
-				MdWrapLine(ml, colW[c], false, cells[c]);
-			}
+			if (c < row.size()) MdWrapLine(row[c], colW[c], false, cells[c]);
 			if (cells[c].empty()) cells[c].emplace_back();
-			if (cells[c].size() > maxLines) maxLines = cells[c].size();
+			maxLines = std::max(maxLines, cells[c].size());
 		}
 		for (size_t k = 0; k < maxLines; ++k) {
 			VisLine vl;
 			int actualX = 0;
 			for (size_t c = 0; c < cols; ++c) {
 				if (k < cells[c].size()) {
-					const VisLine &cl = cells[c][k];
-					for (const VisRun &run : cl.runs) {
-						if (run.text.empty()) continue;
-						VisRun nr = run;
-						nr.dx = 0;
-						vl.runs.push_back(std::move(nr));
-						actualX += MdRunWidth(run);
-					}
+					const std::vector<VisRun> &runs = cells[c][k].runs;
+					MdAppendRuns(vl.runs, runs);
+					for (const VisRun &run : runs) actualX += MdRunWidth(run);
 				}
-				if (c + 1 < cols && spaceW > 0) {
-					// a single space keeps copied text readable; dx puts the next column at startX[c+1]
+				if (c + 1 < cols) {
+					// one real space keeps copied text readable; dx puts the next column at startX[c+1]
 					VisRun sp;
 					sp.text = L" ";
-					sp.style = ST_BODY;
-					const int dx = startX[c + 1] - actualX - spaceW;
-					sp.dx = dx > 0 ? dx : 0;
+					sp.dx = std::max(0, startX[c + 1] - actualX - spaceW);
 					vl.runs.push_back(std::move(sp));
 					actualX = startX[c + 1];
 				}
 			}
-			int bestStyle = ST_BODY;
-			int bestH = g_fonts.hUI;
-			for (const VisRun &run : vl.runs) {
-				vl.text += run.text;
-				int h = 0;
-				FontForStyle(g_fonts, run.style, &h);
-				if (h > bestH) {
-					bestH = h;
-					bestStyle = run.style;
-				}
-			}
-			vl.style = bestStyle;
+			MdFinishLine(vl);
 			out.push_back(std::move(vl));
 		}
 		if (ri == 0) {
@@ -1989,8 +1917,14 @@ static bool BuildAssistantVisMarkdown(Entry &e, int contentW) noexcept {
 	if (mdLines.empty()) return false;
 
 	const int codeMaxW = contentW - AgentScale(14);
-	const int bodyMaxW = contentW;
 	bool inCode = false;
+	auto codePad = [&](bool on) {
+		if (on == inCode) return;
+		VisLine pad;
+		pad.style = ST_CODE_PAD;
+		e.vis.push_back(std::move(pad));
+		inCode = on;
+	};
 	for (size_t mi = 0; mi < mdLines.size();) {
 		const MdLine &ml = mdLines[mi];
 		const bool isCode = MdLineIsCode(ml);
@@ -1998,127 +1932,39 @@ static bool BuildAssistantVisMarkdown(Entry &e, int contentW) noexcept {
 			// consume the whole table block: rows with │ plus the ─┼─ divider row
 			std::vector<MdRow> rows;
 			size_t mj = mi;
-			while (mj < mdLines.size()) {
+			for (; mj < mdLines.size(); ++mj) {
 				const MdLine &t = mdLines[mj];
 				if (MdLineIsCode(t)) break;
 				if (MdLineIsTableRow(t)) {
 					MdRow row;
 					MdSplitCells(t, row);
 					if (!row.empty()) rows.push_back(std::move(row));
-					++mj;
-					continue;
+				} else if (!MdLineIsTableRule(t)) {
+					break;
 				}
-				if (MdLineIsTableRule(t)) {
-					++mj;
-					continue;
-				}
-				break;
 			}
 			if (!rows.empty()) {
-				if (inCode) {
-					VisLine pad;
-					pad.style = ST_CODE_PAD;
-					e.vis.push_back(std::move(pad));
-					inCode = false;
-				}
-				MdBuildTable(rows, bodyMaxW, e.vis);
+				codePad(false);
+				MdBuildTable(rows, contentW, e.vis);
 				mi = mj;
 				continue;
 			}
 		}
-		if (isCode != inCode) {
-			VisLine pad;
-			pad.style = ST_CODE_PAD;
-			e.vis.push_back(std::move(pad));
-			inCode = isCode;
-		}
-		MdWrapLine(ml, isCode ? codeMaxW : bodyMaxW, isCode, e.vis);
+		codePad(isCode);
+		MdWrapLine(ml.runs, isCode ? codeMaxW : contentW, isCode, e.vis);
 		++mi;
 	}
-	if (inCode) {
-		VisLine pad;
-		pad.style = ST_CODE_PAD;
-		e.vis.push_back(std::move(pad));
-	}
+	codePad(false);
 	return true;
 }
 
 static void BuildAssistantVis(Entry &e, int contentW) noexcept {
-	if (BuildAssistantVisMarkdown(e, contentW)) return;
-	const std::wstring wide = Utf8ToWide(e.text);
-	const int codeMaxW = contentW - AgentScale(14);
-	const int bodyMaxW = contentW;
-
-	bool inCode = false;
-	std::wstring codeBuf;
-	std::vector<VisLine> codeLines;
-
-	auto flushCode = [&]() {
-		if (codeLines.empty()) return;
-		VisLine pad;
-		pad.style = ST_CODE_PAD;
-		e.vis.push_back(pad);
-		for (VisLine &vl : codeLines) e.vis.push_back(vl);
-		e.vis.push_back(pad);
-		codeLines.clear();
-	};
-
-	size_t start = 0;
-	while (start <= wide.size()) {
-		size_t end = wide.find(L'\n', start);
-		if (end == std::wstring::npos) end = wide.size();
-		std::wstring line = wide.substr(start, end - start);
-		if (!line.empty() && line.back() == L'\r') line.pop_back();
-		start = end + 1;
-
-		const std::wstring trimmed = TrimW(line);
-		if (trimmed.size() >= 3 && trimmed[0] == L'`' && trimmed[1] == L'`' && trimmed[2] == L'`') {
-			if (!inCode) {
-				inCode = true;
-				codeBuf.clear();
-				codeLines.clear();
-			} else {
-				inCode = false;
-				flushCode();
-			}
-			if (end == wide.size()) break;
-			continue;
-		}
-
-		if (inCode) {
-			AddWrappedLines(codeLines, line, ST_CODE, codeMaxW);
-		} else {
-			if (line.empty()) {
-				VisLine blank;
-				blank.style = ST_BODY;
-				e.vis.push_back(blank);
-			} else {
-				int style = ST_BODY;
-				std::wstring out = line;
-				// heading?
-				size_t h = 0;
-				while (h < line.size() && line[h] == L'#') ++h;
-				if (h > 0 && h < line.size() && line[h] == L' ') {
-					style = ST_HEADING;
-					out = TrimW(line.substr(h + 1));
-				} else {
-					const std::wstring t = TrimW(line);
-					if (t.size() >= 2 && (t[0] == L'-' || t[0] == L'*') && t[1] == L' ') {
-						out = L"• " + t.substr(2);
-					} else if (t.size() >= 2 && t[0] == L'>' && t[1] == L' ') {
-						out = L"│ " + t.substr(2);
-					}
-				}
-				out = CleanInline(out);
-				AddWrappedLines(e.vis, out, style, bodyMaxW);
-			}
-		}
-		if (end == wide.size()) break;
+	if (!BuildAssistantVisMarkdown(e, contentW)) {
+		// older hax_core.dll without the markdown export: show the raw text
+		AddWrappedLines(e.vis, Utf8ToWide(e.text), ST_BODY, contentW);
 	}
-	if (inCode) flushCode();
 	if (e.vis.empty()) {
 		VisLine vl;
-		vl.style = ST_BODY;
 		e.vis.push_back(vl);
 	}
 }
@@ -2372,26 +2218,14 @@ static bool SelectionRangeForLine(int ei, int li, int len, int &startCh, int &en
 // Pixel width of the first `chars` characters of a visual line, honouring per-run fonts.
 static int LinePrefixWidth(HDC dc, const VisLine &vl, int chars) noexcept {
 	if (chars <= 0) return 0;
-	if (vl.runs.empty()) {
-		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, vl.style));
-		SIZE sz = { 0, 0 };
-		GetTextExtentPoint32W(dc, vl.text.c_str(), chars, &sz);
-		SelectObject(dc, oldFont);
-		return sz.cx;
-	}
+	if (vl.runs.empty()) return MdTextWidth(dc, vl.text.c_str(), chars, vl.style);
 	int total = 0;
-	int remain = chars;
 	for (const VisRun &run : vl.runs) {
-		if (remain <= 0) break;
+		if (chars <= 0) break;
 		total += run.dx;
-		const int n = static_cast<int>(run.text.size());
-		const int take = remain < n ? remain : n;
-		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, run.style));
-		SIZE sz = { 0, 0 };
-		GetTextExtentPoint32W(dc, run.text.c_str(), take, &sz);
-		SelectObject(dc, oldFont);
-		total += sz.cx;
-		remain -= take;
+		const int take = std::min(chars, static_cast<int>(run.text.size()));
+		total += MdTextWidth(dc, run.text.c_str(), take, run.style);
+		chars -= take;
 	}
 	return total;
 }
@@ -2552,13 +2386,10 @@ static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RE
 	int x = vl.x;
 	for (const VisRun &run : vl.runs) {
 		x += run.dx;
-		const HGDIOBJ oldFont = SelectObject(dc, FontForStyle(g_fonts, run.style));
-		SIZE sz = { 0, 0 };
-		GetTextExtentPoint32W(dc, run.text.c_str(), static_cast<int>(run.text.size()), &sz);
-		SelectObject(dc, oldFont);
+		const int w = MdTextWidth(dc, run.text.c_str(), static_cast<int>(run.text.size()), run.style);
 		xs.push_back(x);
-		ws.push_back(sz.cx);
-		x += sz.cx;
+		ws.push_back(w);
+		x += w;
 	}
 	const int y = oy + vl.y;
 	const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
