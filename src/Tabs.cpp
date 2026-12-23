@@ -48,10 +48,6 @@ static bool g_bTabBarShown = true;
 static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static void TabShowContextMenu(HWND hwnd, int index) noexcept;
 
-static int TabScale(int v) noexcept {
-	return NcScale(v);
-}
-
 static bool TabsIsBlankTab(const TabDocState *st) noexcept {
 	return st->file[0] == L'\0' && st->excerpt[0] == L'\0' && !st->modified;
 }
@@ -137,7 +133,7 @@ static int TabHitTest(int x, bool *pbClose) noexcept {
 	if (pbClose != nullptr) {
 		*pbClose = false;
 	}
-	const int closeWidth = TabScale(kTabCloseWidth);
+	const int closeWidth = NcScale(kTabCloseWidth);
 	for (size_t i = 0; i < g_tabRects.size(); i++) {
 		if (x >= g_tabRects[i].left && x < g_tabRects[i].right) {
 			if (pbClose != nullptr && x >= g_tabRects[i].right - closeWidth) {
@@ -181,18 +177,18 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		const int tabH = rcClient.bottom;
 		LPCWSTR curFile = TabBridgeCurrentFile();
 		const bool bMarkdown = curFile != nullptr && MarkdownPreviewIsMarkdownFile(curFile);
-		const int barRight = rcClient.right - (bMarkdown ? TabScale(74) : 0);
+		const int barRight = rcClient.right - (bMarkdown ? NcScale(74) : 0);
 		for (size_t i = 0; i < g_tabs.size(); i++) {
 			WCHAR szTitle[128];
 			TabTitleOf(&g_tabs[i], szTitle, COUNTOF(szTitle));
 			SIZE szText;
 			GetTextExtentPoint32W(hdc, szTitle, lstrlenW(szTitle), &szText);
-			int w = szText.cx + TabScale(kTabPadding * 2 + kTabCloseWidth);
-			if (w < TabScale(kTabMinWidth)) {
-				w = TabScale(kTabMinWidth);
+			int w = szText.cx + NcScale(kTabPadding * 2 + kTabCloseWidth);
+			if (w < NcScale(kTabMinWidth)) {
+				w = NcScale(kTabMinWidth);
 			}
-			if (w > TabScale(kTabMaxWidth)) {
-				w = TabScale(kTabMaxWidth);
+			if (w > NcScale(kTabMaxWidth)) {
+				w = NcScale(kTabMaxWidth);
 			}
 			if (x + w > barRight) {
 				w = barRight - x;
@@ -209,12 +205,12 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 
 			SetTextColor(hdc, bActive ? crText : crInactiveText);
 			RECT rcText = rcTab;
-			rcText.left += TabScale(kTabPadding);
-			rcText.right -= TabScale(kTabCloseWidth);
+			rcText.left += NcScale(kTabPadding);
+			rcText.right -= NcScale(kTabCloseWidth);
 			DrawTextW(hdc, szTitle, -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
 			RECT rcClose = rcTab;
-			rcClose.left = rcTab.right - TabScale(kTabCloseWidth);
+			rcClose.left = rcTab.right - NcScale(kTabCloseWidth);
 			DrawTextW(hdc, L"\x00D7", 1, &rcClose, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
 			g_tabRects.push_back(rcTab);
@@ -225,13 +221,13 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		g_rcMdPreview = { 0, 0, 0, 0 };
 		if (bMarkdown) {
 			const bool bOn = MarkdownPreviewIsOn();
-			RECT r = { rcClient.right - TabScale(68), TabScale(4), rcClient.right - TabScale(6), rcClient.bottom - TabScale(5) };
+			RECT r = { rcClient.right - NcScale(68), NcScale(4), rcClient.right - NcScale(6), rcClient.bottom - NcScale(5) };
 			if (r.bottom > r.top) {
 				const HBRUSH hbrBtn = CreateSolidBrush(bOn ? RGB(0, 122, 204) : (bDark ? RGB(62, 62, 68) : RGB(226, 226, 230)));
 				const HPEN penBtn = CreatePen(PS_SOLID, 1, crLine);
 				const HGDIOBJ oldBr = SelectObject(hdc, hbrBtn);
 				const HGDIOBJ oldPen = SelectObject(hdc, penBtn);
-				RoundRect(hdc, r.left, r.top, r.right, r.bottom, TabScale(6), TabScale(6));
+				RoundRect(hdc, r.left, r.top, r.right, r.bottom, NcScale(6), NcScale(6));
 				SelectObject(hdc, oldBr);
 				SelectObject(hdc, oldPen);
 				DeleteObject(hbrBtn);
@@ -346,12 +342,12 @@ void TabsSetShown(bool bShow) noexcept {
 }
 
 int TabsBarHeight() noexcept {
-	return (g_bTabBarShown && hwndTabBar != nullptr) ? TabScale(kTabBarHeight) : 0;
+	return (g_bTabBarShown && hwndTabBar != nullptr) ? NcScale(kTabBarHeight) : 0;
 }
 
 void TabsBarLayout(int x, int y, int cx) noexcept {
 	if (hwndTabBar != nullptr) {
-		const int h = TabScale(kTabBarHeight);
+		const int h = NcScale(kTabBarHeight);
 		SetWindowPos(hwndTabBar, nullptr, x, y, (cx > 0) ? cx : 0, h, SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 }

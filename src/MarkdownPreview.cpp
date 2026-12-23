@@ -43,10 +43,6 @@ namespace {
 const WCHAR *const kMdClass = L"NP4MarkdownPreview";
 const UINT kMsgRefresh = WM_APP + 0x71;
 
-int Scale(int v) noexcept {
-	return NcScale(v);
-}
-
 
 
 int CountLeadingSpaces(const std::wstring &s) noexcept {
@@ -144,7 +140,7 @@ MdFonts g_fonts;
 HDC g_measure = nullptr;
 
 HFONT MakeFont(int px, bool bold, const WCHAR *face, bool italic = false) noexcept {
-	return CreateFontW(-Scale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
+	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
 		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, face);
 }
@@ -592,7 +588,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 		if (para.empty()) return;
 		MdLogical bl;
 		bl.style = MK_BODY;
-		bl.gapAfter = Scale(8);
+		bl.gapAfter = NcScale(8);
 		InlineParse(para, MK_BODY, bl.runs);
 		FinishLogical(bl);
 		g_logical.push_back(std::move(bl));
@@ -630,7 +626,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 					fenceLen = static_cast<int>(ticks);
 				} else if (tr[0] == fenceChar && ticks >= static_cast<size_t>(fenceLen)) {
 					inFence = false;
-					if (!g_logical.empty()) g_logical.back().gapAfter = Scale(8);
+					if (!g_logical.empty()) g_logical.back().gapAfter = NcScale(8);
 				}
 				continue;
 			}
@@ -667,7 +663,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 				bl.style = MK_IMAGE;
 				bl.imagePath = ResolveDocumentPath(src);
 				bl.imageAlt = alt;
-				bl.gapAfter = Scale(10);
+				bl.gapAfter = NcScale(10);
 				g_logical.push_back(std::move(bl));
 				continue;
 			}
@@ -684,7 +680,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 				bl.style = MK_IMAGE;
 				bl.imagePath = ResolveDocumentPath(src);
 				bl.imageAlt = alt;
-				bl.gapAfter = Scale(10);
+				bl.gapAfter = NcScale(10);
 				g_logical.push_back(std::move(bl));
 				continue;
 			}
@@ -701,7 +697,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 				content = TrimRightW(content);
 				MdLogical bl;
 				bl.style = (h == 1) ? MK_H1 : (h == 2 ? MK_H2 : (h == 3 ? MK_H3 : MK_H4));
-				bl.gapAfter = (h <= 2) ? Scale(10) : Scale(6);
+				bl.gapAfter = (h <= 2) ? NcScale(10) : NcScale(6);
 				InlineParse(content, bl.style, bl.runs);
 				FinishLogical(bl);
 				g_logical.push_back(std::move(bl));
@@ -714,7 +710,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 			flushPara();
 			MdLogical bl;
 			bl.style = MK_HR;
-			bl.gapAfter = Scale(8);
+			bl.gapAfter = NcScale(8);
 			g_logical.push_back(std::move(bl));
 			continue;
 		}
@@ -726,7 +722,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 			while (!content.empty() && content[0] == L'>') content = TrimLeftW(content.substr(1));
 			MdLogical bl;
 			bl.style = MK_QUOTE;
-			bl.gapAfter = Scale(4);
+			bl.gapAfter = NcScale(4);
 			InlineParse(content, MK_QUOTE, bl.runs);
 			FinishLogical(bl);
 			g_logical.push_back(std::move(bl));
@@ -765,7 +761,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 				MdLogical bl;
 				bl.style = MK_BODY;
 				bl.indent = std::min(indentSpaces / 2, 8);
-				bl.gapAfter = Scale(2);
+				bl.gapAfter = NcScale(2);
 				AppendPlainRun(bl, marker, MK_BULLET);
 				InlineParse(content, MK_BODY, bl.runs);
 				FinishLogical(bl);
@@ -800,7 +796,7 @@ void ParseMarkdown(const std::wstring &text) noexcept {
 			MdLogical bl;
 			bl.style = MK_TABLE;
 			bl.tableIndex = static_cast<int>(g_tables.size()) - 1;
-			bl.gapAfter = Scale(10);
+			bl.gapAfter = NcScale(10);
 			g_logical.push_back(std::move(bl));
 			i = j - 1;
 			continue;
@@ -840,7 +836,7 @@ void WrapCellText(const std::wstring &text, int maxW, std::vector<std::wstring> 
 		out.push_back(std::wstring());
 		return;
 	}
-	const int limit = std::max(Scale(24), maxW);
+	const int limit = std::max(NcScale(24), maxW);
 	std::wstring cur;
 	int cx = 0;
 	for (WCHAR ch : text) {
@@ -896,7 +892,7 @@ void WrapRuns(const MdLogical &bl, int maxW, int lineStyle, int x, int &y,
 		y += vis.back().h + gapAfter;
 		return;
 	}
-	const int limit = std::max(Scale(80), maxW);
+	const int limit = std::max(NcScale(80), maxW);
 	size_t lineStart = 0;
 	size_t lastSpace = 0;
 	bool hasSpace = false;
@@ -959,15 +955,15 @@ void RebuildLayout() noexcept {
 	RECT rc;
 	GetClientRect(g_hwnd, &rc);
 	const int sbW = GetSystemMetrics(SM_CXVSCROLL);
-	const int viewW = std::max(Scale(160), static_cast<int>(rc.right) - sbW);
+	const int viewW = std::max(NcScale(160), static_cast<int>(rc.right) - sbW);
 	g_viewH = rc.bottom;
 	if (g_dirty || viewW != g_lastW) {
 		g_dirty = false;
 		g_lastW = viewW;
 		g_vis.clear();
-		const int marginX = Scale(20);
-		const int textW = std::max(Scale(120), viewW - marginX * 2);
-		int y = Scale(12);
+		const int marginX = NcScale(20);
+		const int textW = std::max(NcScale(120), viewW - marginX * 2);
+		int y = NcScale(12);
 		for (const MdLogical &bl : g_logical) {
 			if (bl.style == MK_HR) {
 				MdVisLine vl;
@@ -975,9 +971,9 @@ void RebuildLayout() noexcept {
 				vl.x = marginX;
 				vl.y = y;
 				vl.w = textW;
-				vl.h = Scale(14);
+				vl.h = NcScale(14);
 				g_vis.push_back(std::move(vl));
-				y += Scale(14) + bl.gapAfter;
+				y += NcScale(14) + bl.gapAfter;
 				continue;
 			}
 			if (bl.style == MK_IMAGE) {
@@ -1001,7 +997,7 @@ void RebuildLayout() noexcept {
 					y += g_fonts.hUI + bl.gapAfter;
 					continue;
 				}
-				const int maxH = Scale(460);
+				const int maxH = NcScale(460);
 				const double s = std::min(1.0,
 					std::min(static_cast<double>(textW) / iw, static_cast<double>(maxH) / ih));
 				const int dw = std::max(1, static_cast<int>(iw * s));
@@ -1023,19 +1019,19 @@ void RebuildLayout() noexcept {
 				size_t cols = 0;
 				for (const auto &row : table.rows) cols = std::max(cols, row.size());
 				if (cols == 0) continue;
-				std::vector<int> colW(cols, Scale(40));
+				std::vector<int> colW(cols, NcScale(40));
 				for (const auto &row : table.rows) {
 					for (size_t c = 0; c < row.size() && c < cols; ++c) {
 						colW[c] = std::max(colW[c], MeasureWidth(row[c], MK_TABLE));
 					}
 				}
-				const int gap = Scale(18);
+				const int gap = NcScale(18);
 				int total = 0;
 				for (size_t c = 0; c < cols; ++c) total += colW[c];
 				total += gap * (static_cast<int>(cols) - 1);
 				if (total > textW) {
 					int overflow = total - textW;
-					const int minW = Scale(64);
+					const int minW = NcScale(64);
 					for (int guard = 0; guard < 4096 && overflow > 0; ++guard) {
 						int widest = -1;
 						for (size_t c = 0; c < cols; ++c) {
@@ -1054,7 +1050,7 @@ void RebuildLayout() noexcept {
 					colX[c] = cxp;
 					cxp += colW[c] + gap;
 				}
-				const int tableRight = std::min(viewW - Scale(16), cxp - gap);
+				const int tableRight = std::min(viewW - NcScale(16), cxp - gap);
 				const int lineH = g_fonts.hMono;
 				for (size_t r = 0; r < table.rows.size(); ++r) {
 					const std::vector<std::wstring> &row = table.rows[r];
@@ -1089,16 +1085,16 @@ void RebuildLayout() noexcept {
 						g_vis.push_back(std::move(vl));
 						y += lineH;
 					}
-					y += Scale(4);
+					y += NcScale(4);
 					if (r == 0) {
 						MdVisLine rule;
 						rule.style = MK_HR;
 						rule.x = marginX;
 						rule.y = y;
-						rule.w = std::max(Scale(40), tableRight - marginX);
-						rule.h = Scale(8);
+						rule.w = std::max(NcScale(40), tableRight - marginX);
+						rule.h = NcScale(8);
 						g_vis.push_back(std::move(rule));
-						y += Scale(8);
+						y += NcScale(8);
 					}
 				}
 				y += bl.gapAfter;
@@ -1106,7 +1102,7 @@ void RebuildLayout() noexcept {
 			}
 			if (bl.style == MK_CODEBLOCK) {
 				// code block lines: mono font, indented, no wrapping beyond the width
-				int cx = marginX + Scale(10);
+				int cx = marginX + NcScale(10);
 				const int cy = y;
 				int lineH = g_fonts.hMono;
 				for (const MdRun &run : bl.runs) {
@@ -1116,7 +1112,7 @@ void RebuildLayout() noexcept {
 					vl.text = run.text;
 					vl.x = cx;
 					vl.y = y;
-					vl.w = viewW - cx - Scale(10);
+					vl.w = viewW - cx - NcScale(10);
 					vl.h = lineH;
 					g_vis.push_back(std::move(vl));
 					y += lineH;
@@ -1125,16 +1121,16 @@ void RebuildLayout() noexcept {
 				y += bl.gapAfter;
 				continue;
 			}
-			const int indentPx = bl.indent * Scale(18);
+			const int indentPx = bl.indent * NcScale(18);
 			int x = marginX + indentPx;
 			int maxW = textW - indentPx;
 			if (bl.style == MK_QUOTE) {
-				x += Scale(12);
-				maxW -= Scale(12);
+				x += NcScale(12);
+				maxW -= NcScale(12);
 			}
 			WrapRuns(bl, maxW, bl.style, x, y, g_vis, bl.gapAfter);
 		}
-		g_contentH = y + Scale(20);
+		g_contentH = y + NcScale(20);
 	}
 	g_scroll = std::max(0, std::min(g_scroll, std::max(0, g_contentH - g_viewH)));
 	SCROLLINFO si;
@@ -1176,7 +1172,7 @@ void Paint(HDC hdc) noexcept {
 		const int top = oy + vl.y;
 		if (top + vl.h < 0 || top > h) continue;
 		if (vl.style == MK_HR) {
-			RECT lr = { vl.x, top + vl.h / 2, std::min(w - Scale(16), vl.x + vl.w), top + vl.h / 2 + 1 };
+			RECT lr = { vl.x, top + vl.h / 2, std::min(w - NcScale(16), vl.x + vl.w), top + vl.h / 2 + 1 };
 			if (lr.right > lr.left) FillRectColor(mem, lr, pal.border);
 			continue;
 		}
@@ -1192,11 +1188,11 @@ void Paint(HDC hdc) noexcept {
 			continue;
 		}
 		if (vl.style == MK_CODEBLOCK) {
-			RECT bg = { Scale(14), top, w - Scale(18), top + vl.h };
+			RECT bg = { NcScale(14), top, w - NcScale(18), top + vl.h };
 			if (bg.right > bg.left) FillRectColor(mem, bg, pal.codeBg);
 		}
 		if (vl.style == MK_QUOTE) {
-			RECT bar = { Scale(16), top, Scale(16) + Scale(3), top + vl.h };
+			RECT bar = { NcScale(16), top, NcScale(16) + NcScale(3), top + vl.h };
 			FillRectColor(mem, bar, pal.border);
 		}
 		// draw runs
@@ -1226,7 +1222,7 @@ void Paint(HDC hdc) noexcept {
 			}
 			const int runW = MeasureWidth(run.text, run.style);
 			if (run.style == MK_INLINECODE) {
-				RECT bg = { x - Scale(2), top, x + runW + Scale(2), top + vl.h };
+				RECT bg = { x - NcScale(2), top, x + runW + NcScale(2), top + vl.h };
 				FillRectColor(mem, bg, pal.codeBg);
 			}
 			SetTextColor(mem, color);
@@ -1236,7 +1232,7 @@ void Paint(HDC hdc) noexcept {
 			if (run.style == MK_LINK) {
 				const HPEN pen = CreatePen(PS_SOLID, 1, color);
 				const HGDIOBJ oldPen = SelectObject(mem, pen);
-				const int uy = top + vl.h - Scale(2);
+				const int uy = top + vl.h - NcScale(2);
 				MoveToEx(mem, x, uy, nullptr);
 				LineTo(mem, x + runW, uy);
 				SelectObject(mem, oldPen);
@@ -1398,8 +1394,8 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 		GetScrollInfo(g_sb, SB_CTL, &si);
 		int pos = g_scroll;
 		switch (LOWORD(wParam)) {
-		case SB_LINEUP: pos -= Scale(48); break;
-		case SB_LINEDOWN: pos += Scale(48); break;
+		case SB_LINEUP: pos -= NcScale(48); break;
+		case SB_LINEDOWN: pos += NcScale(48); break;
 		case SB_PAGEUP: pos -= g_viewH; break;
 		case SB_PAGEDOWN: pos += g_viewH; break;
 		case SB_THUMBTRACK:
@@ -1413,7 +1409,7 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 	}
 	case WM_MOUSEWHEEL: {
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-		ScrollBy(-(delta / WHEEL_DELTA) * Scale(48) * 2);
+		ScrollBy(-(delta / WHEEL_DELTA) * NcScale(48) * 2);
 		return 0;
 	}
 	case WM_LBUTTONDOWN: {
@@ -1455,10 +1451,10 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 		case VK_F4:
 			MarkdownPreviewToggle();
 			return 0;
-		case VK_PRIOR: ScrollBy(-std::max(Scale(48), g_viewH - Scale(48))); return 0;
-		case VK_NEXT: ScrollBy(std::max(Scale(48), g_viewH - Scale(48))); return 0;
-		case VK_UP: ScrollBy(-Scale(48)); return 0;
-		case VK_DOWN: ScrollBy(Scale(48)); return 0;
+		case VK_PRIOR: ScrollBy(-std::max(NcScale(48), g_viewH - NcScale(48))); return 0;
+		case VK_NEXT: ScrollBy(std::max(NcScale(48), g_viewH - NcScale(48))); return 0;
+		case VK_UP: ScrollBy(-NcScale(48)); return 0;
+		case VK_DOWN: ScrollBy(NcScale(48)); return 0;
 		case VK_HOME: ScrollBy(-g_contentH); return 0;
 		case VK_END: ScrollBy(g_contentH); return 0;
 		default: break;

@@ -67,10 +67,6 @@ static int g_lastGroup = -1;
 static HFONT g_fontBold;
 static bool g_bVisible;
 
-static int ResultsScale(int v) noexcept {
-	return NcScale(v);
-}
-
 static HFONT ResultsBoldFont() noexcept {
 	if (g_fontBold == nullptr) {
 		LOGFONT lf;
@@ -84,11 +80,11 @@ static HFONT ResultsBoldFont() noexcept {
 // ---------------------------------------------------------------- geometry
 
 static int ResultsRowHeight(int kind) noexcept {
-	return ResultsScale(kind == ResultItem_Group ? kGroupH : kMatchH);
+	return NcScale(kind == ResultItem_Group ? kGroupH : kMatchH);
 }
 
 static int ResultsHeaderHeight() noexcept {
-	return ResultsScale(kTitleH) + ResultsScale(kSummaryH);
+	return NcScale(kTitleH) + NcScale(kSummaryH);
 }
 
 static int ResultsContentHeight() noexcept {
@@ -248,9 +244,9 @@ static void ResultsDraw(HDC hdc, int w, int h) noexcept {
 	GetTextMetrics(mem, &tm);
 	const int textH = tm.tmHeight;
 
-	const int titleH = ResultsScale(kTitleH);
-	const int summaryH = ResultsScale(kSummaryH);
-	const int padX = ResultsScale(kPadX);
+	const int titleH = NcScale(kTitleH);
+	const int summaryH = NcScale(kSummaryH);
+	const int padX = NcScale(kPadX);
 
 	// title strip
 	RECT rcTitle = { 0, 0, w, titleH };
@@ -404,7 +400,7 @@ static LRESULT CALLBACK ResultsWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 		const int y = GET_Y_LPARAM(lParam);
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		const int titleH = ResultsScale(kTitleH);
+		const int titleH = NcScale(kTitleH);
 		if (y < titleH && x >= rc.right - titleH) {
 			ResultsHide();
 			return 0;
@@ -435,7 +431,7 @@ static LRESULT CALLBACK ResultsWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 	case WM_MOUSEWHEEL: {
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		if (delta != 0) {
-			g_scroll -= (delta / WHEEL_DELTA) * ResultsScale(kMatchH) * 3;
+			g_scroll -= (delta / WHEEL_DELTA) * NcScale(kMatchH) * 3;
 			ResultsClampScroll();
 			ResultsUpdateScroll();
 			InvalidateRect(hwnd, nullptr, FALSE);
@@ -448,7 +444,7 @@ static LRESULT CALLBACK ResultsWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 		si.cbSize = sizeof(si);
 		si.fMask = SIF_ALL;
 		GetScrollInfo(hwnd, SB_VERT, &si);
-		const int lineH = ResultsScale(kMatchH);
+		const int lineH = NcScale(kMatchH);
 		const int page = static_cast<int>(si.nPage);
 		int pos = g_scroll;
 		switch (LOWORD(wParam)) {
@@ -495,10 +491,10 @@ static LRESULT CALLBACK ResultsWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 			return 0;
 		}
 		case VK_NEXT:
-			g_scroll += ResultsScale(kMatchH) * 6;
+			g_scroll += NcScale(kMatchH) * 6;
 			break;
 		case VK_PRIOR:
-			g_scroll -= ResultsScale(kMatchH) * 6;
+			g_scroll -= NcScale(kMatchH) * 6;
 			break;
 		case VK_HOME:
 			g_scroll = 0;
@@ -552,7 +548,7 @@ bool ResultsIsVisible() noexcept {
 }
 
 int ResultsHeight() noexcept {
-	return ResultsIsVisible() ? ResultsScale(kPanelH) : 0;
+	return ResultsIsVisible() ? NcScale(kPanelH) : 0;
 }
 
 void ResultsShow() noexcept {

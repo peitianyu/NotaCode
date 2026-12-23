@@ -159,12 +159,8 @@ static void QOOpenSelected() noexcept {
 	FileLoad(FileLoadFlag_Default, full.c_str());
 }
 
-static int QoScale(int v) noexcept {
-	return NcScale(v);
-}
-
 static void QOLayout(int w, int h) noexcept {
-	const int editH = QoScale(30);
+	const int editH = NcScale(30);
 	MoveWindow(hwndQOEdit, 0, 0, w, editH, TRUE);
 	MoveWindow(hwndQOList, 0, editH, w, h - editH, TRUE);
 }

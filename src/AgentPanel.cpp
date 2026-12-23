@@ -53,10 +53,6 @@ static int ClampI(int v, int lo, int hi) noexcept {
 	return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static int AgentScale(int v) noexcept {
-	return NcScale(v);
-}
-
 
 //----------------------------------------------------------------------
 // hax_core.dll loader
@@ -368,15 +364,15 @@ struct AttachChipGeom {
 static void ComputeAttachChips(int w, int compTop, std::vector<AttachChipGeom> &out) noexcept {
 	out.clear();
 	if (g_attachments.empty()) return;
-	const int pad = AgentScale(10);
-	const int top = compTop + AgentScale(8) + g_editH + AgentScale(6);
-	const int side = AgentScale(38);
-	const int gap = AgentScale(6);
-	const int badge = AgentScale(15);
+	const int pad = NcScale(10);
+	const int top = compTop + NcScale(8) + g_editH + NcScale(6);
+	const int side = NcScale(38);
+	const int gap = NcScale(6);
+	const int badge = NcScale(15);
 	const int avail = w - 2 * pad;
 	int x = pad;
 	for (size_t i = 0; i < g_attachments.size(); ++i) {
-		const int reserve = (i + 1 < g_attachments.size()) ? AgentScale(40) : 0;
+		const int reserve = (i + 1 < g_attachments.size()) ? NcScale(40) : 0;
 		if (x + side > pad + avail - reserve) break;
 		AttachChipGeom geom;
 		geom.index = i;
@@ -401,7 +397,7 @@ static void ActivateConversation(int slot, bool saveDraft) noexcept;
 //----------------------------------------------------------------------
 
 static HFONT MakeFont(int px, bool bold, const WCHAR *face, bool italic = false) noexcept {
-	return CreateFontW(-AgentScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
+	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
 		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, face);
 }
@@ -686,8 +682,8 @@ static void ThumbSize(const std::wstring &path, int maxW, int maxH, int &outW, i
 	int iw = 0, ih = 0;
 	void *image = ImageLoadCached(path, &iw, &ih);
 	if (image == nullptr || iw <= 0 || ih <= 0) {
-		outW = std::min(maxW, AgentScale(220));
-		outH = std::min(maxH, AgentScale(110));
+		outW = std::min(maxW, NcScale(220));
+		outH = std::min(maxH, NcScale(110));
 		return;
 	}
 	const double s = std::min(1.0, std::min(static_cast<double>(maxW) / iw, static_cast<double>(maxH) / ih));
@@ -2080,16 +2076,16 @@ static void ShowHistoryMenu() noexcept {
 //----------------------------------------------------------------------
 
 static int HeaderHeight() noexcept {
-	return AgentScale(52);
+	return NcScale(52);
 }
 
 static int AttachStripHeight() noexcept {
-	return g_attachments.empty() ? 0 : AgentScale(44);
+	return g_attachments.empty() ? 0 : NcScale(44);
 }
 
 static int ComposerHeight(int h) noexcept {
 	UNREFERENCED_PARAMETER(h);
-	return g_editH + AgentScale(58) + AttachStripHeight();
+	return g_editH + NcScale(58) + AttachStripHeight();
 }
 
 static int ComposerTop(int h) noexcept {
@@ -2110,15 +2106,15 @@ static void UpdateScrollBar() noexcept {
 }
 
 static int EditPadX() noexcept {
-	return AgentScale(8);
+	return NcScale(8);
 }
 
 static int EditPadY() noexcept {
-	return AgentScale(5);
+	return NcScale(5);
 }
 
 static int EditLineHeight() noexcept {
-	return g_fonts.hUI > 0 ? g_fonts.hUI : AgentScale(16);
+	return g_fonts.hUI > 0 ? g_fonts.hUI : NcScale(16);
 }
 
 static void AdjustEditHeight() noexcept {
@@ -2139,7 +2135,7 @@ static void UpdateEditRect() noexcept {
 	RECT rc;
 	GetClientRect(g_hwndEdit, &rc);
 	RECT fr = { EditPadX(), EditPadY(), rc.right - EditPadX(), rc.bottom - EditPadY() };
-	if (fr.right < fr.left + AgentScale(16)) fr.right = fr.left + AgentScale(16);
+	if (fr.right < fr.left + NcScale(16)) fr.right = fr.left + NcScale(16);
 	if (fr.bottom <= fr.top) fr.bottom = fr.top + 1;
 	SendMessageW(g_hwndEdit, EM_SETRECTNP, 0, reinterpret_cast<LPARAM>(&fr));
 }
@@ -2148,14 +2144,14 @@ static void PositionEdit() noexcept {
 	if (g_hwnd == nullptr || g_hwndEdit == nullptr) return;
 	RECT rc;
 	GetClientRect(g_hwnd, &rc);
-	const int pad = AgentScale(10);
+	const int pad = NcScale(10);
 	const int compTop = ComposerTop(rc.bottom);
 	const int oldH = g_editH;
-	MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+	MoveWindow(g_hwndEdit, pad, compTop + NcScale(8), rc.right - 2 * pad, g_editH, TRUE);
 	// the width changed, so soft-wrapped line count may have changed too
 	AdjustEditHeight();
 	if (g_editH != oldH) {
-		MoveWindow(g_hwndEdit, pad, compTop + AgentScale(8), rc.right - 2 * pad, g_editH, TRUE);
+		MoveWindow(g_hwndEdit, pad, compTop + NcScale(8), rc.right - 2 * pad, g_editH, TRUE);
 	}
 	UpdateEditRect();
 }
@@ -2492,7 +2488,7 @@ static void MdWrapLine(const std::vector<VisRun> &runs, int maxW, bool isCode, s
 		return;
 	}
 
-	const int limit = maxW > AgentScale(40) ? maxW : AgentScale(40);
+	const int limit = maxW > NcScale(40) ? maxW : NcScale(40);
 	size_t lineStart = 0, lastSpace = 0;
 	bool hasSpace = false;
 	int x = 0;
@@ -2615,9 +2611,9 @@ static void MdBuildTable(const std::vector<MdRow> &rows, int availW, std::vector
 	for (const MdRow &r : rows) cols = std::max(cols, r.size());
 	if (cols == 0) return;
 
-	const int minCol = AgentScale(20);
-	const int minReadable = AgentScale(80);
-	const int gap = AgentScale(18);
+	const int minCol = NcScale(20);
+	const int minReadable = NcScale(80);
+	const int gap = NcScale(18);
 	std::vector<int> colW(cols, minCol);
 	std::vector<int> colTotal(cols, 0);
 	for (const MdRow &r : rows) {
@@ -2741,7 +2737,7 @@ static bool BuildAssistantVisMarkdown(Entry &e, int contentW) noexcept {
 	while (!mdLines.empty() && isBlank(mdLines.back())) mdLines.pop_back();
 	if (mdLines.empty()) return false;
 
-	const int codeMaxW = contentW - AgentScale(14);
+	const int codeMaxW = contentW - NcScale(14);
 	bool inCode = false;
 	auto codePad = [&](bool on) {
 		if (on == inCode) return;
@@ -2836,7 +2832,7 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 	switch (e.kind) {
 	case K_User: {
 		const int maxBubble = contentW * 88 / 100;
-		const int inner = maxBubble - AgentScale(24);
+		const int inner = maxBubble - NcScale(24);
 		e.images.clear();
 		std::wstring wide = ExtractPastedImages(Utf8ToWide(e.text), e.images);
 		AddWrappedLines(e.vis, wide, ST_BODY, inner > 40 ? inner : 40);
@@ -2897,7 +2893,7 @@ static void BuildVis(Entry &e, int contentW) noexcept {
 	}
 	case K_Tool: {
 		if (e.expanded) {
-			const int maxW = contentW - AgentScale(20);
+			const int maxW = contentW - NcScale(20);
 			if (!e.args.empty()) {
 				AddWrappedLines(e.vis, Utf8ToWide(e.args), ST_TOOLOUT, maxW);
 			}
@@ -2929,7 +2925,7 @@ static void RebuildLayout() noexcept {
 	g_viewH = compTop - headerH;
 	if (g_viewH < 1) g_viewH = 1;
 
-	const int margin = AgentScale(14);
+	const int margin = NcScale(14);
 	const int contentW = ClampI(w - 2 * margin, 80, 4000);
 	if (contentW != g_lastContentW) {
 		g_lastContentW = contentW;
@@ -2937,7 +2933,7 @@ static void RebuildLayout() noexcept {
 			for (Entry &e : g_convs[ci].entries) e.dirty = true;
 		}
 	}
-	int y = AgentScale(10);
+	int y = NcScale(10);
 
 	for (Entry &e : g_entries) {
 		if (e.hidden) {
@@ -2965,12 +2961,12 @@ static void RebuildLayout() noexcept {
 			std::vector<Thumb> thumbs;
 			int maxImgW = 0;
 			int imagesH = 0;
-			const int imgMaxW = std::max(contentW - AgentScale(24), AgentScale(64));
-			const int imgMaxH = AgentScale(200);
+			const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
+			const int imgMaxH = NcScale(200);
 			for (const std::wstring &imgPath : e.images) {
 				Thumb t = { 0, 0 };
 				ThumbSize(imgPath, imgMaxW, imgMaxH, t.w, t.h);
-				if (!thumbs.empty()) imagesH += AgentScale(6);
+				if (!thumbs.empty()) imagesH += NcScale(6);
 				thumbs.push_back(t);
 				if (t.w > maxImgW) maxImgW = t.w;
 				imagesH += t.h;
@@ -2978,90 +2974,90 @@ static void RebuildLayout() noexcept {
 			int lineCount = static_cast<int>(e.vis.size());
 			if (lineCount == 0 && thumbs.empty()) lineCount = 1;
 			const int textH = lineCount * g_fonts.hUI;
-			const int gap = (textH > 0 && !thumbs.empty()) ? AgentScale(6) : 0;
-			const int bubbleW = ClampI(std::max(textW, maxImgW) + AgentScale(24), AgentScale(40), contentW);
-			const int bubbleH = textH + gap + imagesH + AgentScale(16);
+			const int gap = (textH > 0 && !thumbs.empty()) ? NcScale(6) : 0;
+			const int bubbleW = ClampI(std::max(textW, maxImgW) + NcScale(24), NcScale(40), contentW);
+			const int bubbleH = textH + gap + imagesH + NcScale(16);
 			e.bubble.left = w - margin - bubbleW;
 			e.bubble.top = y;
 			e.bubble.right = w - margin;
 			e.bubble.bottom = y + bubbleH;
 			for (size_t i = 0; i < e.vis.size(); ++i) {
 				VisLine &vl = e.vis[i];
-				vl.x = e.bubble.left + AgentScale(12);
-				vl.y = y + AgentScale(8) + static_cast<int>(i) * g_fonts.hUI;
-				vl.w = bubbleW - AgentScale(24);
+				vl.x = e.bubble.left + NcScale(12);
+				vl.y = y + NcScale(8) + static_cast<int>(i) * g_fonts.hUI;
+				vl.w = bubbleW - NcScale(24);
 				vl.h = g_fonts.hUI;
 			}
 			e.imageBoxes.clear();
-			int iy = y + AgentScale(8) + textH + gap;
+			int iy = y + NcScale(8) + textH + gap;
 			for (size_t i = 0; i < thumbs.size(); ++i) {
 				VisImage box;
 				box.index = static_cast<int>(i);
-				box.x = e.bubble.left + AgentScale(12);
+				box.x = e.bubble.left + NcScale(12);
 				box.y = iy;
 				box.w = thumbs[i].w;
 				box.h = thumbs[i].h;
 				e.imageBoxes.push_back(box);
-				iy += thumbs[i].h + AgentScale(6);
+				iy += thumbs[i].h + NcScale(6);
 			}
 			e.height = bubbleH;
 		} else if (e.kind == K_Tool) {
-			const int headH = AgentScale(30);
+			const int headH = NcScale(30);
 			int cur = y + headH;
 			// tool-result images (screenshots read by the agent) stay visible
 			// even when the card is collapsed: they are the card's result
 			e.imageBoxes.clear();
-			const int imgMaxW = std::max(contentW - AgentScale(24), AgentScale(64));
-			const int imgMaxH = AgentScale(240);
+			const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
+			const int imgMaxH = NcScale(240);
 			for (size_t i = 0; i < e.images.size(); ++i) {
 				int tw = 0, th = 0;
 				ThumbSize(e.images[i], imgMaxW, imgMaxH, tw, th);
 				VisImage box;
 				box.index = static_cast<int>(i);
-				box.x = margin + AgentScale(10);
+				box.x = margin + NcScale(10);
 				box.y = cur;
 				box.w = tw;
 				box.h = th;
 				e.imageBoxes.push_back(box);
-				cur += th + AgentScale(8);
+				cur += th + NcScale(8);
 			}
 			for (VisLine &vl : e.vis) {
 				int lh = g_fonts.hUI;
 				FontForStyle(g_fonts, vl.style, &lh);
-				if (vl.style == ST_CODE_PAD) lh = AgentScale(4);
-				vl.x = margin + AgentScale(10);
+				if (vl.style == ST_CODE_PAD) lh = NcScale(4);
+				vl.x = margin + NcScale(10);
 				vl.y = cur;
-				vl.w = contentW - AgentScale(20);
+				vl.w = contentW - NcScale(20);
 				vl.h = lh;
 				cur += lh;
 			}
-			e.height = (cur - y) + ((e.expanded || !e.images.empty()) ? AgentScale(8) : 0);
+			e.height = (cur - y) + ((e.expanded || !e.images.empty()) ? NcScale(8) : 0);
 		} else {
 			int cur = y;
 			for (VisLine &vl : e.vis) {
 				int lh = g_fonts.hUI;
 				FontForStyle(g_fonts, vl.style, &lh);
-				if (vl.style == ST_CODE_PAD) lh = AgentScale(5);
-				if (vl.style == ST_TABLE_RULE) lh = AgentScale(9);
-				vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? AgentScale(8) : 0);
+				if (vl.style == ST_CODE_PAD) lh = NcScale(5);
+				if (vl.style == ST_TABLE_RULE) lh = NcScale(9);
+				vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? NcScale(8) : 0);
 				vl.y = cur;
-				vl.w = contentW - AgentScale(8);
+				vl.w = contentW - NcScale(8);
 				vl.h = lh;
 				cur += lh;
 			}
 			e.height = cur - y;
-			if (e.height <= 0) e.height = AgentScale(6);
+			if (e.height <= 0) e.height = NcScale(6);
 		}
-		y += e.height + AgentScale(8);
+		y += e.height + NcScale(8);
 	}
 
 	if (g_busy) {
 		g_busyY = y;
-		y += AgentScale(26);
+		y += NcScale(26);
 	} else {
 		g_busyY = y;
 	}
-	g_contentH = y + AgentScale(10);
+	g_contentH = y + NcScale(10);
 
 	const int maxScroll = g_contentH > g_viewH ? g_contentH - g_viewH : 0;
 	if (g_stickBottom) g_scrollY = maxScroll;
@@ -3122,14 +3118,14 @@ static void DrawThumbnail(HDC dc, const std::wstring &path, const RECT &box, con
 	}
 	const int bw = box.right - box.left;
 	const int bh = box.bottom - box.top;
-	if (withHint && bw >= AgentScale(120) && bh >= AgentScale(56)) {
+	if (withHint && bw >= NcScale(120) && bh >= NcScale(56)) {
 		const std::wstring hint = U(L"Click to view", L"点击查看");
 		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.smallFont);
 		SIZE sz = { 0, 0 };
 		GetTextExtentPoint32W(dc, hint.c_str(), static_cast<int>(hint.size()), &sz);
 		SelectObject(dc, oldFont);
-		RECT hr = { box.right - sz.cx - AgentScale(12), box.bottom - AgentScale(24),
-			box.right - AgentScale(2), box.bottom - AgentScale(2) };
+		RECT hr = { box.right - sz.cx - NcScale(12), box.bottom - NcScale(24),
+			box.right - NcScale(2), box.bottom - NcScale(2) };
 		const HBRUSH brHint = CreateSolidBrush(pal.codeBg);
 		FillRect(dc, &hr, brHint);
 		DeleteObject(brHint);
@@ -3149,8 +3145,8 @@ static void DrawAttachChips(HDC dc, int w, int compTop, const Palette &pal) noex
 	for (const AttachChipGeom &g : chips) {
 		if (g.index >= g_attachments.size()) continue;
 		const RECT &box = g.chip;
-		FillRoundRect(dc, box, AgentScale(6), pal.cardBg, pal.border, true);
-		const int inset = AgentScale(4);
+		FillRoundRect(dc, box, NcScale(6), pal.cardBg, pal.border, true);
+		const int inset = NcScale(4);
 		RECT inner = { box.left + inset, box.top + inset, box.right - inset, box.bottom - inset };
 		const std::wstring &path = g_attachments[g.index];
 		void *image = ImageLoadCached(path, nullptr, nullptr);
@@ -3165,14 +3161,14 @@ static void DrawAttachChips(HDC dc, int w, int compTop, const Palette &pal) noex
 		} else {
 			DrawCenteredText(dc, g_fonts.smallFont, pal.muted, inner, L"?");
 		}
-		FillRoundRect(dc, g.close, AgentScale(7), pal.accent, pal.accent, false);
+		FillRoundRect(dc, g.close, NcScale(7), pal.accent, pal.accent, false);
 		DrawCenteredText(dc, g_fonts.smallFont, pal.accentText, g.close, L"×");
 	}
 	if (!chips.empty() && chips.size() < g_attachments.size()) {
 		WCHAR more[32];
 		swprintf_s(more, COUNTOF(more), L"+%d", static_cast<int>(g_attachments.size() - chips.size()));
 		const RECT &last = chips.back().chip;
-		RECT mr = { last.right + AgentScale(4), last.top, last.right + AgentScale(48), last.bottom };
+		RECT mr = { last.right + NcScale(4), last.top, last.right + NcScale(48), last.bottom };
 		const HGDIOBJ oldFont = SelectObject(dc, g_fonts.smallFont);
 		SetBkMode(dc, TRANSPARENT);
 		SetTextColor(dc, pal.muted);
@@ -3509,7 +3505,7 @@ static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RE
 	// inline code background
 	for (size_t i = 0; i < vl.runs.size(); ++i) {
 		if (vl.runs[i].style != ST_INLINECODE) continue;
-		RECT br = { xs[i] - AgentScale(2), y, xs[i] + ws[i] + AgentScale(2), y + lh };
+		RECT br = { xs[i] - NcScale(2), y, xs[i] + ws[i] + NcScale(2), y + lh };
 		const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
 		FillRect(dc, &br, brCode);
 		DeleteObject(brCode);
@@ -3550,7 +3546,7 @@ static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RE
 		if (run.style == ST_LINK) {
 			const HPEN pen = CreatePen(PS_SOLID, 1, color);
 			const HGDIOBJ oldPen = SelectObject(dc, pen);
-			const int uy = y + lh - AgentScale(2);
+			const int uy = y + lh - NcScale(2);
 			MoveToEx(dc, xs[i], uy, nullptr);
 			LineTo(dc, xs[i] + ws[i], uy);
 			SelectObject(dc, oldPen);
@@ -3582,7 +3578,7 @@ static void PaintAgent(HDC hdc) noexcept {
 
 	const int headerH = HeaderHeight();
 	const int compTop = ComposerTop(h);
-	const int pad = AgentScale(11);
+	const int pad = NcScale(11);
 
 	// ---------------- header ----------------
 	g_rcHeader = { 0, 0, w, headerH };
@@ -3591,32 +3587,32 @@ static void PaintAgent(HDC hdc) noexcept {
 		RECT hr = { 0, 0, w, headerH };
 		FillRect(mem, &hr, brHeader);
 		DeleteObject(brHeader);
-		const int lineY = headerH - AgentScale(3);
+		const int lineY = headerH - NcScale(3);
 		const HBRUSH brLine = CreateSolidBrush(pal.border);
 		RECT lr = { 0, lineY, w, lineY + 1 };
 		FillRect(mem, &lr, brLine);
 		DeleteObject(brLine);
 
-		const int btn = AgentScale(28);
+		const int btn = NcScale(28);
 		int right = w - pad;
-		g_rcNew = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
-		right -= btn + AgentScale(6);
+		g_rcNew = { right - btn, NcScale(12), right, NcScale(12) + btn };
+		right -= btn + NcScale(6);
 		g_rcResume = { 0, 0, 0, 0 };
 		if (g_canResume && !g_busy) {
-			g_rcResume = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
-			right -= btn + AgentScale(6);
+			g_rcResume = { right - btn, NcScale(12), right, NcScale(12) + btn };
+			right -= btn + NcScale(6);
 		}
-		g_rcHistory = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
-		right -= btn + AgentScale(6);
-		g_rcMore = { right - btn, AgentScale(12), right, AgentScale(12) + btn };
-		right -= btn + AgentScale(6);
+		g_rcHistory = { right - btn, NcScale(12), right, NcScale(12) + btn };
+		right -= btn + NcScale(6);
+		g_rcMore = { right - btn, NcScale(12), right, NcScale(12) + btn };
+		right -= btn + NcScale(6);
 
 		// title
 		{
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.title);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.text);
-			RECT tr = { pad, AgentScale(6), w - btn * 2 - pad, AgentScale(26) };
+			RECT tr = { pad, NcScale(6), w - btn * 2 - pad, NcScale(26) };
 			DrawTextW(mem, L"CHAT", -1, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE);
 			SelectObject(mem, oldFont);
 		}
@@ -3625,13 +3621,13 @@ static void PaintAgent(HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.muted);
-			RECT mr = { pad, AgentScale(26), g_rcMore.left - AgentScale(6), headerH - AgentScale(4) };
+			RECT mr = { pad, NcScale(26), g_rcMore.left - NcScale(6), headerH - NcScale(4) };
 			DrawTextW(mem, g_model.c_str(), -1, &mr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
 		// buttons
 		auto drawHeaderBtn = [&](const RECT &r, const WCHAR *glyph) {
-			FillRoundRect(mem, r, AgentScale(6), pal.cardBg, pal.border, true);
+			FillRoundRect(mem, r, NcScale(6), pal.cardBg, pal.border, true);
 			DrawCenteredText(mem, g_fonts.bold, pal.text, r, glyph);
 		};
 		drawHeaderBtn(g_rcNew, L"+");
@@ -3647,14 +3643,14 @@ static void PaintAgent(HDC hdc) noexcept {
 
 	if (g_entries.empty() && !g_busy) {
 		// empty state
-		int cy = headerH + (compTop - headerH) / 2 - AgentScale(30);
-		RECT titleR = { AgentScale(20), cy, w - AgentScale(20), cy + AgentScale(26) };
+		int cy = headerH + (compTop - headerH) / 2 - NcScale(30);
+		RECT titleR = { NcScale(20), cy, w - NcScale(20), cy + NcScale(26) };
 		DrawCenteredText(mem, g_fonts.heading, pal.text, titleR, U(L"What can I help you with?", L"有什么可以帮你的？"));
 		std::wstring sub = g_initFailed
 			? U(L"hax_core is not ready. See the note below.", L"hax_core 尚未就绪，请查看下方提示。")
 			: U(L"Describe a task — the agent can read and edit workspace files and run commands.",
 				L"用自然语言描述任务，Agent 会读取/修改工作区文件并运行命令。");
-		RECT subR = { AgentScale(24), cy + AgentScale(32), w - AgentScale(24), cy + AgentScale(120) };
+		RECT subR = { NcScale(24), cy + NcScale(32), w - NcScale(24), cy + NcScale(120) };
 		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, pal.muted);
@@ -3675,7 +3671,7 @@ static void PaintAgent(HDC hdc) noexcept {
 		if (e.kind == K_User) {
 			RECT br = e.bubble;
 			OffsetRect(&br, 0, oy);
-			FillRoundRect(mem, br, AgentScale(10), pal.bubbleBg, pal.bubbleBg, false);
+			FillRoundRect(mem, br, NcScale(10), pal.bubbleBg, pal.bubbleBg, false);
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
 				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
@@ -3688,14 +3684,14 @@ static void PaintAgent(HDC hdc) noexcept {
 				DrawThumbnail(mem, e.images[static_cast<size_t>(box.index)], ir, pal, true);
 			}
 		} else if (e.kind == K_Tool) {
-			RECT card = { AgentScale(10), top, w - AgentScale(10), top + e.height };
-			FillRoundRect(mem, card, AgentScale(8), pal.cardBg, pal.border, true);
+			RECT card = { NcScale(10), top, w - NcScale(10), top + e.height };
+			FillRoundRect(mem, card, NcScale(8), pal.cardBg, pal.border, true);
 			// arrow
 			const std::wstring arrow = e.expanded ? L"▾" : L"▸";
-			DrawLineText(mem, g_fonts.smallFont, pal.muted, view, AgentScale(16), top + AgentScale(6), arrow);
+			DrawLineText(mem, g_fonts.smallFont, pal.muted, view, NcScale(16), top + NcScale(6), arrow);
 			// tool name
 			const std::wstring name = Utf8ToWide(e.name.empty() ? std::string("tool") : e.name);
-			DrawLineText(mem, g_fonts.mono, pal.text, view, AgentScale(32), top + AgentScale(6), name, DT_END_ELLIPSIS);
+			DrawLineText(mem, g_fonts.mono, pal.text, view, NcScale(32), top + NcScale(6), name, DT_END_ELLIPSIS);
 			// status on the right
 			std::wstring st;
 			COLORREF stColor = pal.success;
@@ -3707,7 +3703,7 @@ static void PaintAgent(HDC hdc) noexcept {
 			SIZE sz;
 			GetTextExtentPoint32W(mem, st.c_str(), static_cast<int>(st.size()), &sz);
 			SelectObject(mem, oldFont);
-			DrawLineText(mem, g_fonts.smallFont, stColor, view, w - AgentScale(14) - sz.cx, top + AgentScale(7), st);
+			DrawLineText(mem, g_fonts.smallFont, stColor, view, w - NcScale(14) - sz.cx, top + NcScale(7), st);
 			// inline screenshots / images returned by the tool
 			for (const VisImage &box : e.imageBoxes) {
 				if (box.index < 0 || box.index >= static_cast<int>(e.images.size())) continue;
@@ -3731,14 +3727,14 @@ static void PaintAgent(HDC hdc) noexcept {
 				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_TABLE_RULE) {
 					const int ry = oy + vl.y + vl.h / 2;
-					RECT lr = { AgentScale(14), ry, w - AgentScale(14), ry + 1 };
+					RECT lr = { NcScale(14), ry, w - NcScale(14), ry + 1 };
 					const HBRUSH brRule = CreateSolidBrush(pal.border);
 					FillRect(mem, &lr, brRule);
 					DeleteObject(brRule);
 					continue;
 				}
 				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
-					RECT cr = { AgentScale(10), oy + vl.y, w - AgentScale(10), oy + vl.y + vl.h };
+					RECT cr = { NcScale(10), oy + vl.y, w - NcScale(10), oy + vl.y + vl.h };
 					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
 					FillRect(mem, &cr, brCode);
 					DeleteObject(brCode);
@@ -3765,7 +3761,7 @@ static void PaintAgent(HDC hdc) noexcept {
 		const int dots = static_cast<int>((tick / 350) % 4);
 		std::wstring txt = U(L"Thinking", L"正在思考");
 		for (int i = 0; i < dots; ++i) txt.push_back(L'•');
-		DrawLineText(mem, g_fonts.smallFont, pal.muted, view, AgentScale(14), y, txt);
+		DrawLineText(mem, g_fonts.smallFont, pal.muted, view, NcScale(14), y, txt);
 	}
 
 	RestoreDC(mem, -1);
@@ -3784,7 +3780,7 @@ static void PaintAgent(HDC hdc) noexcept {
 	}
 	// edit border around the child edit control
 	{
-		RECT er = { pad - 1, compTop + AgentScale(8) - 1, w - pad + 1, compTop + AgentScale(8) + g_editH + 1 };
+		RECT er = { pad - 1, compTop + NcScale(8) - 1, w - pad + 1, compTop + NcScale(8) + g_editH + 1 };
 		const HBRUSH brBdr = CreateSolidBrush(pal.border);
 		FrameRect(mem, &er, brBdr);
 		DeleteObject(brBdr);
@@ -3793,19 +3789,19 @@ static void PaintAgent(HDC hdc) noexcept {
 	DrawAttachChips(mem, w, compTop, pal);
 	// footer: status/hint + send button
 	{
-		const int footerTop = compTop + AgentScale(8) + g_editH + AgentScale(6) + AttachStripHeight();
+		const int footerTop = compTop + NcScale(8) + g_editH + NcScale(6) + AttachStripHeight();
 		const std::wstring hint = g_status.empty()
 			? U(L"Enter to send · Shift+Enter newline · Ctrl+V pastes images", L"Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴图片")
 			: g_status;
-		RECT hr = { pad, footerTop, w - AgentScale(46), footerTop + AgentScale(26) };
+		RECT hr = { pad, footerTop, w - NcScale(46), footerTop + NcScale(26) };
 		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, pal.muted);
 		DrawTextW(mem, hint.c_str(), -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		SelectObject(mem, oldFont);
 
-		const int btnSize = AgentScale(28);
-		g_rcSend = { w - pad - btnSize, footerTop + AgentScale(1), w - pad, footerTop + AgentScale(1) + btnSize };
+		const int btnSize = NcScale(28);
+		g_rcSend = { w - pad - btnSize, footerTop + NcScale(1), w - pad, footerTop + NcScale(1) + btnSize };
 		const bool hasText = (g_hwndEdit != nullptr && GetWindowTextLengthW(g_hwndEdit) > 0) || !g_attachments.empty();
 		const COLORREF fill = g_busy ? pal.warn : ((g_inited && hasText) ? pal.accent : pal.border);
 		const HBRUSH brBtn = CreateSolidBrush(fill);
@@ -3870,7 +3866,7 @@ static bool ToggleHeaderAt(int mouseY) noexcept {
 				return true;
 			}
 		} else if (e.kind == K_Tool) {
-			if (y >= e.top && y < e.top + AgentScale(30)) {
+			if (y >= e.top && y < e.top + NcScale(30)) {
 				e.expanded = !e.expanded;
 				e.dirty = true;
 				g_needLayout = true;
@@ -3879,7 +3875,7 @@ static bool ToggleHeaderAt(int mouseY) noexcept {
 				return true;
 			}
 		} else if (e.kind == K_Reasoning) {
-			const int headH = e.vis.empty() ? e.height : (e.vis[0].h > 0 ? e.vis[0].h : AgentScale(18));
+			const int headH = e.vis.empty() ? e.height : (e.vis[0].h > 0 ? e.vis[0].h : NcScale(18));
 			if (y >= e.top && y < e.top + headH) {
 				e.collapsed = !e.collapsed;
 				e.dirty = true;
@@ -4114,8 +4110,8 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		GetScrollInfo(hwnd, SB_VERT, &si);
 		int pos = g_scrollY;
 		switch (LOWORD(wParam)) {
-		case SB_LINEUP: pos -= AgentScale(24); break;
-		case SB_LINEDOWN: pos += AgentScale(24); break;
+		case SB_LINEUP: pos -= NcScale(24); break;
+		case SB_LINEDOWN: pos += NcScale(24); break;
 		case SB_PAGEUP: pos -= g_viewH; break;
 		case SB_PAGEDOWN: pos += g_viewH; break;
 		case SB_THUMBTRACK:
@@ -4130,7 +4126,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 
 	case WM_MOUSEWHEEL: {
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-		ScrollBy(-(delta / WHEEL_DELTA) * AgentScale(24) * 3);
+		ScrollBy(-(delta / WHEEL_DELTA) * NcScale(24) * 3);
 		return 0;
 	}
 
@@ -4227,10 +4223,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			g_stickBottom = false;
 			InvalidateRect(hwnd, nullptr, FALSE);
 		}
-		if (y < headerH + AgentScale(14)) {
-			ScrollBy(-AgentScale(22));
-		} else if (y > compTop - AgentScale(14)) {
-			ScrollBy(AgentScale(22));
+		if (y < headerH + NcScale(14)) {
+			ScrollBy(-NcScale(22));
+		} else if (y > compTop - NcScale(14)) {
+			ScrollBy(NcScale(22));
 		}
 		return 0;
 	}

@@ -464,11 +464,7 @@ static const int kMaxScrollLines = 500;
 
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
-static int TermScale(int v) noexcept {
-	return NcScale(v);
-}
-
-static int TermTabBarH() noexcept { return TermScale(kTabBarPx); }
+static int TermTabBarH() noexcept { return NcScale(kTabBarPx); }
 
 static void TermTabLabel(const TermTab *tab, WCHAR *buf, int cch) noexcept;
 
@@ -1445,7 +1441,7 @@ static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out, std:
 		out.push_back(lr);
 		return;
 	}
-	const int sp = TermScale(kSplitPx);
+	const int sp = NcScale(kSplitPx);
 	const int w = r.right - r.left;
 	const int h = r.bottom - r.top;
 	if (n->vertical) {
@@ -1505,7 +1501,7 @@ static void TermLayoutNode(PaneNode *n, RECT r, std::vector<LeafRect> &out, std:
 
 // divider under the point (with a small hit slop): index into gSplits, or -1
 static int TermSplitHitTest(int x, int y) noexcept {
-	const int slop = TermScale(2);
+	const int slop = NcScale(2);
 	for (size_t i = 0; i < gSplits.size(); i++) {
 		const RECT &rc = gSplits[i].rc;
 		if (x >= rc.left - slop && x < rc.right + slop && y >= rc.top - slop && y < rc.bottom + slop) {
@@ -1544,11 +1540,11 @@ static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noex
 	out.clear();
 	if (hdc == nullptr || width <= 0) return;
 	const int barH = TermTabBarH();
-	const int plusW = TermScale(kTabPlusPx);
-	const int pad = TermScale(kTabPadPx);
-	const int closeW = TermScale(kTabClosePx);
-	const int minW = TermScale(kTabMinPx);
-	const int maxW = TermScale(kTabMaxPx);
+	const int plusW = NcScale(kTabPlusPx);
+	const int pad = NcScale(kTabPadPx);
+	const int closeW = NcScale(kTabClosePx);
+	const int minW = NcScale(kTabMinPx);
+	const int maxW = NcScale(kTabMaxPx);
 	const HGDIOBJ hOldFont = SelectObject(hdc, gFont != nullptr ? gFont : GetStockObject(DEFAULT_GUI_FONT));
 
 	const int n = static_cast<int>(gTabs.size());
@@ -1568,7 +1564,7 @@ static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noex
 	const int avail = (width > plusW * 3) ? (width - plusW * 3) : minW;
 	if (n > 0 && total > avail) {
 		int per = avail / n;
-		if (per < minW) per = TermScale(32);
+		if (per < minW) per = NcScale(32);
 		for (int i = 0; i < n; i++) {
 			if (widths[i] > per) widths[i] = per;
 		}
@@ -2177,7 +2173,7 @@ static void TermTabLabel(const TermTab *tab, WCHAR *buf, int cch) noexcept {
 
 // icon for the split buttons: an outlined box cut by a vertical / horizontal line
 static void TermDrawSplitIcon(HDC hdc, const RECT &rc, bool vertical, COLORREF color) noexcept {
-	const int side = TermScale(13);
+	const int side = NcScale(13);
 	const int cx = (rc.left + rc.right) / 2;
 	const int cy = (rc.top + rc.bottom) / 2;
 	const RECT box = { cx - side / 2, cy - side / 2, cx - side / 2 + side, cy - side / 2 + side };
@@ -2264,7 +2260,7 @@ static void TermPaint(HWND hwnd) noexcept {
 		TermTabLabel(tabBox, label, COUNTOF(label));
 		SetTextColor(mem, bActiveTab ? crText : crInactive);
 		RECT rcText = b.rc;
-		rcText.left += TermScale(kTabPadPx);
+		rcText.left += NcScale(kTabPadPx);
 		rcText.right = b.rcClose.left;
 		DrawTextW(mem, label, -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		RECT rcClose = b.rcClose;
@@ -2279,12 +2275,12 @@ static void TermPaint(HWND hwnd) noexcept {
 
 	// find bar (Ctrl+F) on the right side of the tab bar
 	if (gFindOpen) {
-		const int boxW = TermScale(330);
+		const int boxW = NcScale(330);
 		RECT box;
-		box.right = w - TermScale(6);
+		box.right = w - NcScale(6);
 		box.left = box.right - boxW;
-		box.top = TermScale(2);
-		box.bottom = barH - TermScale(3);
+		box.top = NcScale(2);
+		box.bottom = barH - NcScale(3);
 		if (box.left < 0) box.left = 0;
 		const HBRUSH hbrBox = CreateSolidBrush(bDark ? RGB(37, 37, 38) : RGB(255, 255, 255));
 		FillRect(mem, &box, hbrBox);
@@ -2302,7 +2298,7 @@ static void TermPaint(HWND hwnd) noexcept {
 			}
 		}
 		RECT rcCounter = box;
-		rcCounter.right -= TermScale(6);
+		rcCounter.right -= NcScale(6);
 		SetTextColor(mem, crInactive);
 		DrawTextW(mem, counter, -1, &rcCounter, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 		WCHAR text[220];
@@ -2312,8 +2308,8 @@ static void TermPaint(HWND hwnd) noexcept {
 			lstrcpynW(text, UiText(L"Find in terminal", L"在终端中查找"), COUNTOF(text));
 		}
 		RECT rcFind = box;
-		rcFind.left += TermScale(6);
-		rcFind.right -= TermScale(50);
+		rcFind.left += NcScale(6);
+		rcFind.right -= NcScale(50);
 		SetTextColor(mem, (gFindLen > 0) ? crText : crInactive);
 		DrawTextW(mem, text, -1, &rcFind, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 	}
@@ -2908,7 +2904,7 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 				gSplitDragNode = nullptr;
 				return 0;
 			}
-			const int sp = TermScale(kSplitPx);
+			const int sp = NcScale(kSplitPx);
 			float ratio = gSplitDragNode->ratio;
 			if (gSplitDragVertical) {
 				const int span = (gSplitDragRect.right - gSplitDragRect.left) - sp;

@@ -64,10 +64,6 @@ static int g_statusHeight;
 static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
-static int SearchScale(int v) noexcept {
-	return NcScale(v);
-}
-
 static HBRUSH SearchDarkBrush() noexcept {
 	if (g_brushDark == nullptr) {
 		g_brushDark = CreateSolidBrush(RGB(30, 30, 30));
@@ -79,8 +75,8 @@ static void SearchLayout(int w, int h) noexcept {
 	if (hwndSearchEdit == nullptr || hwndSearchList == nullptr) {
 		return;
 	}
-	const int editH = SearchScale(32);
-	g_statusHeight = SearchScale(24);
+	const int editH = NcScale(32);
+	g_statusHeight = NcScale(24);
 	int listH = h - editH - g_statusHeight;
 	if (listH < 0) {
 		listH = 0;
@@ -398,8 +394,8 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		SetBkMode(hdc, TRANSPARENT);
 		SetTextColor(hdc, crText);
 		RECT rcText = rcS;
-		rcText.left += SearchScale(8);
-		rcText.right -= SearchScale(8);
+		rcText.left += NcScale(8);
+		rcText.right -= NcScale(8);
 		DrawTextW(hdc, g_status.c_str(), -1, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		SelectObject(hdc, hOldFont);
 		EndPaint(hwnd, &ps);
@@ -502,10 +498,10 @@ void SearchShow(HWND hwndMain) noexcept {
 	g_searchPrevFocus = GetFocus();
 	RECT rcMain;
 	GetWindowRect(hwndMain, &rcMain);
-	const int w = SearchScale(820);
-	const int h = SearchScale(430);
+	const int w = NcScale(820);
+	const int h = NcScale(430);
 	const int x = rcMain.left + ((rcMain.right - rcMain.left) - w) / 2;
-	int y = rcMain.top + SearchScale(90);
+	int y = rcMain.top + NcScale(90);
 	if (y < rcMain.top) {
 		y = rcMain.top;
 	}

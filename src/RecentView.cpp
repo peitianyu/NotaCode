@@ -37,10 +37,6 @@ const WCHAR *const kWelcomeClass = L"NP4WelcomeView";
 const size_t kMaxRecent = 12;
 const int kShowRecent = 6;
 
-int Scale(int v) noexcept {
-	return NcScale(v);
-}
-
 //----------------------------------------------------------------------
 // storage
 //----------------------------------------------------------------------
@@ -141,7 +137,7 @@ Fonts g_fonts;
 HDC g_measure = nullptr;
 
 HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
-	return CreateFontW(-Scale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
 		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, face);
 }
@@ -212,11 +208,11 @@ Palette GetPal() noexcept {
 }
 
 int RowHeight() noexcept {
-	return Scale(52);
+	return NcScale(52);
 }
 
 int RowGap() noexcept {
-	return Scale(8);
+	return NcScale(8);
 }
 
 struct Layout {
@@ -228,16 +224,16 @@ struct Layout {
 
 Layout ComputeLayout(int w, int h) noexcept {
 	Layout l = {};
-	const int listW = std::min(std::max(w - Scale(48), Scale(220)), Scale(680));
+	const int listW = std::min(std::max(w - NcScale(48), NcScale(220)), NcScale(680));
 	const int x = (w - listW) / 2;
 	const int count = std::min(RecentItemsCount(), kShowRecent);
-	const int rowsH = count > 0 ? count * RowHeight() + (count - 1) * RowGap() : Scale(40);
-	const int total = g_fonts.hHeading + Scale(10) + g_fonts.hSmall + Scale(20) + rowsH;
-	int y = std::max(Scale(24), (h - total) / 2);
+	const int rowsH = count > 0 ? count * RowHeight() + (count - 1) * RowGap() : NcScale(40);
+	const int total = g_fonts.hHeading + NcScale(10) + g_fonts.hSmall + NcScale(20) + rowsH;
+	int y = std::max(NcScale(24), (h - total) / 2);
 	l.rcTitle = { x, y, x + listW, y + g_fonts.hHeading };
-	y += g_fonts.hHeading + Scale(10);
+	y += g_fonts.hHeading + NcScale(10);
 	l.rcSub = { x, y, x + listW, y + g_fonts.hSmall };
-	y += g_fonts.hSmall + Scale(20);
+	y += g_fonts.hSmall + NcScale(20);
 	l.count = count;
 	for (int i = 0; i < count; i++) {
 		l.rcRows[i] = { x, y, x + listW, y + RowHeight() };
@@ -301,13 +297,13 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 		const HPEN penCard = CreatePen(PS_SOLID, 1, pal.cardBorder);
 		const HGDIOBJ oldBr = SelectObject(mem, brCard);
 		const HGDIOBJ oldPen = SelectObject(mem, penCard);
-		RoundRect(mem, row.left, row.top, row.right, row.bottom, Scale(8), Scale(8));
+		RoundRect(mem, row.left, row.top, row.right, row.bottom, NcScale(8), NcScale(8));
 		SelectObject(mem, oldBr);
 		SelectObject(mem, oldPen);
 		DeleteObject(brCard);
 		DeleteObject(penCard);
 
-		const int pad = Scale(12);
+		const int pad = NcScale(12);
 		int x = row.left + pad;
 		// kind badge (folder / file)
 		{
@@ -315,15 +311,15 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 			SIZE sz = { 0, 0 };
 			GetTextExtentPoint32W(mem, kind.c_str(), static_cast<int>(kind.size()), &sz);
-			const int bw = sz.cx + Scale(12);
-			const int bh = g_fonts.hSmall + Scale(4);
+			const int bw = sz.cx + NcScale(12);
+			const int bh = g_fonts.hSmall + NcScale(4);
 			RECT kr = { x, row.top + (row.bottom - row.top - bh) / 2, x + bw, row.top + (row.bottom - row.top + bh) / 2 };
 			FillRectColor(mem, kr, pal.cardBorder);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.text);
 			DrawTextW(mem, kind.c_str(), -1, &kr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
-			x += bw + Scale(10);
+			x += bw + NcScale(10);
 		}
 		// env badge on the right
 		int rightText = row.right - pad;
@@ -333,8 +329,8 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 				const HGDIOBJ oldFont = SelectObject(mem, g_fonts.badge);
 				SIZE sz = { 0, 0 };
 				GetTextExtentPoint32W(mem, env.c_str(), static_cast<int>(env.size()), &sz);
-				const int bw = sz.cx + Scale(14);
-				const int bh = g_fonts.hSmall + Scale(6);
+				const int bw = sz.cx + NcScale(14);
+				const int bh = g_fonts.hSmall + NcScale(6);
 				RECT er = { row.right - pad - bw, row.top + (row.bottom - row.top - bh) / 2,
 					row.right - pad, row.top + (row.bottom - row.top + bh) / 2 };
 				FillRectColor(mem, er, pal.badgeBg);
@@ -342,7 +338,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 				SetTextColor(mem, pal.badgeText);
 				DrawTextW(mem, env.c_str(), -1, &er, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 				SelectObject(mem, oldFont);
-				rightText = er.left - Scale(10);
+				rightText = er.left - NcScale(10);
 			}
 		}
 		// name + path
@@ -354,7 +350,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.bold);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.text);
-			RECT nr = { x, row.top + Scale(7), std::max(x + Scale(20), rightText), row.top + Scale(7) + g_fonts.hUI };
+			RECT nr = { x, row.top + NcScale(7), std::max(x + NcScale(20), rightText), row.top + NcScale(7) + g_fonts.hUI };
 			DrawTextW(mem, name.c_str(), -1, &nr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
@@ -362,14 +358,14 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.muted);
-			RECT pr = { x, row.top + Scale(7) + g_fonts.hUI + Scale(1),
-				std::max(x + Scale(20), rightText), row.bottom - Scale(4) };
+			RECT pr = { x, row.top + NcScale(7) + g_fonts.hUI + NcScale(1),
+				std::max(x + NcScale(20), rightText), row.bottom - NcScale(4) };
 			DrawTextW(mem, parent.c_str(), -1, &pr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
 	}
 	if (RecentItemsCount() == 0) {
-		RECT r = { Scale(20), h / 2, w - Scale(20), h / 2 + Scale(30) };
+		RECT r = { NcScale(20), h / 2, w - NcScale(20), h / 2 + NcScale(30) };
 		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.ui);
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, pal.muted);

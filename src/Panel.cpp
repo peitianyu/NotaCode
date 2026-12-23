@@ -44,10 +44,6 @@ static int  iDragStartSize = 0;
 static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
-static int PanelScale(int v) noexcept {
-	return NcScale(v);
-}
-
 static int PanelSlotFromWindow(HWND hwnd) noexcept {
 	const int id = GetDlgCtrlID(hwnd);
 	if (id >= kPanelSlotIdBase && id < kPanelSlotIdBase + PanelSlot_Count) {
@@ -94,8 +90,8 @@ static void RegisterPanelClasses(HINSTANCE hInstance) noexcept {
 }
 
 static int PanelClampSize(int size, int limit) noexcept {
-	const int minSize = PanelScale(kMinPanelSize);
-	int maxSize = limit - PanelScale(kEditorMinSize);
+	const int minSize = NcScale(kMinPanelSize);
+	int maxSize = limit - NcScale(kEditorMinSize);
 	if (maxSize < minSize) {
 		maxSize = minSize;
 	}
@@ -342,14 +338,14 @@ void PanelLayout(HWND hwndMain, int* px, int* py, int* pcx, int* pcy) noexcept {
 		return;
 	}
 
-	const int split = PanelScale(kSplitterSize);
+	const int split = NcScale(kSplitterSize);
 	int x = *px;
 	int y = *py;
 	int cx = *pcx;
 	int cy = *pcy;
 
 	// Left sidebar: spans the full height of the editor area.
-	if (bPanelVisible[PanelSlot_Sidebar] && cx > PanelScale(kEditorMinSize)) {
+	if (bPanelVisible[PanelSlot_Sidebar] && cx > NcScale(kEditorMinSize)) {
 		const int w = PanelClampSize(iPanelSize[PanelSlot_Sidebar], cx);
 		SetWindowPos(hwndSlot[PanelSlot_Sidebar], nullptr, x, y, w, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		SetWindowPos(hwndSplit[PanelSlot_Sidebar], nullptr, x + w, y, split, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -361,7 +357,7 @@ void PanelLayout(HWND hwndMain, int* px, int* py, int* pcx, int* pcy) noexcept {
 	}
 
 	// Right chat slot: spans the full height too (reserved for P7).
-	if (bPanelVisible[PanelSlot_Chat] && cx > PanelScale(kEditorMinSize)) {
+	if (bPanelVisible[PanelSlot_Chat] && cx > NcScale(kEditorMinSize)) {
 		const int w = PanelClampSize(iPanelSize[PanelSlot_Chat], cx);
 		SetWindowPos(hwndSlot[PanelSlot_Chat], nullptr, x + cx - w, y, w, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		SetWindowPos(hwndSplit[PanelSlot_Chat], nullptr, x + cx - w - split, y, split, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -372,7 +368,7 @@ void PanelLayout(HWND hwndMain, int* px, int* py, int* pcx, int* pcy) noexcept {
 	}
 
 	// Bottom panel: below the editor, between sidebar and chat.
-	if (bPanelVisible[PanelSlot_Bottom] && cy > PanelScale(kEditorMinSize)) {
+	if (bPanelVisible[PanelSlot_Bottom] && cy > NcScale(kEditorMinSize)) {
 		const int h = PanelClampSize(iPanelSize[PanelSlot_Bottom], cy);
 		SetWindowPos(hwndSlot[PanelSlot_Bottom], nullptr, x, y + cy - h, cx, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		SetWindowPos(hwndSplit[PanelSlot_Bottom], nullptr, x, y + cy - h - split, cx, split, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);

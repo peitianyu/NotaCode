@@ -43,10 +43,6 @@ namespace {
 
 const WCHAR *const kGitClass = L"NP4GitView";
 
-int Scale(int v) noexcept {
-	return NcScale(v);
-}
-
 
 
 std::vector<std::wstring> Split(const std::wstring &s, WCHAR sep) noexcept {
@@ -286,7 +282,7 @@ GitFonts g_fonts;
 HDC g_measureDC = nullptr;
 
 HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
-	return CreateFontW(-Scale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
 		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, face);
 }
@@ -673,7 +669,7 @@ int HeadTextWidth() noexcept {
 	RECT rc;
 	GetClientRect(g_hwnd, &rc);
 	const int rightW = rc.right - g_splitX;
-	return std::max(rightW - Scale(28), Scale(80));
+	return std::max(rightW - NcScale(28), NcScale(80));
 }
 
 // raw (unwrapped) head text is kept here between layout passes
@@ -1048,20 +1044,20 @@ void RefreshRepo(bool keepSelection) noexcept {
 //----------------------------------------------------------------------
 
 int TopBarHeight() noexcept {
-	return Scale(36);
+	return NcScale(36);
 }
 
 int RowHeight() noexcept {
-	return Scale(28);
+	return NcScale(28);
 }
 
 int LaneWidth() noexcept {
-	return Scale(11);
+	return NcScale(11);
 }
 
 int LeftContentHeight() noexcept {
 	const int rows = 1 + static_cast<int>(g_commits.size());
-	return rows * RowHeight() + Scale(8);
+	return rows * RowHeight() + NcScale(8);
 }
 
 int GraphWidth() noexcept {
@@ -1069,26 +1065,26 @@ int GraphWidth() noexcept {
 }
 
 int FileRowHeight() noexcept {
-	return Scale(22);
+	return NcScale(22);
 }
 
 int DetailsBlockHeight() noexcept {
 	int h = 0;
 	for (const RLine &rl : g_headLines) {
-		if (rl.style == RL_TITLE) h += g_fonts.hUI + Scale(4);
-		else if (rl.style == RL_META) h += g_fonts.hSmall + Scale(1);
+		if (rl.style == RL_TITLE) h += g_fonts.hUI + NcScale(4);
+		else if (rl.style == RL_META) h += g_fonts.hSmall + NcScale(1);
 		else h += g_fonts.hUI;
 	}
 	return h;
 }
 
 int HeadHeaderHeight() noexcept {
-	return g_fonts.hSmall + Scale(8);
+	return g_fonts.hSmall + NcScale(8);
 }
 
 // Top of the "Changed files" header line (relative to the file-list area).
 int FilesTopOffset() noexcept {
-	return Scale(8) + DetailsBlockHeight();
+	return NcScale(8) + DetailsBlockHeight();
 }
 
 // Top of the first changed-file row: header line + its height.
@@ -1097,7 +1093,7 @@ int FilesRowsTop() noexcept {
 }
 
 int HeadContentHeight() noexcept {
-	return FilesRowsTop() + static_cast<int>(g_files.size()) * FileRowHeight() + Scale(8);
+	return FilesRowsTop() + static_cast<int>(g_files.size()) * FileRowHeight() + NcScale(8);
 }
 
 void UpdateScrollbars() noexcept;
@@ -1109,17 +1105,17 @@ void Layout() noexcept {
 	const int w = rc.right;
 	const int h = rc.bottom;
 	const int top = TopBarHeight();
-	if (g_leftW <= 0) g_leftW = std::max(Scale(260), std::min(Scale(560), w * 46 / 100));
-	g_leftW = std::max(Scale(180), std::min(g_leftW, std::max(Scale(180), w - Scale(240))));
+	if (g_leftW <= 0) g_leftW = std::max(NcScale(260), std::min(NcScale(560), w * 46 / 100));
+	g_leftW = std::max(NcScale(180), std::min(g_leftW, std::max(NcScale(180), w - NcScale(240))));
 	const int sbW = GetSystemMetrics(SM_CXVSCROLL);
 	g_splitX = g_leftW;
 	g_listTop = top;
 	g_rcLeftList = { 0, top, g_splitX - sbW, h };
-	g_rcRefresh = { w - Scale(84), (top - Scale(26)) / 2, w - Scale(10), (top - Scale(26)) / 2 + Scale(26) };
+	g_rcRefresh = { w - NcScale(84), (top - NcScale(26)) / 2, w - NcScale(10), (top - NcScale(26)) / 2 + NcScale(26) };
 
 	const int rightX = g_splitX;
 	const int rightH = std::max(0, h - top);
-	g_headH = std::max(Scale(120), std::min(rightH * 42 / 100, Scale(340)));
+	g_headH = std::max(NcScale(120), std::min(rightH * 42 / 100, NcScale(340)));
 	g_rcRightHead = { rightX, top, w - sbW, top + g_headH };
 	g_diffTop = g_rcRightHead.bottom + 1;
 	g_diffH = std::max(0, h - g_diffTop);
@@ -1218,7 +1214,7 @@ void DrawCommitGraphRow(HDC dc, const GitCommit &c, int rowTop, int rowH, int gr
 	// pass-through lanes
 	for (int lane : c.passLanes) {
 		if (lane >= 14) continue;
-		const HPEN pen = CreatePen(PS_SOLID, Scale(2), pal.lanes[lane % 10]);
+		const HPEN pen = CreatePen(PS_SOLID, NcScale(2), pal.lanes[lane % 10]);
 		const HGDIOBJ oldPen = SelectObject(dc, pen);
 		MoveToEx(dc, lx(lane), yTop, nullptr);
 		LineTo(dc, lx(lane), yBot);
@@ -1230,7 +1226,7 @@ void DrawCommitGraphRow(HDC dc, const GitCommit &c, int rowTop, int rowH, int gr
 		const int target = c.parentLanes[i];
 		if (target >= 14) continue;
 		const COLORREF col = pal.lanes[c.parentColors[i] % 10];
-		const HPEN pen = CreatePen(PS_SOLID, Scale(2), col);
+		const HPEN pen = CreatePen(PS_SOLID, NcScale(2), col);
 		const HGDIOBJ oldPen = SelectObject(dc, pen);
 		const int x0 = lx(c.lane), x1 = lx(target);
 		if (x1 == x0) {
@@ -1256,9 +1252,9 @@ void DrawCommitGraphRow(HDC dc, const GitCommit &c, int rowTop, int rowH, int gr
 		DeleteObject(pen);
 	}
 	// node
-	const int r = Scale(4);
+	const int r = NcScale(4);
 	const COLORREF col = pal.lanes[c.color % 10];
-	const HPEN pen = CreatePen(PS_SOLID, Scale(2), col);
+	const HPEN pen = CreatePen(PS_SOLID, NcScale(2), col);
 	const HBRUSH br = CreateSolidBrush(pal.bg);
 	const HGDIOBJ oldPen = SelectObject(dc, pen);
 	const HGDIOBJ oldBr = SelectObject(dc, br);
@@ -1290,10 +1286,10 @@ void DrawRefBadges(HDC dc, const std::wstring &refs, const RECT &clip, int &x, i
 		}
 		SIZE sz;
 		GetTextExtentPoint32W(dc, name.c_str(), static_cast<int>(name.size()), &sz);
-		const int pad = Scale(5);
+		const int pad = NcScale(5);
 		const int badgeW = sz.cx + pad * 2;
-		const int badgeH = g_fonts.hSmall + Scale(2);
-		if (x + badgeW > clip.right - Scale(6)) break;
+		const int badgeH = g_fonts.hSmall + NcScale(2);
+		if (x + badgeW > clip.right - NcScale(6)) break;
 		RECT brc = { x, y + (rowH - badgeH) / 2, x + badgeW, y + (rowH + badgeH) / 2 };
 		const COLORREF bg = isHead ? pal.accent : (isTag ? RGB(180, 130, 40) : pal.badgeBg);
 		const COLORREF fg = isHead ? pal.accentText : (isTag ? RGB(255, 255, 255) : pal.badgeText);
@@ -1304,7 +1300,7 @@ void DrawRefBadges(HDC dc, const std::wstring &refs, const RECT &clip, int &x, i
 		RECT tr = brc;
 		DrawTextW(dc, name.c_str(), static_cast<int>(name.size()), &tr,
 			DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-		x += badgeW + Scale(4);
+		x += badgeW + NcScale(4);
 	}
 	SelectObject(dc, oldFont);
 }
@@ -1339,7 +1335,7 @@ void Paint(HDC hdc) noexcept {
 	FillRectColor(mem, bar, pal.head);
 	{
 		std::wstring title = U(L"Git Graph", L"Git 图谱");
-		RECT tr = { Scale(10), 0, w - Scale(100), topH };
+		RECT tr = { NcScale(10), 0, w - NcScale(100), topH };
 		DrawTextAt(mem, g_fonts.bold, pal.text, tr, tr.left, (topH - g_fonts.hUI) / 2, title);
 		if (!g_repoRoot.empty()) {
 			std::wstring branch = g_branch.empty() ? U(L"(detached)", L"（游离）") : g_branch;
@@ -1349,7 +1345,7 @@ void Paint(HDC hdc) noexcept {
 				  L"  ·  %s  ·  %s  ·  %d 个提交  ·  %d 处改动").c_str(),
 				PathFindFileNameW(g_repoRoot.c_str()), branch.c_str(),
 				static_cast<int>(g_commits.size()), static_cast<int>(g_status.size()));
-			RECT ir = { Scale(100), 0, w - Scale(100), topH };
+			RECT ir = { NcScale(100), 0, w - NcScale(100), topH };
 			DrawTextAt(mem, g_fonts.smallFont, pal.muted, ir, ir.left, (topH - g_fonts.hSmall) / 2, info,
 				DT_END_ELLIPSIS);
 		}
@@ -1358,13 +1354,13 @@ void Paint(HDC hdc) noexcept {
 		const HPEN penBtn = CreatePen(PS_SOLID, 1, pal.border);
 		const HGDIOBJ oldBr = SelectObject(mem, brBtn);
 		const HGDIOBJ oldPen = SelectObject(mem, penBtn);
-		RoundRect(mem, g_rcRefresh.left, g_rcRefresh.top, g_rcRefresh.right, g_rcRefresh.bottom, Scale(6), Scale(6));
+		RoundRect(mem, g_rcRefresh.left, g_rcRefresh.top, g_rcRefresh.right, g_rcRefresh.bottom, NcScale(6), NcScale(6));
 		SelectObject(mem, oldBr);
 		SelectObject(mem, oldPen);
 		DeleteObject(brBtn);
 		DeleteObject(penBtn);
 		RECT rr = g_rcRefresh;
-		DrawTextAt(mem, g_fonts.smallFont, pal.text, rr, rr.left + Scale(8), rr.top + (rr.bottom - rr.top - g_fonts.hSmall) / 2,
+		DrawTextAt(mem, g_fonts.smallFont, pal.text, rr, rr.left + NcScale(8), rr.top + (rr.bottom - rr.top - g_fonts.hSmall) / 2,
 			U(L"Refresh", L"刷新"), DT_CENTER);
 	}
 	{
@@ -1388,8 +1384,8 @@ void Paint(HDC hdc) noexcept {
 		IntersectClipRect(mem, 0, g_rcLeftList.top, listRight, g_rcLeftList.bottom);
 		const int firstRow = std::max(0, g_leftScroll / rowH);
 		const int lastRow = std::min(static_cast<int>(g_commits.size()), firstRow + listH / rowH + 2);
-		const int graphX = Scale(8);
-		const int textX = graphX + GraphWidth() + Scale(6);
+		const int graphX = NcScale(8);
+		const int textX = graphX + GraphWidth() + NcScale(6);
 		const int rowEnd = lastRow;
 		for (int row = firstRow; row <= rowEnd && row <= static_cast<int>(g_commits.size()); ++row) {
 			const int rowTop = g_rcLeftList.top + row * rowH - g_leftScroll;
@@ -1399,7 +1395,7 @@ void Paint(HDC hdc) noexcept {
 			if (row == 0) {
 				// working tree entry
 				const int yc = rowTop + rowH / 2;
-				const int r = Scale(5);
+				const int r = NcScale(5);
 				const COLORREF dotCol = g_status.empty() ? pal.muted : pal.add;
 				const HBRUSH br = CreateSolidBrush(dotCol);
 				const HPEN pen = CreatePen(PS_NULL, 0, dotCol);
@@ -1417,24 +1413,24 @@ void Paint(HDC hdc) noexcept {
 					swprintf_s(label, COUNTOF(label), U(L"Working tree (%d files)", L"工作区改动（%d 个文件）").c_str(),
 						static_cast<int>(g_status.size()));
 				}
-				RECT tr = { textX, rowTop, listRight - Scale(8), rowTop + rowH };
+				RECT tr = { textX, rowTop, listRight - NcScale(8), rowTop + rowH };
 				DrawTextAt(mem, g_fonts.bold, g_status.empty() ? pal.muted : pal.text, tr, tr.left,
 					rowTop + (rowH - g_fonts.hUI) / 2, label, DT_END_ELLIPSIS);
 			} else {
 				const GitCommit &c = g_commits[static_cast<size_t>(row - 1)];
 				DrawCommitGraphRow(mem, c, rowTop, rowH, graphX, pal);
 				int x = textX;
-				RECT clipRow = { textX, rowTop, listRight - Scale(8), rowTop + rowH };
+				RECT clipRow = { textX, rowTop, listRight - NcScale(8), rowTop + rowH };
 				DrawRefBadges(mem, c.refs, clipRow, x, rowTop, rowH, pal);
 				std::wstring subject = c.subject;
-				const int metaW = Scale(150);
-				const int subjectRight = std::max(x + Scale(20), listRight - Scale(8) - metaW);
+				const int metaW = NcScale(150);
+				const int subjectRight = std::max(x + NcScale(20), listRight - NcScale(8) - metaW);
 				RECT sr = { x, rowTop, subjectRight, rowTop + rowH };
 				DrawTextAt(mem, g_fonts.ui, pal.text, sr, x, rowTop + (rowH - g_fonts.hUI) / 2, subject,
 					DT_END_ELLIPSIS);
-				if (listRight - Scale(8) - subjectRight > Scale(60)) {
+				if (listRight - NcScale(8) - subjectRight > NcScale(60)) {
 					const std::wstring meta = c.hash.substr(0, 7) + L"  " + FormatShortDate(c.time);
-					RECT mr = { subjectRight, rowTop, listRight - Scale(8), rowTop + rowH };
+					RECT mr = { subjectRight, rowTop, listRight - NcScale(8), rowTop + rowH };
 					DrawTextAt(mem, g_fonts.smallFont, pal.muted, mr, mr.left,
 						rowTop + (rowH - g_fonts.hSmall) / 2, meta, DT_RIGHT | DT_END_ELLIPSIS);
 				}
@@ -1450,19 +1446,19 @@ void Paint(HDC hdc) noexcept {
 		{
 			const int savedR = SaveDC(mem);
 			IntersectClipRect(mem, g_rcRightHead.left, g_rcRightHead.top, g_rcRightHead.right, g_rcRightHead.bottom);
-			int y = g_rcRightHead.top + Scale(8) - g_headScroll;
+			int y = g_rcRightHead.top + NcScale(8) - g_headScroll;
 			for (const RLine &rl : g_headLines) {
 				int lh = g_fonts.hUI;
 				HFONT font = g_fonts.ui;
 				COLORREF color = pal.text;
 				switch (rl.style) {
-				case RL_TITLE: font = g_fonts.bold; lh = g_fonts.hUI + Scale(4); color = pal.text; break;
+				case RL_TITLE: font = g_fonts.bold; lh = g_fonts.hUI + NcScale(4); color = pal.text; break;
 				case RL_SUBJECT: font = g_fonts.bold; color = pal.text; break;
-				case RL_META: font = g_fonts.smallFont; lh = g_fonts.hSmall + Scale(1); color = pal.muted; break;
+				case RL_META: font = g_fonts.smallFont; lh = g_fonts.hSmall + NcScale(1); color = pal.muted; break;
 				case RL_BODY: color = pal.text; break;
 				default: break;
 				}
-				RECT tr = { g_rcRightHead.left + Scale(12), y, g_rcRightHead.right - Scale(8), y + lh };
+				RECT tr = { g_rcRightHead.left + NcScale(12), y, g_rcRightHead.right - NcScale(8), y + lh };
 				DrawTextAt(mem, font, color, tr, tr.left, y, rl.text, DT_END_ELLIPSIS);
 				y += lh;
 			}
@@ -1474,26 +1470,26 @@ void Paint(HDC hdc) noexcept {
 					U(L"Changed files (%d)  ·  click to view diff",
 					  L"变更文件（%d） · 点击查看差异").c_str(),
 					static_cast<int>(g_files.size()));
-				RECT hr = { g_rcRightHead.left + Scale(12), y, g_rcRightHead.right - Scale(8), y + HeadHeaderHeight() };
-				DrawTextAt(mem, g_fonts.smallFont, pal.muted, hr, hr.left, y + Scale(3), hdr, DT_END_ELLIPSIS);
+				RECT hr = { g_rcRightHead.left + NcScale(12), y, g_rcRightHead.right - NcScale(8), y + HeadHeaderHeight() };
+				DrawTextAt(mem, g_fonts.smallFont, pal.muted, hr, hr.left, y + NcScale(3), hdr, DT_END_ELLIPSIS);
 				y += HeadHeaderHeight();
 			}
 			const int fileRowH = FileRowHeight();
-			const int statsW = Scale(78);
+			const int statsW = NcScale(78);
 			for (size_t i = 0; i < g_files.size(); ++i) {
 				const int rowTop = y + static_cast<int>(i) * fileRowH;
 				if (rowTop + fileRowH < g_rcRightHead.top) continue;
 				if (rowTop > g_rcRightHead.bottom) break;
-				RECT row = { g_rcRightHead.left + Scale(6), rowTop, g_rcRightHead.right - Scale(4), rowTop + fileRowH };
+				RECT row = { g_rcRightHead.left + NcScale(6), rowTop, g_rcRightHead.right - NcScale(4), rowTop + fileRowH };
 				if (static_cast<int>(i) == g_selFile) FillRectColor(mem, row, pal.selection);
 				const GitFile &f = g_files[i];
 				COLORREF stCol = pal.hunk;
 				if (f.status == L"A" || f.status == L"??") stCol = pal.add;
 				else if (f.status == L"D") stCol = pal.del;
 				else if (f.status == L"R" || f.status == L"C") stCol = pal.accent;
-				RECT stR = { row.left + Scale(4), rowTop, row.left + Scale(26), rowTop + fileRowH };
+				RECT stR = { row.left + NcScale(4), rowTop, row.left + NcScale(26), rowTop + fileRowH };
 				DrawTextAt(mem, g_fonts.bold, stCol, stR, stR.left, rowTop + (fileRowH - g_fonts.hUI) / 2, f.status, 0);
-				RECT pr = { row.left + Scale(28), rowTop, row.right - statsW, rowTop + fileRowH };
+				RECT pr = { row.left + NcScale(28), rowTop, row.right - statsW, rowTop + fileRowH };
 				DrawTextAt(mem, g_fonts.ui, pal.text, pr, pr.left, rowTop + (fileRowH - g_fonts.hUI) / 2, f.path,
 					DT_END_ELLIPSIS);
 				if (f.adds >= 0 || f.dels >= 0) {
@@ -1503,7 +1499,7 @@ void Paint(HDC hdc) noexcept {
 						if (!st.empty()) st += L" ";
 						st += L"-" + std::to_wstring(f.dels);
 					}
-					RECT sr = { row.right - statsW, rowTop, row.right - Scale(2), rowTop + fileRowH };
+					RECT sr = { row.right - statsW, rowTop, row.right - NcScale(2), rowTop + fileRowH };
 					DrawTextAt(mem, g_fonts.smallFont, pal.muted, sr, 0,
 						rowTop + (fileRowH - g_fonts.hSmall) / 2, st, DT_RIGHT);
 				}
@@ -1548,7 +1544,7 @@ void Paint(HDC hdc) noexcept {
 						RECT br = { g_rcRightDiff.left, y, g_rcRightDiff.right, y + lineH };
 						FillRectColor(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
 					}
-					RECT tr = { g_rcRightDiff.left + Scale(8), y, g_rcRightDiff.right - Scale(4), y + lineH };
+					RECT tr = { g_rcRightDiff.left + NcScale(8), y, g_rcRightDiff.right - NcScale(4), y + lineH };
 					DrawTextAt(mem, g_fonts.mono, color, tr, tr.left, y, dl.text, 0);
 				}
 			}
@@ -1630,8 +1626,8 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mmi = reinterpret_cast<MINMAXINFO *>(lParam);
-		mmi->ptMinTrackSize.x = Scale(640);
-		mmi->ptMinTrackSize.y = Scale(400);
+		mmi->ptMinTrackSize.x = NcScale(640);
+		mmi->ptMinTrackSize.y = NcScale(400);
 		return 0;
 	}
 	case WM_ERASEBKGND:
@@ -1706,7 +1702,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 			return 0;
 		}
 		// splitter drag
-		if (std::abs(pt.x - g_splitX) <= Scale(5)) {
+		if (std::abs(pt.x - g_splitX) <= NcScale(5)) {
 			g_draggingSplit = true;
 			g_dragOffset = pt.x;
 			SetCapture(hwnd);
@@ -1757,7 +1753,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 			POINT pt;
 			GetCursorPos(&pt);
 			ScreenToClient(hwnd, &pt);
-			if (std::abs(pt.x - g_splitX) <= Scale(5)) {
+			if (std::abs(pt.x - g_splitX) <= NcScale(5)) {
 				SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
 				return TRUE;
 			}
@@ -1824,10 +1820,10 @@ bool EnsureWindow(HWND owner) noexcept {
 
 	RECT wa = { 0, 0, 1280, 720 };
 	SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-	const int w = std::min(Scale(1080),
-		std::max(Scale(720), static_cast<int>(wa.right - wa.left) - Scale(120)));
-	const int h = std::min(Scale(760),
-		std::max(Scale(480), static_cast<int>(wa.bottom - wa.top) - Scale(120)));
+	const int w = std::min(NcScale(1080),
+		std::max(NcScale(720), static_cast<int>(wa.right - wa.left) - NcScale(120)));
+	const int h = std::min(NcScale(760),
+		std::max(NcScale(480), static_cast<int>(wa.bottom - wa.top) - NcScale(120)));
 	int x = wa.left + (wa.right - wa.left - w) / 2;
 	int y = wa.top + (wa.bottom - wa.top - h) / 2;
 	if (owner != nullptr && IsWindowVisible(owner)) {

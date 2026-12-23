@@ -214,10 +214,6 @@ struct ViewerState {
 
 ViewerState g_viewer;
 
-int ViewerScale(int v) noexcept {
-	return NcScale(v);
-}
-
 struct ViewerColors {
 	COLORREF bg, header, border, text, muted, closeHotBg;
 };
@@ -247,9 +243,9 @@ void ViewerUpdateRects() noexcept {
 	GetClientRect(g_viewer.hwnd, &rc);
 	const int headerH = g_viewer.headerH;
 	g_viewer.rcArea = { 0, headerH, rc.right, rc.bottom };
-	const int btn = ViewerScale(26);
+	const int btn = NcScale(26);
 	const int top = (headerH - btn) / 2;
-	g_viewer.rcClose = { rc.right - btn - ViewerScale(10), top, rc.right - ViewerScale(10), top + btn };
+	g_viewer.rcClose = { rc.right - btn - NcScale(10), top, rc.right - NcScale(10), top + btn };
 }
 
 double ViewerFitScale() noexcept {
@@ -347,14 +343,14 @@ void ViewerPaint(HWND hwnd, HDC hdc) noexcept {
 		const std::wstring hint = UiText(
 			L"Wheel to zoom · Double-click 100% · Esc to close",
 			L"滚轮缩放 · 双击 100% · Esc 关闭");
-		if (ViewerTextWidth(mem, g_viewer.smallFont, rightText + L"  ·  " + hint) < w - ViewerScale(220)) {
+		if (ViewerTextWidth(mem, g_viewer.smallFont, rightText + L"  ·  " + hint) < w - NcScale(220)) {
 			rightText += L"  ·  " + hint;
 		}
 	}
-	int titleRight = g_viewer.rcClose.left - ViewerScale(8);
+	int titleRight = g_viewer.rcClose.left - NcScale(8);
 	if (!rightText.empty()) {
 		const int tw = ViewerTextWidth(mem, g_viewer.smallFont, rightText);
-		const int pad = ViewerScale(12);
+		const int pad = NcScale(12);
 		RECT rr = { titleRight - tw, 0, titleRight, g_viewer.headerH };
 		const HGDIOBJ oldFont = SelectObject(mem, g_viewer.smallFont);
 		SetBkMode(mem, TRANSPARENT);
@@ -364,7 +360,7 @@ void ViewerPaint(HWND hwnd, HDC hdc) noexcept {
 		titleRight = rr.left - pad;
 	}
 	{
-		RECT tr = { ViewerScale(12), 0, titleRight, g_viewer.headerH };
+		RECT tr = { NcScale(12), 0, titleRight, g_viewer.headerH };
 		const HGDIOBJ oldFont = SelectObject(mem, g_viewer.titleFont);
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, col.text);
@@ -445,11 +441,11 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPara
 	switch (umsg) {
 	case WM_CREATE: {
 		g_viewer.hwnd = hwnd;
-		g_viewer.headerH = ViewerScale(38);
-		g_viewer.titleFont = CreateFontW(-ViewerScale(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+		g_viewer.headerH = NcScale(38);
+		g_viewer.titleFont = CreateFontW(-NcScale(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-		g_viewer.smallFont = CreateFontW(-ViewerScale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+		g_viewer.smallFont = CreateFontW(-NcScale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 		ViewerUpdateRects();
@@ -733,16 +729,16 @@ void ImageViewerShow(HWND owner, const std::wstring &path, const std::wstring &t
 	SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
 	const int workW = std::max<int>(640, wa.right - wa.left);
 	const int workH = std::max<int>(480, wa.bottom - wa.top);
-	const int headerH = ViewerScale(38);
-	int showW = ViewerScale(520);
-	int showH = ViewerScale(320);
+	const int headerH = NcScale(38);
+	int showW = NcScale(520);
+	int showH = NcScale(320);
 	if (w > 0 && h > 0) {
 		const int maxImgW = static_cast<int>(workW * 0.86);
 		const int maxImgH = static_cast<int>(workH * 0.86) - headerH;
 		const double s = std::min(1.0, std::min(static_cast<double>(maxImgW) / w,
 			static_cast<double>(maxImgH) / h));
-		showW = std::max<int>(ViewerScale(320), static_cast<int>(w * s));
-		showH = std::max<int>(ViewerScale(200), static_cast<int>(h * s));
+		showW = std::max<int>(NcScale(320), static_cast<int>(w * s));
+		showH = std::max<int>(NcScale(200), static_cast<int>(h * s));
 	}
 	const int cw = showW;
 	const int ch = headerH + showH;
