@@ -22,6 +22,19 @@ inline int NcScale(int v) noexcept {
 	return MulDiv(v, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
 }
 
+// %LOCALAPPDATA%\NotaCode (optionally with a child folder or file name).
+inline std::wstring NotaLocalDataPath(const WCHAR *leaf, bool createLeafDir) noexcept {
+	WCHAR base[MAX_PATH];
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", base, COUNTOF(base)) == 0) return std::wstring();
+	std::wstring path = std::wstring(base) + L"\\NotaCode";
+	CreateDirectoryW(path.c_str(), nullptr);
+	if (leaf != nullptr && *leaf != L'\0') {
+		path += L"\\";
+		path += leaf;
+		if (createLeafDir) CreateDirectoryW(path.c_str(), nullptr);
+	}
+	return path;
+}
 // Whitespace trimming helpers.
 inline std::wstring TrimLeftW(const std::wstring &s) noexcept {
 	size_t i = 0;

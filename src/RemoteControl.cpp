@@ -47,13 +47,6 @@
 
 namespace {
 
-std::wstring WideFromUtf8(const std::string &s) noexcept {
-	return Utf8ToWide(s);
-}
-
-std::string Utf8FromWide(const std::wstring &s) noexcept {
-	return WideToUtf8(s);
-}
 
 //----------------------------------------------------------------------
 // state shared with the HTTP threads
@@ -79,14 +72,7 @@ bool IsRunning() noexcept {
 }
 
 std::wstring ConfigFilePath() noexcept {
-	WCHAR local[MAX_PATH];
-	if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, COUNTOF(local)) == 0) return std::wstring();
-	WCHAR dir[MAX_PATH];
-	PathCombineW(dir, local, L"NotaCode");
-	CreateDirectoryW(dir, nullptr);
-	WCHAR file[MAX_PATH];
-	PathCombineW(file, dir, L"remote.ini");
-	return file;
+	return NotaLocalDataPath(L"remote.ini", false);
 }
 
 // 6 位数字密钥（100000-999999），方便在手机上输入
@@ -137,7 +123,7 @@ void LoadConfig() noexcept {
 	{
 		AcquireSRWLockExclusive(&g_tokenLock);
 		g_token = token;
-		g_tokenAscii = Utf8FromWide(token);
+		g_tokenAscii = WideToUtf8(token);
 		ReleaseSRWLockExclusive(&g_tokenLock);
 	}
 	const int port = GetPrivateProfileIntW(L"remote", L"port", kDefaultPort, g_configPath.c_str());
@@ -534,7 +520,7 @@ int QrModuleScale() noexcept {
 HBITMAP QrBitmapFromUrl(const std::wstring &url, int scale) noexcept {
 	std::vector<unsigned char> modules;
 	int qrSize = 0;
-	if (!QrCodeEncodeText(Utf8FromWide(url), modules, qrSize)) return nullptr;
+	if (!QrCodeEncodeText(WideToUtf8(url), modules, qrSize)) return nullptr;
 	const int quiet = 4;
 	const int modulesAcross = qrSize + quiet * 2;
 	const int px = modulesAcross * scale;
@@ -867,7 +853,7 @@ void RemoteControlRegenerateToken() noexcept {
 	const std::wstring token = GenerateToken();
 	AcquireSRWLockExclusive(&g_tokenLock);
 	g_token = token;
-	g_tokenAscii = Utf8FromWide(token);
+	g_tokenAscii = WideToUtf8(token);
 	ReleaseSRWLockExclusive(&g_tokenLock);
 	SaveConfig();
 }

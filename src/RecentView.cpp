@@ -53,14 +53,7 @@ struct RecentEntry {
 std::vector<RecentEntry> g_recent;
 
 std::wstring ConfigPath() noexcept {
-	WCHAR local[MAX_PATH];
-	if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, COUNTOF(local)) == 0) return std::wstring();
-	WCHAR dir[MAX_PATH];
-	PathCombineW(dir, local, L"NotaCode");
-	CreateDirectoryW(dir, nullptr);
-	WCHAR file[MAX_PATH];
-	PathCombineW(file, dir, L"recent.ini");
-	return file;
+	return NotaLocalDataPath(L"recent.ini", false);
 }
 
 std::wstring NormalizeRecentPath(const std::wstring &path) noexcept {
