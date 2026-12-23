@@ -536,21 +536,20 @@ HBITMAP QrBitmapFromUrl(const std::wstring &url, int scale) noexcept {
 }
 
 void RefreshRemoteQr(HWND dlg) noexcept {
-	if (g_qrBitmap != nullptr) {
-		DeleteObject(g_qrBitmap);
-		g_qrBitmap = nullptr;
-	}
+	HBITMAP next = nullptr;
 	if (RemoteControlIsRunning()) {
-		g_qrBitmap = QrBitmapFromUrl(RemoteControlBuildUrl(), g_qrScale);
+		next = QrBitmapFromUrl(RemoteControlBuildUrl(), g_qrScale);
 	}
 	HWND qr = GetDlgItem(dlg, IDC_RC_QR);
 	if (qr != nullptr) {
-		SendMessageW(qr, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(g_qrBitmap));
-		ShowWindow(qr, g_qrBitmap != nullptr ? SW_SHOWNA : SW_HIDE);
+		SendMessageW(qr, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(next));
+		ShowWindow(qr, next != nullptr ? SW_SHOWNA : SW_HIDE);
 	}
+	if (g_qrBitmap != nullptr) DeleteObject(g_qrBitmap);
+	g_qrBitmap = next;
 	HWND hint = GetDlgItem(dlg, IDC_RC_QR_HINT);
 	if (hint != nullptr) {
-		ShowWindow(hint, g_qrBitmap == nullptr ? SW_SHOWNA : SW_HIDE);
+		ShowWindow(hint, next == nullptr ? SW_SHOWNA : SW_HIDE);
 	}
 }
 
