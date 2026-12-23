@@ -43,6 +43,7 @@ static std::vector<TabDocState> g_tabs;
 static std::vector<RECT> g_tabRects;
 static RECT g_rcMdPreview = { 0, 0, 0, 0 };
 static int g_active = -1;
+static int g_tabScrollX = 0;
 static bool g_bTabBarShown = true;
 
 static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
@@ -71,6 +72,81 @@ static void TabTitleOf(const TabDocState *st, WCHAR *pszTitle, int cchTitle) noe
 	}
 }
 
+static void ComputeTabWidths(HDC hdc, std::vector<int> &widths, int &total) noexcept {
+	widths.clear();
+	widths.reserve(g_tabs.size());
+	total = 0;
+	const HGDIOBJ hOldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+	for (const TabDocState &tab : g_tabs) {
+		WCHAR szTitle[128];
+		TabTitleOf(&tab, szTitle, COUNTOF(szTitle));
+		SIZE szText;
+		GetTextExtentPoint32W(hdc, szTitle, lstrlenW(szTitle), &szText);
+		int w = szText.cx + NcScale(kTabPadding * 2 + kTabCloseWidth);
+		if (w < NcScale(kTabMinWidth)) w = NcScale(kTabMinWidth);
+		if (w > NcScale(kTabMaxWidth)) w = NcScale(kTabMaxWidth);
+		widths.push_back(w);
+		total += w;
+	}
+	SelectObject(hdc, hOldFont);
+}
+
+static int TabsAvailableWidth() noexcept {
+	if (hwndTabBar == nullptr) return 0;
+	RECT rc;
+	GetClientRect(hwndTabBar, &rc);
+	LPCWSTR curFile = TabBridgeCurrentFile();
+	const bool bMarkdown = curFile != nullptr && MarkdownPreviewIsMarkdownFile(curFile);
+	const int avail = rc.right - (bMarkdown ? NcScale(74) : 0);
+	return avail > 0 ? avail : 0;
+}
+
+static void TabsEnsureActiveVisible() noexcept {
+	if (hwndTabBar == nullptr || g_active < 0 || g_active >= static_cast<int>(g_tabs.size())) return;
+	HDC hdc = GetDC(hwndTabBar);
+	if (hdc == nullptr) return;
+	std::vector<int> widths;
+	int total = 0;
+	ComputeTabWidths(hdc, widths, total);
+	ReleaseDC(hwndTabBar, hdc);
+	const int avail = TabsAvailableWidth();
+	if (avail <= 0 || widths.empty()) {
+		g_tabScrollX = 0;
+		return;
+	}
+	const int maxScroll = total > avail ? total - avail : 0;
+	int activeLeft = 0;
+	for (int i = 0; i < g_active && i < static_cast<int>(widths.size()); ++i) activeLeft += widths[i];
+	const int activeRight = activeLeft + widths[g_active];
+	int scroll = g_tabScrollX;
+	if (activeLeft - scroll < 0) scroll = activeLeft;
+	else if (activeRight - scroll > avail) scroll = activeRight - avail;
+	if (scroll < 0) scroll = 0;
+	if (scroll > maxScroll) scroll = maxScroll;
+	if (scroll != g_tabScrollX) {
+		g_tabScrollX = scroll;
+		InvalidateRect(hwndTabBar, nullptr, FALSE);
+	}
+}
+
+static void TabsScrollBy(int dx) noexcept {
+	if (hwndTabBar == nullptr || g_tabs.empty()) return;
+	HDC hdc = GetDC(hwndTabBar);
+	if (hdc == nullptr) return;
+	std::vector<int> widths;
+	int total = 0;
+	ComputeTabWidths(hdc, widths, total);
+	ReleaseDC(hwndTabBar, hdc);
+	const int avail = TabsAvailableWidth();
+	const int maxScroll = total > avail ? total - avail : 0;
+	int next = g_tabScrollX + dx;
+	if (next < 0) next = 0;
+	if (next > maxScroll) next = maxScroll;
+	if (next != g_tabScrollX) {
+		g_tabScrollX = next;
+		InvalidateRect(hwndTabBar, nullptr, TRUE);
+	}
+}
 static void TabsRegisterClass() noexcept {
 	static bool bRegistered = false;
 	if (bRegistered) {
@@ -104,6 +180,7 @@ static bool TabsCreateBlankTab() noexcept {
 	g_tabs.push_back(st);
 	g_active = static_cast<int>(g_tabs.size()) - 1;
 	TabsRefresh();
+	TabsEnsureActiveVisible();
 	return true;
 }
 
@@ -117,6 +194,7 @@ static void TabsSwitchTo(int index) noexcept {
 	g_active = index;
 	TabBridgeActivate(&g_tabs[g_active]);
 	TabsRefresh();
+	TabsEnsureActiveVisible();
 }
 
 static bool TabsCloseAt(int index) noexcept {
@@ -135,8 +213,10 @@ static int TabHitTest(int x, bool *pbClose) noexcept {
 	}
 	const int closeWidth = NcScale(kTabCloseWidth);
 	for (size_t i = 0; i < g_tabRects.size(); i++) {
-		if (x >= g_tabRects[i].left && x < g_tabRects[i].right) {
-			if (pbClose != nullptr && x >= g_tabRects[i].right - closeWidth) {
+		const RECT &r = g_tabRects[i];
+		if (r.right <= r.left) continue;
+		if (x >= r.left && x < r.right) {
+			if (pbClose != nullptr && x >= r.right - closeWidth) {
 				*pbClose = true;
 			}
 			return static_cast<int>(i);
@@ -172,31 +252,31 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		const HGDIOBJ hOldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
 		SetBkMode(hdc, TRANSPARENT);
 
-		g_tabRects.clear();
-		int x = 0;
-		const int tabH = rcClient.bottom;
 		LPCWSTR curFile = TabBridgeCurrentFile();
 		const bool bMarkdown = curFile != nullptr && MarkdownPreviewIsMarkdownFile(curFile);
 		const int barRight = rcClient.right - (bMarkdown ? NcScale(74) : 0);
+		const int availWidth = barRight > 0 ? barRight : 0;
+		const int tabH = rcClient.bottom;
+		std::vector<int> tabWidths;
+		int totalTabWidth = 0;
+		ComputeTabWidths(hdc, tabWidths, totalTabWidth);
+		const int maxScroll = totalTabWidth > availWidth ? totalTabWidth - availWidth : 0;
+		if (g_tabScrollX > maxScroll) g_tabScrollX = maxScroll;
+		if (g_tabScrollX < 0) g_tabScrollX = 0;
+		g_tabRects.assign(g_tabs.size(), RECT{ 0, 0, 0, 0 });
+		const int savedDc = SaveDC(hdc);
+		IntersectClipRect(hdc, 0, 0, availWidth, rcClient.bottom);
+		int x = -g_tabScrollX;
 		for (size_t i = 0; i < g_tabs.size(); i++) {
 			WCHAR szTitle[128];
 			TabTitleOf(&g_tabs[i], szTitle, COUNTOF(szTitle));
-			SIZE szText;
-			GetTextExtentPoint32W(hdc, szTitle, lstrlenW(szTitle), &szText);
-			int w = szText.cx + NcScale(kTabPadding * 2 + kTabCloseWidth);
-			if (w < NcScale(kTabMinWidth)) {
-				w = NcScale(kTabMinWidth);
-			}
-			if (w > NcScale(kTabMaxWidth)) {
-				w = NcScale(kTabMaxWidth);
-			}
-			if (x + w > barRight) {
-				w = barRight - x;
-			}
-			if (w <= 0) {
-				break;
-			}
-			RECT rcTab = { x, 0, x + w, tabH };
+			const int w = i < tabWidths.size() ? tabWidths[i] : 0;
+			const int left = x;
+			const int right = x + w;
+			x = right;
+			if (w <= 0 || right <= 0 || left >= availWidth) continue;
+			RECT rcTab = { left, 0, right, tabH };
+			g_tabRects[i] = rcTab;
 			const bool bActive = (static_cast<int>(i) == g_active);
 
 			const HBRUSH hbr = CreateSolidBrush(bActive ? crActiveBack : crBack);
@@ -212,10 +292,8 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 			RECT rcClose = rcTab;
 			rcClose.left = rcTab.right - NcScale(kTabCloseWidth);
 			DrawTextW(hdc, L"\x00D7", 1, &rcClose, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-			g_tabRects.push_back(rcTab);
-			x += w;
 		}
+		RestoreDC(hdc, savedDc);
 
 		// Markdown preview toggle button (only for Markdown documents)
 		g_rcMdPreview = { 0, 0, 0, 0 };
@@ -249,6 +327,14 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
+
+	case WM_MOUSEWHEEL:
+		TabsScrollBy(-(GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA) * NcScale(90));
+		return 0;
+
+	case WM_MOUSEHWHEEL:
+		TabsScrollBy((GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA) * NcScale(90));
+		return 0;
 
 	case WM_LBUTTONDOWN: {
 		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -349,6 +435,7 @@ void TabsBarLayout(int x, int y, int cx) noexcept {
 	if (hwndTabBar != nullptr) {
 		const int h = NcScale(kTabBarHeight);
 		SetWindowPos(hwndTabBar, nullptr, x, y, (cx > 0) ? cx : 0, h, SWP_NOZORDER | SWP_NOACTIVATE);
+		TabsEnsureActiveVisible();
 	}
 }
 
@@ -416,6 +503,7 @@ bool TabsCloseCurrent() noexcept {
 	}
 	SciCall_ReleaseDocument(hDoc);
 	TabsRefresh();
+	TabsEnsureActiveVisible();
 	return true;
 }
 

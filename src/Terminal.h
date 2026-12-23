@@ -50,6 +50,8 @@ bool TerminalWslDefaultDistroName(LPWSTR pszName, int cchName) noexcept;
 bool TerminalIsWslEnvironment() noexcept;
 // e.g. "WSL: u20" / "本地: cmd" for the status bar switch button
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
+// Re-applies dark/light default colors to existing terminal sessions.
+void TerminalRefreshTheme() noexcept;
 // Converts an environment label ("u20", "pwsh", "powershell", "cmd") into the
 // matching shell command line; returns false for unknown labels.
 bool TerminalShellFromEnvLabel(LPCWSTR pszLabel, LPWSTR pszShell, int cchShell) noexcept;

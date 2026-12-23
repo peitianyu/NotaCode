@@ -51,6 +51,7 @@ void DarkMode_SetDarkTitleBar(HWND hwnd, BOOL dark) noexcept;
 void DarkMode_HandleSettingChange(HWND hwnd, LPARAM lParam) noexcept;
 int DarkMode_ResolveStyleTheme(int theme) noexcept;
 void DarkMode_OnDarkModeChange(HWND hwnd) noexcept;
+void DarkMode_RefreshControls(HWND hwnd) noexcept;
 void DarkMode_ApplyToBars(HWND hwndToolbar, HWND hwndReBar, HWND hwndStatus) noexcept;
 LRESULT DarkMode_DrawUAHMenu(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 void DarkMode_DrawUAHMenuNCBottomLine(HWND hwnd) noexcept;

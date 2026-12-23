@@ -160,6 +160,7 @@ static HFONT gFont;
 static int gFontPt = 10;
 static int gCellW, gCellH;
 static void TermZoomBy(int delta) noexcept;
+static void TermApplyThemeColors() noexcept;
 static std::vector<TermSession *> gSessions;
 static std::vector<TermTab *> gTabs;
 static std::vector<LeafRect> gLeaves;
@@ -169,6 +170,7 @@ static PaneNode *gSplitDragNode;
 static RECT gSplitDragRect;
 static bool gSplitDragVertical;
 static int gActiveTab;
+static int gTermTabScroll = 0;
 static int gNextSessionId;
 static int gNextTabId;
 static WCHAR gShell[512] = L"";
@@ -1511,6 +1513,8 @@ static int TermSplitHitTest(int x, int y) noexcept {
 	return -1;
 }
 
+static void TermEnsureActiveTabVisible() noexcept;
+
 static void TermRelayout() noexcept {
 	if (hwndTerm == nullptr) return;
 	RECT rc;
@@ -1533,82 +1537,147 @@ static void TermRelayout() noexcept {
 		if (w <= 0 || h <= 0) continue;
 		TermSessionResize(s, w / gCellW, h / gCellH);
 	}
+	TermEnsureActiveTabVisible();
 }
 
 // Build the tab rectangles for the current client width (used by paint and hit test).
-static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noexcept {
-	out.clear();
-	if (hdc == nullptr || width <= 0) return;
-	const int barH = TermTabBarH();
-	const int plusW = NcScale(kTabPlusPx);
+static void TermComputeTabWidths(HDC hdc, std::vector<int> &widths, int &total) noexcept {
+	widths.clear();
+	total = 0;
+	const HGDIOBJ hOldFont = SelectObject(hdc, gFont != nullptr ? gFont : GetStockObject(DEFAULT_GUI_FONT));
 	const int pad = NcScale(kTabPadPx);
 	const int closeW = NcScale(kTabClosePx);
 	const int minW = NcScale(kTabMinPx);
 	const int maxW = NcScale(kTabMaxPx);
-	const HGDIOBJ hOldFont = SelectObject(hdc, gFont != nullptr ? gFont : GetStockObject(DEFAULT_GUI_FONT));
-
-	const int n = static_cast<int>(gTabs.size());
-	std::vector<int> widths(static_cast<size_t>(n));
-	int total = 0;
-	for (int i = 0; i < n; i++) {
+	for (TermTab *tab : gTabs) {
 		WCHAR label[128];
-		TermTabLabel(gTabs[i], label, COUNTOF(label));
+		TermTabLabel(tab, label, COUNTOF(label));
 		SIZE sz;
 		GetTextExtentPoint32W(hdc, label, lstrlenW(label), &sz);
 		int w = sz.cx + pad * 2 + closeW;
 		if (w < minW) w = minW;
 		if (w > maxW) w = maxW;
-		widths[i] = w;
+		widths.push_back(w);
 		total += w;
 	}
-	const int avail = (width > plusW * 3) ? (width - plusW * 3) : minW;
-	if (n > 0 && total > avail) {
-		int per = avail / n;
-		if (per < minW) per = NcScale(32);
-		for (int i = 0; i < n; i++) {
-			if (widths[i] > per) widths[i] = per;
-		}
+	SelectObject(hdc, hOldFont);
+}
+
+static int TermTabControlsWidth() noexcept {
+	return NcScale(kTabPlusPx) * 3;
+}
+
+static int TermTabViewportWidth(int width) noexcept {
+	const int avail = width - TermTabControlsWidth();
+	return avail > 0 ? avail : 0;
+}
+
+static void TermEnsureActiveTabVisible() noexcept {
+	if (hwndTerm == nullptr || gActiveTab < 0 || gActiveTab >= static_cast<int>(gTabs.size())) return;
+	RECT rc;
+	GetClientRect(hwndTerm, &rc);
+	const int viewportW = TermTabViewportWidth(rc.right - rc.left);
+	if (viewportW <= 0) {
+		gTermTabScroll = 0;
+		return;
 	}
-	int x = 0;
-	for (int i = 0; i < n; i++) {
-		if (x >= width) break;
-		int w = widths[i];
-		if (x + w > width) w = width - x;
-		if (w <= 0) break;
+	HDC hdc = GetDC(hwndTerm);
+	if (hdc == nullptr) return;
+	std::vector<int> widths;
+	int total = 0;
+	TermComputeTabWidths(hdc, widths, total);
+	ReleaseDC(hwndTerm, hdc);
+	const int maxScroll = total > viewportW ? total - viewportW : 0;
+	int left = 0;
+	for (int i = 0; i < gActiveTab && i < static_cast<int>(widths.size()); ++i) left += widths[i];
+	const int right = left + widths[gActiveTab];
+	int scroll = gTermTabScroll;
+	if (left - scroll < 0) scroll = left;
+	else if (right - scroll > viewportW) scroll = right - viewportW;
+	if (scroll < 0) scroll = 0;
+	if (scroll > maxScroll) scroll = maxScroll;
+	if (scroll != gTermTabScroll) {
+		gTermTabScroll = scroll;
+		InvalidateRect(hwndTerm, nullptr, FALSE);
+	}
+}
+
+static void TermScrollTabsBy(int dx) noexcept {
+	if (hwndTerm == nullptr || gTabs.empty()) return;
+	RECT rc;
+	GetClientRect(hwndTerm, &rc);
+	const int viewportW = TermTabViewportWidth(rc.right - rc.left);
+	HDC hdc = GetDC(hwndTerm);
+	if (hdc == nullptr) return;
+	std::vector<int> widths;
+	int total = 0;
+	TermComputeTabWidths(hdc, widths, total);
+	ReleaseDC(hwndTerm, hdc);
+	const int maxScroll = total > viewportW ? total - viewportW : 0;
+	int next = gTermTabScroll + dx;
+	if (next < 0) next = 0;
+	if (next > maxScroll) next = maxScroll;
+	if (next != gTermTabScroll) {
+		gTermTabScroll = next;
+		InvalidateRect(hwndTerm, nullptr, TRUE);
+	}
+}
+
+static void TermTabLayout(HDC hdc, int width, std::vector<TermTabBox> &out) noexcept {
+	out.clear();
+	if (hdc == nullptr || width <= 0) return;
+	const int barH = TermTabBarH();
+	const int plusW = NcScale(kTabPlusPx);
+	const int closeW = NcScale(kTabClosePx);
+	const int controlsW = TermTabControlsWidth();
+	const int viewportW = TermTabViewportWidth(width);
+	std::vector<int> widths;
+	int total = 0;
+	TermComputeTabWidths(hdc, widths, total);
+	const int maxScroll = total > viewportW ? total - viewportW : 0;
+	if (gTermTabScroll > maxScroll) gTermTabScroll = maxScroll;
+	if (gTermTabScroll < 0) gTermTabScroll = 0;
+	int x = -gTermTabScroll;
+	for (int i = 0; i < static_cast<int>(widths.size()); ++i) {
+		const int w = widths[i];
+		const int left = x;
+		const int right = x + w;
+		x = right;
+		if (w <= 0 || right <= 0 || left >= viewportW) continue;
+		const int clippedRight = right < viewportW ? right : viewportW;
+		if (clippedRight <= left) continue;
 		TermTabBox b;
 		b.tabIndex = i;
 		b.plus = false;
 		b.splitV = false;
 		b.splitH = false;
-		b.rc.left = x;
+		b.rc.left = left;
 		b.rc.top = 0;
-		b.rc.right = x + w;
+		b.rc.right = clippedRight;
 		b.rc.bottom = barH;
 		b.rcClose.left = b.rc.right - closeW;
 		b.rcClose.top = 0;
 		b.rcClose.right = b.rc.right;
 		b.rcClose.bottom = barH;
 		out.push_back(b);
-		x += w;
 	}
-	// "+" new tab, then the two split buttons (right / down)
-	for (int k = 0; k < 3; k++) {
-		if (x >= width) break;
+	int ctrlX = width - controlsW;
+	if (ctrlX < 0) ctrlX = 0;
+	for (int k = 0; k < 3; ++k) {
+		const int left = ctrlX + k * plusW;
+		if (left >= width) break;
 		TermTabBox pb;
 		pb.tabIndex = -1;
 		pb.plus = (k == 0);
 		pb.splitV = (k == 1);
 		pb.splitH = (k == 2);
-		pb.rc.left = x;
+		pb.rc.left = left;
 		pb.rc.top = 0;
-		pb.rc.right = (x + plusW < width) ? (x + plusW) : width;
+		pb.rc.right = (left + plusW < width) ? (left + plusW) : width;
 		pb.rc.bottom = barH;
 		pb.rcClose = pb.rc;
 		out.push_back(pb);
-		x += plusW;
 	}
-
-	SelectObject(hdc, hOldFont);
 }
 
 // ------------------------------------------------------------------ render
@@ -2722,6 +2791,11 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 	case WM_ERASEBKGND:
 		return 1;
 
+	case WM_THEMECHANGED:
+	case WM_SYSCOLORCHANGE:
+		TermApplyThemeColors();
+		return 0;
+
 	case WM_PAINT:
 		TermPaint(hwnd);
 		return 0;
@@ -3008,6 +3082,12 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 
 	case WM_MOUSEWHEEL: {
 		const int wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+		POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		ScreenToClient(hwnd, &pt);
+		if (pt.y >= 0 && pt.y < TermTabBarH()) {
+			TermScrollTabsBy(-(wheelDelta / WHEEL_DELTA) * NcScale(90));
+			return 0;
+		}
 		if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) {
 			if (wheelDelta != 0) TermZoomBy(wheelDelta > 0 ? 1 : -1);
 			return 0;
@@ -3018,6 +3098,15 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			if (s->viewOffset < 0) s->viewOffset = 0;
 			if (s->viewOffset > s->scrollLines) s->viewOffset = s->scrollLines;
 			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		return 0;
+	}
+
+	case WM_MOUSEHWHEEL: {
+		POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		ScreenToClient(hwnd, &pt);
+		if (pt.y >= 0 && pt.y < TermTabBarH()) {
+			TermScrollTabsBy((GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA) * NcScale(90));
 		}
 		return 0;
 	}
@@ -3358,6 +3447,33 @@ bool TerminalIsCreated() noexcept {
 	return hwndTerm != nullptr;
 }
 
+static void TermApplyThemeColors() noexcept {
+	const bool bDark = DarkMode_IsActive() != 0;
+	const COLORREF oldFg = gDefaultFg;
+	const COLORREF oldBg = gDefaultBg;
+	gDefaultFg = bDark ? RGB(204, 204, 204) : RGB(16, 16, 16);
+	gDefaultBg = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
+	if (oldFg == gDefaultFg && oldBg == gDefaultBg) return;
+	for (TermSession *s : gSessions) {
+		if (s == nullptr) continue;
+		if (s->curFg == oldFg) s->curFg = gDefaultFg;
+		if (s->curBg == oldBg) s->curBg = gDefaultBg;
+		for (TermCell &cell : s->grid) {
+			if (cell.fg == static_cast<uint32_t>(oldFg)) cell.fg = static_cast<uint32_t>(gDefaultFg);
+			if (cell.bg == static_cast<uint32_t>(oldBg)) cell.bg = static_cast<uint32_t>(gDefaultBg);
+		}
+		for (TermCell &cell : s->scroll) {
+			if (cell.fg == static_cast<uint32_t>(oldFg)) cell.fg = static_cast<uint32_t>(gDefaultFg);
+			if (cell.bg == static_cast<uint32_t>(oldBg)) cell.bg = static_cast<uint32_t>(gDefaultBg);
+		}
+	}
+	if (hwndTerm != nullptr) InvalidateRect(hwndTerm, nullptr, TRUE);
+}
+
+void TerminalRefreshTheme() noexcept {
+	TermApplyThemeColors();
+}
+
 bool TerminalCreate(HWND hwndMain) noexcept {
 	gHwndMain = hwndMain;
 	if (hwndTerm != nullptr) {
@@ -3376,9 +3492,7 @@ bool TerminalCreate(HWND hwndMain) noexcept {
 		return false;
 	}
 
-	const bool bDark = DarkMode_IsActive() != 0;
-	gDefaultFg = bDark ? RGB(204, 204, 204) : RGB(16, 16, 16);
-	gDefaultBg = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
+	TermApplyThemeColors();
 
 	TermUpdateFont();
 

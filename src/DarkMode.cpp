@@ -1636,6 +1636,25 @@ int DarkMode_ResolveStyleTheme(int theme) noexcept {
 	return theme;
 }
 
+void DarkMode_RefreshControls(HWND hwnd) noexcept {
+	if (hwnd == nullptr) return;
+	DarkEnumParam param {};
+	if (DarkMode_IsActive()) {
+		param.theme = getDarkModeThemeName();
+		param.explorerTheme = L"DarkMode_Explorer";
+		param.textColor = DarkColor_ViewTextColor;
+		param.backColor = DarkColor_ViewBackgroundColor;
+		param.flag = DarkMode_SupportDarkTheme()? (DarkEnumFlag_Active | DarkEnumFlag_HandleTreeList) : (DarkEnumFlag_Active | DarkEnumFlag_HandleTreeList | DarkEnumFlag_NeedDarkTheme);
+	} else {
+		param.theme = L"Explorer";
+		param.explorerTheme = L"Explorer";
+		param.textColor = GetSysColor(COLOR_WINDOWTEXT);
+		param.backColor = GetSysColor(COLOR_WINDOW);
+		param.flag = DarkEnumFlag_HandleTreeList;
+	}
+	EnumChildWindows(hwnd, DarkEnumChildProc, AsInteger<LPARAM>(&param));
+}
+
 NP2_noinline
 void DarkMode_OnDarkModeChange(HWND hwnd) noexcept {
 	const BOOL dark = DarkMode_IsActive();
