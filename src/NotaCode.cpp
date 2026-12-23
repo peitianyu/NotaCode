@@ -3419,6 +3419,12 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		}
 		break;
 
+	case IDM_EDIT_ADD_TO_CHAT:
+		if (szCurFile[0] != L'\0') {
+			AgentPanelAddContextPath(szCurFile);
+		}
+		break;
+
 	case IDM_EDIT_SELECTALL:
 		SciCall_SelectAll();
 		break;
