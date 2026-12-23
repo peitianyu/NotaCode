@@ -22,6 +22,7 @@
 #include <string>
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "ImageViewer.h"
 #include "ImagePreview.h"
@@ -49,20 +50,17 @@ bool g_visible = false;
 HFONT g_font = nullptr;
 UINT g_fontDpi = 0;
 
-int ScalePx(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
-}
 
 void EnsureFont() noexcept {
 	if (g_font != nullptr && g_fontDpi == g_uCurrentDPI) return;
 	if (g_font != nullptr) DeleteObject(g_font);
-	g_font = CreateFontW(-ScalePx(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+	g_font = CreateFontW(-NcScale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
 		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 	g_fontDpi = g_uCurrentDPI;
 }
 
 int PadPx() noexcept {
-	return ScalePx(14);
+	return NcScale(14);
 }
 
 void AreaSize(HWND hwnd, int &w, int &h) noexcept {
@@ -196,9 +194,9 @@ void PaintPreview(HWND hwnd, HDC hdc) noexcept {
 		SetBkMode(mem, TRANSPARENT);
 		SIZE sz = { 0, 0 };
 		GetTextExtentPoint32W(mem, info, lstrlenW(info), &sz);
-		const int padX = ScalePx(10);
-		const int padY = ScalePx(5);
-		const int margin = ScalePx(12);
+		const int padX = NcScale(10);
+		const int padY = NcScale(5);
+		const int margin = NcScale(12);
 		const int chipH = sz.cy + padY * 2;
 		RECT chip = { w - sz.cx - padX * 2 - margin, h - chipH - margin, w - margin, h - margin };
 		const HBRUSH brChip = CreateSolidBrush(chipBg);
@@ -214,12 +212,12 @@ void PaintPreview(HWND hwnd, HDC hdc) noexcept {
 		SetTextColor(mem, textCol);
 		DrawTextW(mem, info, -1, &chip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-		if (w >= ScalePx(640)) {
+		if (w >= NcScale(640)) {
 			const std::wstring hint = UiText(
 				L"Wheel: zoom · Drag: pan · Double-click: 100% · 0: fit",
 				L"滚轮缩放 · 拖动平移 · 双击 100% · 0 适应窗口");
 			SetTextColor(mem, hintCol);
-			RECT hr = { ScalePx(16), h - chipH - margin, chip.left - ScalePx(16), h - margin };
+			RECT hr = { NcScale(16), h - chipH - margin, chip.left - NcScale(16), h - margin };
 			DrawTextW(mem, hint.c_str(), -1, &hr,
 				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 		}

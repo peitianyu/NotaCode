@@ -49,9 +49,6 @@
 // small helpers
 //----------------------------------------------------------------------
 
-static int ClampI(int v, int lo, int hi) noexcept {
-	return v < lo ? lo : (v > hi ? hi : v);
-}
 
 
 //----------------------------------------------------------------------
@@ -2922,7 +2919,7 @@ static void RebuildLayout() noexcept {
 	if (g_viewH < 1) g_viewH = 1;
 
 	const int margin = NcScale(14);
-	const int contentW = ClampI(w - 2 * margin, 80, 4000);
+	const int contentW = clamp(w - 2 * margin, 80, 4000);
 	if (contentW != g_lastContentW) {
 		g_lastContentW = contentW;
 		for (int ci = 0; ci < AGENT_MAX_CONVERSATIONS; ci++) {
@@ -2971,7 +2968,7 @@ static void RebuildLayout() noexcept {
 			if (lineCount == 0 && thumbs.empty()) lineCount = 1;
 			const int textH = lineCount * g_fonts.hUI;
 			const int gap = (textH > 0 && !thumbs.empty()) ? NcScale(6) : 0;
-			const int bubbleW = ClampI(std::max(textW, maxImgW) + NcScale(24), NcScale(40), contentW);
+			const int bubbleW = clamp(std::max(textW, maxImgW) + NcScale(24), NcScale(40), contentW);
 			const int bubbleH = textH + gap + imagesH + NcScale(16);
 			e.bubble.left = w - margin - bubbleW;
 			e.bubble.top = y;
@@ -3057,7 +3054,7 @@ static void RebuildLayout() noexcept {
 
 	const int maxScroll = g_contentH > g_viewH ? g_contentH - g_viewH : 0;
 	if (g_stickBottom) g_scrollY = maxScroll;
-	g_scrollY = ClampI(g_scrollY, 0, maxScroll);
+	g_scrollY = clamp(g_scrollY, 0, maxScroll);
 	UpdateScrollBar();
 }
 
@@ -3802,7 +3799,7 @@ static void PaintAgent(HDC hdc) noexcept {
 
 static void ScrollBy(int delta) noexcept {
 	const int maxScroll = g_contentH > g_viewH ? g_contentH - g_viewH : 0;
-	const int next = ClampI(g_scrollY + delta, 0, maxScroll);
+	const int next = clamp(g_scrollY + delta, 0, maxScroll);
 	if (next != g_scrollY) {
 		g_scrollY = next;
 		g_stickBottom = (g_scrollY >= maxScroll);
@@ -4190,7 +4187,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		const int compTop = ComposerTop(rc.bottom);
 		const int x = GET_X_LPARAM(lParam);
 		const int y = GET_Y_LPARAM(lParam);
-		const int yClamped = ClampI(y, headerH, compTop - 1);
+		const int yClamped = clamp(y, headerH, compTop - 1);
 		SelPos pos;
 		if (HitTestText(x, yClamped, pos) && SelPosCompare(pos, g_selFocus) != 0) {
 			g_selFocus = pos;
