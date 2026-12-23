@@ -62,3 +62,9 @@ struct TabOpenDoc {
 int TabsGetOpenDocs(TabOpenDoc *out, int maxCount) noexcept;
 // Activate the tab that owns doc; false if no tab uses it.
 bool TabsActivateDoc(HANDLE doc) noexcept;
+
+// Side-by-side editor split (both panes share the same tab list).
+void TabsToggleSplit() noexcept;
+bool TabsIsSplit() noexcept;
+void TabsLayoutEditors(int x, int y, int cx, int cy,
+	int *activeX = nullptr, int *activeY = nullptr, int *activeCX = nullptr, int *activeCY = nullptr) noexcept;

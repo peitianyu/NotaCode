@@ -45,6 +45,11 @@ static RECT g_rcMdPreview = { 0, 0, 0, 0 };
 static int g_active = -1;
 static int g_tabScrollX = 0;
 static bool g_bTabBarShown = true;
+static HWND g_paneEdit[2] = { nullptr, nullptr };
+static WNDPROC g_paneOldProc[2] = { nullptr, nullptr };
+static int g_paneTab[2] = { -1, -1 };
+static int g_activePane = 0;
+static bool g_split = false;
 
 static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static void TabShowContextMenu(HWND hwnd, int index) noexcept;
@@ -56,6 +61,7 @@ static bool TabsIsBlankTab(const TabDocState *st) noexcept {
 static void TabsSyncActive() noexcept {
 	if (g_active >= 0 && g_active < static_cast<int>(g_tabs.size())) {
 		TabBridgeCapture(&g_tabs[g_active]);
+		g_paneTab[g_activePane] = g_active;
 	}
 }
 
@@ -147,6 +153,34 @@ static void TabsScrollBy(int dx) noexcept {
 		InvalidateRect(hwndTabBar, nullptr, TRUE);
 	}
 }
+static void TabsActivatePane(int pane) noexcept {
+	if (!g_split || pane == g_activePane || pane < 0 || pane > 1) return;
+	if (g_paneEdit[pane] == nullptr) return;
+	if (g_active >= 0 && g_active < static_cast<int>(g_tabs.size())) {
+		TabBridgeCapture(&g_tabs[g_active]);
+		g_paneTab[g_activePane] = g_active;
+	}
+	g_activePane = pane;
+	hwndEdit = g_paneEdit[pane];
+	InitScintillaHandle(hwndEdit);
+	g_active = g_paneTab[pane];
+	if (g_active < 0 || g_active >= static_cast<int>(g_tabs.size())) g_active = 0;
+	if (!g_tabs.empty()) TabBridgeActivate(&g_tabs[g_active]);
+	TabsRefresh();
+	TabsEnsureActiveVisible();
+	if (hwndMain != nullptr) SendWMSize(hwndMain);
+}
+
+static LRESULT CALLBACK PaneEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	const int pane = (g_paneEdit[1] != nullptr && hwnd == g_paneEdit[1]) ? 1 : 0;
+	if (umsg == WM_SETFOCUS && g_split) {
+		TabsActivatePane(pane);
+	}
+	if (g_paneOldProc[pane] != nullptr) {
+		return CallWindowProcW(g_paneOldProc[pane], hwnd, umsg, wParam, lParam);
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
 static void TabsRegisterClass() noexcept {
 	static bool bRegistered = false;
 	if (bRegistered) {
@@ -179,6 +213,7 @@ static bool TabsCreateBlankTab() noexcept {
 	TabBridgeCapture(&st);
 	g_tabs.push_back(st);
 	g_active = static_cast<int>(g_tabs.size()) - 1;
+	g_paneTab[g_activePane] = g_active;
 	TabsRefresh();
 	TabsEnsureActiveVisible();
 	return true;
@@ -192,6 +227,7 @@ static void TabsSwitchTo(int index) noexcept {
 		TabBridgeCapture(&g_tabs[g_active]);
 	}
 	g_active = index;
+	g_paneTab[g_activePane] = g_active;
 	TabBridgeActivate(&g_tabs[g_active]);
 	TabsRefresh();
 	TabsEnsureActiveVisible();
@@ -411,6 +447,11 @@ void TabsInit(HWND hwndParent) noexcept {
 	SendMessageW(hwndEdit, SCI_ADDREFDOCUMENT, 0, reinterpret_cast<LPARAM>(st.doc));
 	g_tabs.push_back(st);
 	g_active = 0;
+	g_paneEdit[0] = hwndEdit;
+	if (hwndEdit != nullptr && g_paneOldProc[0] == nullptr) {
+		g_paneOldProc[0] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndEdit, GWLP_WNDPROC,
+			reinterpret_cast<LONG_PTR>(PaneEditProc)));
+	}
 }
 
 bool TabsIsShown() noexcept {
@@ -488,6 +529,10 @@ bool TabsCloseCurrent() noexcept {
 
 	HANDLE hDoc = g_tabs[g_active].doc;
 	const int oldActive = g_active;
+	const int otherPane = 1 - g_activePane;
+	const bool hadSplit = g_split && g_paneEdit[otherPane] != nullptr;
+	const int otherTab = hadSplit ? g_paneTab[otherPane] : -1;
+	const bool otherShowedClosed = hadSplit && otherTab == oldActive;
 	g_tabs.erase(g_tabs.begin() + g_active);
 
 	if (g_tabs.empty()) {
@@ -499,7 +544,21 @@ bool TabsCloseCurrent() noexcept {
 			next = static_cast<int>(g_tabs.size()) - 1;
 		}
 		g_active = next;
+		g_paneTab[g_activePane] = g_active;
 		TabBridgeActivate(&g_tabs[g_active]);
+	}
+	if (hadSplit) {
+		if (otherShowedClosed) {
+			int replacement = oldActive;
+			if (replacement >= static_cast<int>(g_tabs.size())) {
+				replacement = static_cast<int>(g_tabs.size()) - 1;
+			}
+			if (replacement < 0) replacement = 0;
+			g_paneTab[otherPane] = replacement;
+			SendMessageW(g_paneEdit[otherPane], SCI_SETDOCPOINTER, 0, reinterpret_cast<LPARAM>(g_tabs[replacement].doc));
+		} else if (otherTab > oldActive) {
+			g_paneTab[otherPane] = otherTab - 1;
+		}
 	}
 	SciCall_ReleaseDocument(hDoc);
 	TabsRefresh();
@@ -643,4 +702,102 @@ bool TabsSaveAllOnExit() noexcept {
 		TabsSwitchTo(original);
 	}
 	return true;
+}
+void TabsToggleSplit() noexcept {
+	if (!TabsIsEnabled() || hwndMain == nullptr) return;
+	if (g_split) {
+		TabsSyncActive();
+		g_paneTab[g_activePane] = g_active;
+		if (g_activePane != 0) {
+			hwndEdit = g_paneEdit[0];
+			InitScintillaHandle(hwndEdit);
+			g_activePane = 0;
+			g_active = g_paneTab[0];
+			if (g_active < 0 || g_active >= static_cast<int>(g_tabs.size())) g_active = 0;
+			if (!g_tabs.empty()) TabBridgeActivate(&g_tabs[g_active]);
+		}
+		g_split = false;
+		if (g_paneEdit[1] != nullptr) {
+			if (g_paneOldProc[1] != nullptr) {
+				SetWindowLongPtrW(g_paneEdit[1], GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_paneOldProc[1]));
+			}
+			DestroyWindow(g_paneEdit[1]);
+			g_paneEdit[1] = nullptr;
+			g_paneOldProc[1] = nullptr;
+		}
+		g_paneTab[1] = -1;
+		TabsRefresh();
+		TabsEnsureActiveVisible();
+		SendWMSize(hwndMain);
+		return;
+	}
+
+	TabsSyncActive();
+	const int currentTab = g_active;
+	const HWND left = g_paneEdit[0] != nullptr ? g_paneEdit[0] : hwndEdit;
+	if (left == nullptr || currentTab < 0 || currentTab >= static_cast<int>(g_tabs.size())) return;
+	g_paneEdit[0] = left;
+
+	EditCreate(hwndMain);
+	HWND right = hwndEdit;
+	if (right == nullptr || right == left) return;
+	g_paneEdit[1] = right;
+
+	hwndEdit = right;
+	InitScintillaHandle(right);
+	TabBridgeActivate(&g_tabs[currentTab]);
+
+	hwndEdit = left;
+	InitScintillaHandle(left);
+	g_active = currentTab;
+	TabBridgeActivate(&g_tabs[g_active]);
+
+	if (g_paneOldProc[0] == nullptr) {
+		g_paneOldProc[0] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(left, GWLP_WNDPROC,
+			reinterpret_cast<LONG_PTR>(PaneEditProc)));
+	}
+	g_paneOldProc[1] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(right, GWLP_WNDPROC,
+		reinterpret_cast<LONG_PTR>(PaneEditProc)));
+
+	g_split = true;
+	g_activePane = 0;
+	g_paneTab[0] = currentTab;
+	g_paneTab[1] = currentTab;
+	TabsRefresh();
+	TabsEnsureActiveVisible();
+	SendWMSize(hwndMain);
+}
+
+bool TabsIsSplit() noexcept {
+	return g_split;
+}
+
+void TabsLayoutEditors(int x, int y, int cx, int cy,
+	int *activeX, int *activeY, int *activeCX, int *activeCY) noexcept {
+	int ax = x, ay = y, acx = cx, acy = cy;
+	if (hwndEdit != nullptr) {
+		if (!g_split || g_paneEdit[0] == nullptr || g_paneEdit[1] == nullptr) {
+			SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+		} else {
+			const int gap = NcScale(6);
+			int leftW = (cx - gap) / 2;
+			if (leftW < 1) leftW = 0;
+			const int rightX = x + leftW + gap;
+			int rightW = cx - leftW - gap;
+			if (rightW < 0) rightW = 0;
+			SetWindowPos(g_paneEdit[0], nullptr, x, y, leftW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+			SetWindowPos(g_paneEdit[1], nullptr, rightX, y, rightW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+			if (g_activePane == 1) {
+				ax = rightX;
+				acx = rightW;
+			} else {
+				ax = x;
+				acx = leftW;
+			}
+		}
+	}
+	if (activeX != nullptr) *activeX = ax;
+	if (activeY != nullptr) *activeY = ay;
+	if (activeCX != nullptr) *activeCX = acx;
+	if (activeCY != nullptr) *activeCY = acy;
 }

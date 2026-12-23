@@ -763,6 +763,7 @@
 #define IDM_TAB_NEXT					40593	// Ctrl+PgDn
 #define IDM_TAB_PREV					40594	// Ctrl+PgUp
 #define IDM_VIEW_TABBAR					40595
+#define IDM_VIEW_SPLITEDITOR				40901	// toggle side-by-side editor split
 #define IDM_FILE_SEARCH					40596	// Alt+Shift+F
 #define IDM_VIEW_RESULTS				40597
 #define IDM_TERM_NEW_WSL				40598

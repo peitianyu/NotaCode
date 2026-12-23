@@ -2346,10 +2346,11 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 		}
 	}
 
-	SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
-	ImagePreviewLayout(x, y, cx, cy);
-	MarkdownPreviewLayout(x, y, cx, cy);
-	WelcomeViewLayout(x, y, cx, cy);
+	int editX = x, editY = y, editCX = cx, editCY = cy;
+	TabsLayoutEditors(x, y, cx, cy, &editX, &editY, &editCX, &editCY);
+	ImagePreviewLayout(editX, editY, editCX, editCY);
+	MarkdownPreviewLayout(editX, editY, editCX, editCY);
+	WelcomeViewLayout(editX, editY, editCX, editCY);
 
 	// resize Statusbar items
 	UpdateStatusbar();
@@ -2814,6 +2815,7 @@ void MsgInitMenu(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	CheckCmd(hmenu, IDM_VIEW_BOTTOMPANEL, PanelIsVisible(PanelSlot_Bottom));
 	CheckCmd(hmenu, IDM_VIEW_CHAT, PanelIsVisible(PanelSlot_Chat));
 	CheckCmd(hmenu, IDM_VIEW_TABBAR, TabsIsShown());
+	CheckCmd(hmenu, IDM_VIEW_SPLITEDITOR, TabsIsSplit());
 	CheckCmd(hmenu, IDM_VIEW_RESULTS, ResultsIsVisible());
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	CheckMenuRadioItem(hmenu, IDM_LANG_USER_DEFAULT, IDM_LANG_LAST_LANGUAGE, languageMenu, MF_BYCOMMAND);
@@ -4482,6 +4484,11 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		TabsSetShown(!TabsIsShown());
 		break;
 
+	case IDM_VIEW_SPLITEDITOR:
+		TabsToggleSplit();
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
+		break;
+
 	case IDM_VIEW_RESULTS:
 		ResultsToggle();
 		break;
@@ -5149,6 +5156,9 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	LPNMHDR pnmh = AsPointer<LPNMHDR>(lParam);
 	const SCNotification * const scn = AsPointer<SCNotification *>(lParam);
+	if (pnmh->idFrom == IDC_EDIT && pnmh->hwndFrom != hwndEdit) {
+		return 0;
+	}
 
 	switch (pnmh->idFrom) {
 	case IDC_EDIT:
