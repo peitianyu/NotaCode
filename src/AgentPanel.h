@@ -53,3 +53,4 @@ void AgentPanelCancel() noexcept;
 void AgentPanelNewSession() noexcept;
 
 void AgentPanelDestroy() noexcept;
+void AgentPanelRefreshTheme() noexcept;

@@ -1613,6 +1613,9 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		g_sbRight = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
 			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B31)),
 			GetModuleHandleW(nullptr), nullptr);
+		DarkMode_ApplyScrollBarTheme(g_sbLeft);
+		DarkMode_ApplyScrollBarTheme(g_sbHead);
+		DarkMode_ApplyScrollBarTheme(g_sbRight);
 		if (DarkMode_IsActive()) DarkMode_SetDarkTitleBar(hwnd, TRUE);
 		Layout();
 		return 0;
@@ -1640,6 +1643,9 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 	}
 	case WM_THEMECHANGED:
 	case WM_SETTINGCHANGE:
+		DarkMode_ApplyScrollBarTheme(g_sbLeft);
+		DarkMode_ApplyScrollBarTheme(g_sbHead);
+		DarkMode_ApplyScrollBarTheme(g_sbRight);
 		if (DarkMode_IsActive()) DarkMode_SetDarkTitleBar(hwnd, TRUE);
 		DestroyFonts();
 		EnsureFonts();

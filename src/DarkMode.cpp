@@ -1414,6 +1414,7 @@ BOOL CALLBACK DarkEnumChildProc(HWND hwnd, LPARAM lParam) noexcept {
 		}
 		SetWindowTheme(hwnd, theme, nullptr);
 	} else if (StrEqualLen(className, len, WC_SCROLLBAR)) {
+		SetWindowTheme(hwnd, enumParam.explorerTheme, nullptr);
 		SetWindowSubclass(hwnd, ResizeGripSubclass, 0, 0);
 	} else if ((enumParam.flag & DarkEnumFlag_HandleTreeList) && StrEqualLen(className, len, WC_TREEVIEW)) {
 		theme = enumParam.explorerTheme;
@@ -1581,6 +1582,12 @@ HBRUSH DarkMode_GetBackgroundBrush() noexcept {
 }
 
 NP2_noinline
+void DarkMode_ApplyScrollBarTheme(HWND hwnd) noexcept {
+	if (hwnd != nullptr) {
+		SetWindowTheme(hwnd, DarkMode_IsActive() ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+	}
+}
+
 void DarkMode_SetDarkTitleBar(HWND hwnd, BOOL dark) noexcept {
 	// if (fnDwmSetWindowAttribute) {
 	// 	fnDwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));

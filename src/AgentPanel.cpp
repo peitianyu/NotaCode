@@ -181,6 +181,7 @@ struct VisLine {
 	std::wstring text;			// plain text of the line (concatenation of runs)
 	int style = ST_BODY;		// line style: font height / code block background
 	std::vector<VisRun> runs;	// non-empty for rich (markdown) lines
+	int tableBg = 0;			// 0 = none, 1 = table header, 2 = alternating table row
 	int x = 0, y = 0, w = 0, h = 0;
 };
 
@@ -227,6 +228,7 @@ struct Fonts {
 struct Palette {
 	COLORREF bg, header, border, text, muted, accent, accentText;
 	COLORREF bubbleBg, bubbleText, cardBg, codeBg, codeText, error, success, warn, editBg;
+	COLORREF tableHeaderBg, tableAltBg;
 };
 
 static Palette GetPalette() noexcept {
@@ -249,6 +251,8 @@ static Palette GetPalette() noexcept {
 		p.success = RGB(115, 200, 130);
 		p.warn = RGB(225, 180, 90);
 		p.editBg = RGB(37, 37, 39);
+		p.tableHeaderBg = RGB(46, 46, 51);
+		p.tableAltBg = RGB(38, 38, 42);
 	} else {
 		p.bg = RGB(249, 249, 249);
 		p.header = RGB(243, 243, 243);
@@ -266,6 +270,8 @@ static Palette GetPalette() noexcept {
 		p.success = RGB(30, 130, 60);
 		p.warn = RGB(160, 100, 15);
 		p.editBg = RGB(255, 255, 255);
+		p.tableHeaderBg = RGB(238, 241, 245);
+		p.tableAltBg = RGB(247, 248, 250);
 	}
 	return p;
 }
@@ -2284,14 +2290,15 @@ struct MdLine {
 };
 
 static void MdAppendRun(std::vector<VisRun> &runs, const WCHAR *text, int len, int style,
-	const std::wstring &url = std::wstring()) noexcept {
+	const std::wstring &url = std::wstring(), int dx = 0) noexcept {
 	if (len <= 0) return;
-	if (!runs.empty() && runs.back().style == style && runs.back().url == url) {
+	if (dx == 0 && !runs.empty() && runs.back().style == style && runs.back().url == url) {
 		runs.back().text.append(text, static_cast<size_t>(len));
 	} else {
 		VisRun run;
 		run.text.assign(text, static_cast<size_t>(len));
 		run.style = style;
+		run.dx = dx;
 		run.url = url;
 		runs.push_back(std::move(run));
 	}
@@ -2437,7 +2444,7 @@ static int MdRunWidth(const VisRun &run) noexcept {
 
 static void MdAppendRuns(std::vector<VisRun> &dst, const std::vector<VisRun> &src) noexcept {
 	for (const VisRun &r : src) {
-		MdAppendRun(dst, r.text.c_str(), static_cast<int>(r.text.size()), r.style, r.url);
+		MdAppendRun(dst, r.text.c_str(), static_cast<int>(r.text.size()), r.style, r.url, r.dx);
 	}
 }
 
@@ -2685,14 +2692,19 @@ static void MdBuildTable(const std::vector<MdRow> &rows, int availW, std::vector
 			if (cells[c].empty()) cells[c].emplace_back();
 			maxLines = std::max(maxLines, cells[c].size());
 		}
+		const int tableBg = (ri == 0) ? 1 : ((ri & 1) ? 2 : 0);
 		for (size_t k = 0; k < maxLines; ++k) {
 			VisLine vl;
+			vl.tableBg = tableBg;
 			int actualX = 0;
 			for (size_t c = 0; c < cols; ++c) {
 				if (k < cells[c].size()) {
 					const std::vector<VisRun> &runs = cells[c][k].runs;
-					MdAppendRuns(vl.runs, runs);
-					for (const VisRun &run : runs) actualX += MdRunWidth(run);
+					for (const VisRun &run : runs) {
+						MdAppendRun(vl.runs, run.text.c_str(), static_cast<int>(run.text.size()),
+							run.style, run.url, run.dx);
+						actualX += run.dx + MdRunWidth(run);
+					}
 				}
 				if (c + 1 < cols) {
 					// one real space keeps copied text readable; dx puts the next column at startX[c+1]
@@ -3708,6 +3720,12 @@ static void PaintAgent(HDC hdc) noexcept {
 					DeleteObject(brRule);
 					continue;
 				}
+				if (vl.tableBg != 0) {
+					RECT br = { vl.x, oy + vl.y, vl.x + vl.w, oy + vl.y + vl.h };
+					const HBRUSH brRowBg = CreateSolidBrush(vl.tableBg == 1 ? pal.tableHeaderBg : pal.tableAltBg);
+					FillRect(mem, &br, brRowBg);
+					DeleteObject(brRowBg);
+				}
 				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
 					RECT cr = { NcScale(10), oy + vl.y, w - NcScale(10), oy + vl.y + vl.h };
 					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
@@ -4321,7 +4339,13 @@ void AgentPanelCreate(HWND hwndMain) noexcept {
 		WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_VSCROLL,
 		0, 0, 0, 0, hSlot, nullptr, GetModuleHandleW(nullptr), nullptr);
 	if (g_hwnd == nullptr) return;
+	DarkMode_ApplyScrollBarTheme(g_hwnd);
 	PanelSetSlotContent(PanelSlot_Chat, g_hwnd);
+}
+
+void AgentPanelRefreshTheme() noexcept {
+	DarkMode_ApplyScrollBarTheme(g_hwnd);
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 HWND AgentPanelGetHwnd() noexcept {

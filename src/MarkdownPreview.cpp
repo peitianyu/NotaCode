@@ -107,6 +107,8 @@ struct MdVisLine {
 	std::wstring text;
 	std::wstring imagePath;	// MK_IMAGE lines
 	int style = MK_BODY;
+	int tableBg = 0;		// 0 = none, 1 = table header, 2 = alternating table row
+	bool tableLastLine = false;
 	int x = 0, y = 0, w = 0, h = 0;
 };
 
@@ -213,6 +215,7 @@ HFONT FontForStyle(const MdFonts &f, int style, int *height = nullptr) noexcept 
 
 struct MdPal {
 	COLORREF bg, text, muted, accent, heading, codeBg, codeText, border, link;
+	COLORREF tableHeaderBg, tableAltBg;
 };
 
 MdPal GetPal() noexcept {
@@ -227,6 +230,8 @@ MdPal GetPal() noexcept {
 		p.codeText = RGB(214, 200, 170);
 		p.border = RGB(70, 70, 76);
 		p.link = RGB(96, 160, 235);
+		p.tableHeaderBg = RGB(45, 45, 50);
+		p.tableAltBg = RGB(37, 37, 41);
 	} else {
 		p.bg = RGB(255, 255, 255);
 		p.text = RGB(32, 32, 36);
@@ -237,6 +242,8 @@ MdPal GetPal() noexcept {
 		p.codeText = RGB(150, 70, 20);
 		p.border = RGB(214, 214, 218);
 		p.link = RGB(0, 100, 190);
+		p.tableHeaderBg = RGB(238, 241, 245);
+		p.tableAltBg = RGB(247, 248, 250);
 	}
 	return p;
 }
@@ -828,7 +835,7 @@ int MeasureChar(WCHAR ch, int style) noexcept {
 }
 
 // Wraps plain cell text into lines no wider than maxW (table mono font).
-void WrapCellText(const std::wstring &text, int maxW, std::vector<std::wstring> &out) noexcept {
+void WrapCellText(const std::wstring &text, int maxW, int style, std::vector<std::wstring> &out) noexcept {
 	out.clear();
 	if (text.empty()) {
 		out.push_back(std::wstring());
@@ -838,7 +845,7 @@ void WrapCellText(const std::wstring &text, int maxW, std::vector<std::wstring> 
 	std::wstring cur;
 	int cx = 0;
 	for (WCHAR ch : text) {
-		const int cw = MeasureChar(ch, MK_TABLE);
+		const int cw = MeasureChar(ch, style);
 		if (cx + cw > limit && !cur.empty()) {
 			out.push_back(cur);
 			cur.clear();
@@ -1018,9 +1025,11 @@ void RebuildLayout() noexcept {
 				for (const auto &row : table.rows) cols = std::max(cols, row.size());
 				if (cols == 0) continue;
 				std::vector<int> colW(cols, NcScale(40));
-				for (const auto &row : table.rows) {
+				for (size_t r = 0; r < table.rows.size(); ++r) {
+					const auto &row = table.rows[r];
+					const int measureStyle = (r == 0) ? MK_TABLEHDR : MK_TABLE;
 					for (size_t c = 0; c < row.size() && c < cols; ++c) {
-						colW[c] = std::max(colW[c], MeasureWidth(row[c], MK_TABLE));
+						colW[c] = std::max(colW[c], MeasureWidth(row[c], measureStyle));
 					}
 				}
 				const int gap = NcScale(18);
@@ -1052,20 +1061,23 @@ void RebuildLayout() noexcept {
 				const int lineH = g_fonts.hMono;
 				for (size_t r = 0; r < table.rows.size(); ++r) {
 					const std::vector<std::wstring> &row = table.rows[r];
+					const int style = (r == 0) ? MK_TABLEHDR : MK_TABLE;
+					const int tableBg = (r == 0) ? 1 : ((r & 1) ? 2 : 0);
 					std::vector<std::vector<std::wstring>> wrapped(cols);
 					size_t maxLines = 1;
 					for (size_t c = 0; c < cols; ++c) {
 						const std::wstring cell = (c < row.size()) ? row[c] : std::wstring();
-						WrapCellText(cell, colW[c], wrapped[c]);
+						WrapCellText(cell, colW[c], style, wrapped[c]);
 						maxLines = std::max(maxLines, wrapped[c].size());
 					}
-					const int style = (r == 0) ? MK_TABLEHDR : MK_TABLE;
 					for (size_t k = 0; k < maxLines; ++k) {
 						MdVisLine vl;
 						vl.style = style;
+						vl.tableBg = tableBg;
+						vl.tableLastLine = (k + 1 == maxLines);
 						vl.x = marginX;
 						vl.y = y;
-						vl.w = textW;
+						vl.w = std::max(0, tableRight - marginX);
 						vl.h = lineH;
 						int prevEnd = marginX;
 						for (size_t c = 0; c < cols; ++c) {
@@ -1075,7 +1087,7 @@ void RebuildLayout() noexcept {
 							run.text = txt;
 							run.style = style;
 							run.dx = colX[c] - prevEnd;
-							prevEnd = colX[c] + MeasureWidth(txt, MK_TABLE);
+							prevEnd = colX[c] + MeasureWidth(txt, style);
 							vl.runs.push_back(std::move(run));
 							if (!vl.text.empty()) vl.text.push_back(L' ');
 							vl.text += txt;
@@ -1192,6 +1204,12 @@ void Paint(HDC hdc) noexcept {
 		if (vl.style == MK_QUOTE) {
 			RECT bar = { NcScale(16), top, NcScale(16) + NcScale(3), top + vl.h };
 			FillRectColor(mem, bar, pal.border);
+		}
+		if (vl.tableBg != 0) {
+			RECT bg = { vl.x, top, vl.x + vl.w, top + vl.h + (vl.tableLastLine ? NcScale(4) : 0) };
+			if (bg.right > bg.left) {
+				FillRectColor(mem, bg, vl.tableBg == 1 ? pal.tableHeaderBg : pal.tableAltBg);
+			}
 		}
 		// draw runs
 		int x = vl.x;
@@ -1363,6 +1381,7 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 		g_sb = CreateWindowExW(0, L"SCROLLBAR", nullptr, WS_CHILD | WS_VISIBLE | SBS_VERT,
 			0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(0x7B41)),
 			GetModuleHandleW(nullptr), nullptr);
+		DarkMode_ApplyScrollBarTheme(g_sb);
 		return 0;
 	case WM_SIZE: {
 		RECT rc;
@@ -1458,6 +1477,11 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 		default: break;
 		}
 		break;
+	case WM_THEMECHANGED:
+	case WM_SYSCOLORCHANGE:
+		DarkMode_ApplyScrollBarTheme(g_sb);
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
 	case kMsgRefresh:
 		if (g_showing) {
 			LoadEditorText();

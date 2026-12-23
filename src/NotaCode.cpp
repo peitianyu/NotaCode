@@ -2256,6 +2256,7 @@ void MsgThemeChanged(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	RecreateBars(hwnd, hInstance);
 	DarkMode_RefreshControls(hwnd);
 	TerminalRefreshTheme();
+	AgentPanelRefreshTheme();
 
 	RECT rc;
 	GetClientRect(hwnd, &rc);

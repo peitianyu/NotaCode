@@ -48,6 +48,7 @@ void DarkMode_Cleanup() noexcept;
 void DarkMode_SetAppDarkMode(BOOL dark) noexcept;
 HBRUSH DarkMode_GetBackgroundBrush() noexcept;
 void DarkMode_SetDarkTitleBar(HWND hwnd, BOOL dark) noexcept;
+void DarkMode_ApplyScrollBarTheme(HWND hwnd) noexcept;
 void DarkMode_HandleSettingChange(HWND hwnd, LPARAM lParam) noexcept;
 int DarkMode_ResolveStyleTheme(int theme) noexcept;
 void DarkMode_OnDarkModeChange(HWND hwnd) noexcept;
