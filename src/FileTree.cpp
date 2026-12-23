@@ -32,6 +32,8 @@
 #include "AgentPanel.h"
 
 #define FILETREE_CLASS_NAME		L"NP4FileTree"
+#define WM_APP_FILETREE_CHANGED	(WM_APP + 0x81)
+#define IDT_FILETREE_REFRESH		0x7B51
 
 static HWND g_hwndMain;
 static HWND hwndTreeHost;		// container window (child of sidebar slot)
@@ -39,6 +41,10 @@ static HWND hwndTree;			// SysTreeView32
 static WNDPROC g_treeOldProc;
 static HIMAGELIST himlTree;
 static std::vector<WCHAR*> g_treePaths;
+static HANDLE g_watchThread;
+static HANDLE g_watchStopEvent;
+static void TreeStopWatcher() noexcept;
+static void TreeStartWatcher(LPCWSTR root) noexcept;
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
@@ -212,6 +218,7 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 	if (hwndTree == nullptr) {
 		return;
 	}
+	TreeStopWatcher();
 	TreeView_DeleteAllItems(hwndTree);
 	TreeFreePaths();
 	if (lpszFolder == nullptr || *lpszFolder == L'\0') {
@@ -243,6 +250,7 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 	if (hRoot != nullptr) {
 		TreeView_Expand(hwndTree, hRoot, TVE_EXPAND);
 	}
+	TreeStartWatcher(lpszFolder);
 }
 
 static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
@@ -472,6 +480,145 @@ static void TreeRefreshDir(HTREEITEM hDirItem, bool bExpand) noexcept {
 	}
 }
 
+static void TreeCollectExpanded(HTREEITEM hItem, std::vector<std::wstring> &expanded) noexcept {
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		TVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = TVIF_PARAM | TVIF_STATE;
+		it.stateMask = TVIS_EXPANDED;
+		it.hItem = h;
+		if (!TreeView_GetItem(hwndTree, &it)) continue;
+		LPCWSTR path = reinterpret_cast<LPCWSTR>(it.lParam);
+		if (path != nullptr && (it.state & TVIS_EXPANDED)) expanded.emplace_back(path);
+		TreeCollectExpanded(h, expanded);
+	}
+}
+
+static bool TreePathInList(const std::vector<std::wstring> &paths, LPCWSTR path) noexcept {
+	for (const std::wstring &p : paths) {
+		if (_wcsicmp(p.c_str(), path) == 0) return true;
+	}
+	return false;
+}
+
+static void TreeRestoreExpanded(HTREEITEM hParent, const std::vector<std::wstring> &expanded) noexcept {
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		WCHAR path[MAX_PATH];
+		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
+		if (TreePathInList(expanded, path) && TreeIsDir(path)) {
+			TreePopulate(h, path);
+			TreeView_Expand(hwndTree, h, TVE_EXPAND);
+			TreeRestoreExpanded(h, expanded);
+		}
+	}
+}
+
+static HTREEITEM TreeFindItemByPath(HTREEITEM hParent, LPCWSTR lpszPath) noexcept {
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		WCHAR path[MAX_PATH];
+		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
+		if (_wcsicmp(path, lpszPath) == 0) return h;
+		if (TreeView_GetChild(hwndTree, h) != nullptr) {
+			HTREEITEM found = TreeFindItemByPath(h, lpszPath);
+			if (found != nullptr) return found;
+		}
+	}
+	return nullptr;
+}
+
+static void TreeRefreshFromDisk() noexcept {
+	if (hwndTree == nullptr) return;
+	HTREEITEM root = TreeView_GetRoot(hwndTree);
+	if (root == nullptr) return;
+	WCHAR rootPath[MAX_PATH];
+	if (!TreeGetItemPath(root, rootPath, COUNTOF(rootPath))) return;
+
+	std::vector<std::wstring> expanded;
+	TreeCollectExpanded(root, expanded);
+	std::wstring selected;
+	HTREEITEM sel = TreeView_GetSelection(hwndTree);
+	if (sel != nullptr) {
+		WCHAR path[MAX_PATH];
+		if (TreeGetItemPath(sel, path, COUNTOF(path))) selected = path;
+	}
+
+	const size_t oldCount = g_treePaths.size();
+	TreePopulate(root, rootPath);
+	TreeView_Expand(hwndTree, root, TVE_EXPAND);
+	if (oldCount > 1) {
+		for (size_t i = 1; i < oldCount; ++i) delete[] g_treePaths[i];
+		g_treePaths.erase(g_treePaths.begin() + 1, g_treePaths.begin() + static_cast<ptrdiff_t>(oldCount));
+	}
+	TreeRestoreExpanded(root, expanded);
+	if (!selected.empty()) {
+		HTREEITEM h = TreeFindItemByPath(root, selected.c_str());
+		if (h != nullptr) {
+			TreeView_SelectItem(hwndTree, h);
+			TreeView_EnsureVisible(hwndTree, h);
+		}
+	}
+}
+
+struct TreeWatchCtx {
+	std::wstring root;
+	HANDLE stopEvent;
+};
+
+static DWORD WINAPI TreeWatchProc(LPVOID param) noexcept {
+	TreeWatchCtx *ctx = static_cast<TreeWatchCtx *>(param);
+	HANDLE change = FindFirstChangeNotificationW(ctx->root.c_str(), TRUE,
+		FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+	if (change == INVALID_HANDLE_VALUE) {
+		delete ctx;
+		return 0;
+	}
+	HANDLE handles[2] = { ctx->stopEvent, change };
+	for (;;) {
+		const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+		if (wait == WAIT_OBJECT_0) break;
+		if (wait == WAIT_OBJECT_0 + 1) {
+			if (hwndTreeHost != nullptr && IsWindow(hwndTreeHost)) {
+				PostMessageW(hwndTreeHost, WM_APP_FILETREE_CHANGED, 0, 0);
+			}
+			if (!FindNextChangeNotification(change)) break;
+		} else {
+			break;
+		}
+	}
+	FindCloseChangeNotification(change);
+	delete ctx;
+	return 0;
+}
+
+static void TreeStopWatcher() noexcept {
+	if (g_watchStopEvent != nullptr) SetEvent(g_watchStopEvent);
+	if (g_watchThread != nullptr) {
+		WaitForSingleObject(g_watchThread, 1000);
+		CloseHandle(g_watchThread);
+		g_watchThread = nullptr;
+	}
+	if (g_watchStopEvent != nullptr) {
+		CloseHandle(g_watchStopEvent);
+		g_watchStopEvent = nullptr;
+	}
+}
+
+static void TreeStartWatcher(LPCWSTR root) noexcept {
+	TreeStopWatcher();
+	if (root == nullptr || *root == L'\0') return;
+	HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	if (stopEvent == nullptr) return;
+	TreeWatchCtx *ctx = new TreeWatchCtx();
+	ctx->root = root;
+	ctx->stopEvent = stopEvent;
+	g_watchStopEvent = stopEvent;
+	g_watchThread = CreateThread(nullptr, 0, TreeWatchProc, ctx, 0, nullptr);
+	if (g_watchThread == nullptr) {
+		CloseHandle(stopEvent);
+		g_watchStopEvent = nullptr;
+		delete ctx;
+	}
+}
 static void TreeSelectPath(HTREEITEM hDirItem, LPCWSTR lpszFullPath) noexcept {
 	if (hDirItem == nullptr || hwndTree == nullptr) return;
 	for (HTREEITEM h = TreeView_GetChild(hwndTree, hDirItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
@@ -745,6 +892,21 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		if (hwndTree != nullptr) {
 			MoveWindow(hwndTree, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
 		}
+		return 0;
+
+	case WM_TIMER:
+		if (wParam == IDT_FILETREE_REFRESH) {
+			KillTimer(hwnd, IDT_FILETREE_REFRESH);
+			TreeRefreshFromDisk();
+		}
+		return 0;
+
+	case WM_APP_FILETREE_CHANGED:
+		SetTimer(hwnd, IDT_FILETREE_REFRESH, 200, nullptr);
+		return 0;
+
+	case WM_DESTROY:
+		TreeStopWatcher();
 		return 0;
 
 	case WM_NOTIFY: {
