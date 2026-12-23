@@ -2919,7 +2919,10 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 	switch (LOWORD(wParam)) {
 	case IDT_FILE_NEW:
 	case IDM_FILE_NEW:
+		WelcomeViewDismiss();
 		FileLoad(FileLoadFlag_New, L"");
+		WelcomeViewDismiss();
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
 		break;
 
 	case IDT_FILE_OPEN:

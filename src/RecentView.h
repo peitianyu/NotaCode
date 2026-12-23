@@ -42,5 +42,8 @@ void WelcomeViewLayout(int x, int y, int cx, int cy) noexcept;
 void WelcomeViewSync() noexcept;
 // Called after opening/changing the workspace: re-shows the welcome panel on a blank editor.
 void WelcomeViewOnWorkspaceChanged() noexcept;
+// Hides the welcome overlay and lets the editor take focus (e.g. explicit File > New).
+void WelcomeViewDismiss() noexcept;
+bool WelcomeViewIsVisible() noexcept;
 void WelcomeViewContentChanged() noexcept;
 void WelcomeViewRefresh() noexcept;

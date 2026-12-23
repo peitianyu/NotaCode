@@ -673,6 +673,18 @@ void WelcomeViewOnWorkspaceChanged() noexcept {
 	WelcomeViewSync();
 }
 
+void WelcomeViewDismiss() noexcept {
+	g_dismissed = true;
+	if (g_hwnd != nullptr && g_visible) {
+		g_visible = false;
+		ShowWindow(g_hwnd, SW_HIDE);
+	}
+}
+
+bool WelcomeViewIsVisible() noexcept {
+	return g_visible;
+}
+
 void WelcomeViewContentChanged() noexcept {
 	if (hwndEdit != nullptr && SciCall_GetLength() > 0) {
 		g_dismissed = true;

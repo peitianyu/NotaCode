@@ -26,6 +26,7 @@
 #include "Tabs.h"
 #include "ImagePreview.h"
 #include "MarkdownPreview.h"
+#include "RecentView.h"
 
 #define TABBAR_CLASS_NAME	L"NP4TabBar"
 
@@ -470,7 +471,7 @@ void TabsSetShown(bool bShow) noexcept {
 }
 
 static bool TabsOnlyBlankActive() noexcept {
-	return g_tabs.size() == 1 && g_active == 0 && TabsIsBlankTab(&g_tabs[0]);
+	return g_tabs.size() == 1 && g_active == 0 && TabsIsBlankTab(&g_tabs[0]) && WelcomeViewIsVisible();
 }
 
 int TabsBarHeight() noexcept {

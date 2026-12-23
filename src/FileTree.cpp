@@ -11,6 +11,8 @@
 #include <windowsx.h>
 #include <shlwapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -708,20 +710,40 @@ static void TreeCmdDelete(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
 	WCHAR msg[MAX_PATH + 200];
 	wsprintfW(msg, UiText(L"Delete \"%s\" to the Recycle Bin?", L"确定要将 \"%s\" 移到回收站吗？"), lpszPath);
 	if (MessageBoxW(g_hwndMain, msg, UiText(L"Delete", L"删除"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-	WCHAR from[MAX_PATH + 2];
-	memset(from, 0, sizeof(from));
-	lstrcpynW(from, lpszPath, MAX_PATH);
-	SHFILEOPSTRUCTW op;
-	memset(&op, 0, sizeof(op));
-	op.hwnd = g_hwndMain;
-	op.wFunc = FO_DELETE;
-	op.pFrom = from;
-	op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-	if (SHFileOperationW(&op) != 0) {
-		MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"删除失败。"), UiText(L"Delete", L"删除"), MB_OK | MB_ICONWARNING);
-		return;
+	HRESULT hr = E_FAIL;
+	IFileOperation *pfo = nullptr;
+	if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&pfo))) && pfo != nullptr) {
+		pfo->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE);
+		IShellItem *pItem = nullptr;
+		if (SUCCEEDED(SHCreateItemFromParsingName(lpszPath, nullptr, IID_PPV_ARGS(&pItem))) && pItem != nullptr) {
+			hr = pfo->DeleteItem(pItem, nullptr);
+			pItem->Release();
+			if (SUCCEEDED(hr)) {
+				hr = pfo->PerformOperations();
+				if (SUCCEEDED(hr)) {
+					BOOL aborted = FALSE;
+					if (SUCCEEDED(pfo->GetAnyOperationsAborted(&aborted)) && aborted) hr = E_ABORT;
+				}
+			}
+		}
+		pfo->Release();
 	}
-	TreeRefreshDir(TreeParentDirItem(hItem), false);
+	if (FAILED(hr)) {
+		WCHAR from[MAX_PATH + 2];
+		memset(from, 0, sizeof(from));
+		lstrcpynW(from, lpszPath, MAX_PATH);
+		SHFILEOPSTRUCTW op;
+		memset(&op, 0, sizeof(op));
+		op.hwnd = g_hwndMain;
+		op.wFunc = FO_DELETE;
+		op.pFrom = from;
+		op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+		hr = (SHFileOperationW(&op) == 0) ? S_OK : E_FAIL;
+	}
+	if (FAILED(hr)) {
+		MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"\u5220\u9664\u5931\u8d25\u3002"), UiText(L"Delete", L"\u5220\u9664"), MB_OK | MB_ICONWARNING);
+		return;
+	}	TreeRefreshDir(TreeParentDirItem(hItem), false);
 }
 
 static void TreeCmdReveal(LPCWSTR lpszPath, bool bIsDir) noexcept {
