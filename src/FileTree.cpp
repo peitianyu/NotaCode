@@ -189,12 +189,9 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		WCHAR text[MAX_PATH];
 		lstrcpynW(text, e.name.c_str(), COUNTOF(text));
 
-		tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+		tvi.item.mask = TVIF_TEXT | TVIF_PARAM;
 		tvi.item.pszText = text;
 		tvi.item.lParam = TreeDupPath(full.c_str());
-		const int icon = e.bDir ? I_IMAGENONE : TreeGetIconIndex(full.c_str(), false);
-		tvi.item.iImage = icon;
-		tvi.item.iSelectedImage = icon;
 		if (e.bDir) {
 			tvi.item.mask |= TVIF_CHILDREN;
 			std::wstring childDir;
@@ -244,12 +241,9 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 		lstrcpynW(text, lpszFolder, COUNTOF(text));
 	}
 
-	tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_CHILDREN;
+	tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
 	tvi.item.pszText = text;
 	tvi.item.lParam = TreeDupPath(lpszFolder);
-	const int icon = I_IMAGENONE;
-	tvi.item.iImage = icon;
-	tvi.item.iSelectedImage = icon;
 	tvi.item.cChildren = 1;
 
 	HTREEITEM hRoot = TreeView_InsertItem(hwndTree, &tvi);
@@ -1135,6 +1129,32 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		const NMHDR *nmh = reinterpret_cast<const NMHDR *>(lParam);
 		if (nmh != nullptr && nmh->hwndFrom == hwndTree) {
 			const int code = static_cast<int>(nmh->code);
+			if (code == static_cast<int>(NM_CUSTOMDRAW)) {
+				NMTVCUSTOMDRAW *cd = reinterpret_cast<NMTVCUSTOMDRAW *>(lParam);
+				if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+					return CDRF_NOTIFYITEMDRAW;
+				}
+				if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+					return CDRF_NOTIFYPOSTPAINT;
+				}
+				if (cd->nmcd.dwDrawStage == (CDDS_ITEM | CDDS_POSTPAINT)) {
+					HTREEITEM hItem = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
+					std::wstring path;
+					if (himlTree != nullptr && hItem != nullptr && TreeItemPath(hItem, path) && !TreeIsDir(path.c_str())) {
+						RECT rc;
+						if (TreeView_GetItemRect(hwndTree, hItem, &rc, TRUE)) {
+							int iconW = 16, iconH = 16;
+							ImageList_GetIconSize(himlTree, &iconW, &iconH);
+							const int x = std::max(0, static_cast<int>(rc.left) - iconW - NcScale(3));
+							const int y = rc.top + ((rc.bottom - rc.top) - iconH) / 2;
+							ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
+								cd->nmcd.hdc, x, y, ILD_TRANSPARENT);
+						}
+					}
+					return CDRF_DODEFAULT;
+				}
+				return CDRF_DODEFAULT;
+			}
 			if (code == static_cast<int>(TVN_ITEMEXPANDINGW)) {
 				const NMTREEVIEWW *nmtv = reinterpret_cast<const NMTREEVIEWW *>(lParam);
 				if (nmtv->action == TVE_EXPAND && TreeView_GetChild(hwndTree, nmtv->itemNew.hItem) == nullptr) {
@@ -1226,9 +1246,7 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 	SHFILEINFOW sfi;
 	memset(&sfi, 0, sizeof(sfi));
 	himlTree = reinterpret_cast<HIMAGELIST>(SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON));
-	if (himlTree != nullptr) {
-		TreeView_SetImageList(hwndTree, himlTree, TVSIL_NORMAL);
-	}
+
 
 	PanelSetSlotContent(PanelSlot_Sidebar, hwndTreeHost);
 	FileTreeSetRoot(WorkspaceGetFolder());
