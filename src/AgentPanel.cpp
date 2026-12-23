@@ -3340,12 +3340,16 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 			}
 			const VisLine &vl = e.vis[static_cast<size_t>(bestLine)];
 			const int len = static_cast<int>(vl.text.size());
-			int ch = len;
-			for (int i = 0; i < len; ++i) {
-				const int mid = vl.x + (LinePrefixWidth(g_layoutDC, vl, i) + LinePrefixWidth(g_layoutDC, vl, i + 1)) / 2;
-				if (x < mid) { ch = i; break; }
+			// Prefix widths are monotonic, so binary-search the character under x
+			// instead of measuring every prefix from the start of the line.
+			int lo = 0, hi = len;
+			while (lo < hi) {
+				const int idx = lo + (hi - lo) / 2;
+				const int mid = vl.x + (LinePrefixWidth(g_layoutDC, vl, idx) + LinePrefixWidth(g_layoutDC, vl, idx + 1)) / 2;
+				if (x < mid) hi = idx;
+				else lo = idx + 1;
 			}
-			out = { ei, bestLine, ch };
+			out = { ei, bestLine, lo };
 			return true;
 		}
 	}
