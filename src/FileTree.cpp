@@ -49,6 +49,8 @@ static std::wstring g_treeAnchor;
 static void TreeApplySelectionVisuals() noexcept;
 static HANDLE g_watchThread;
 static HANDLE g_watchStopEvent;
+static HFONT g_treeFont;
+static int g_treeFontPt = 9;
 static void TreeStopWatcher() noexcept;
 static void TreeStartWatcher(LPCWSTR root) noexcept;
 
@@ -1067,7 +1069,34 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	}
 }
 
+static void TreeApplyFont() noexcept {
+	if (hwndTree == nullptr) return;
+	if (g_treeFont != nullptr) {
+		DeleteObject(g_treeFont);
+		g_treeFont = nullptr;
+	}
+	const UINT dpi = g_uCurrentDPI ? g_uCurrentDPI : USER_DEFAULT_SCREEN_DPI;
+	const int px = MulDiv(g_treeFontPt, static_cast<int>(dpi), 72);
+	g_treeFont = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+	if (g_treeFont != nullptr) {
+		SendMessageW(hwndTree, WM_SETFONT, reinterpret_cast<WPARAM>(g_treeFont), TRUE);
+		SendMessageW(hwndTree, TVM_SETITEMHEIGHT, static_cast<WPARAM>(-1), 0);
+		InvalidateRect(hwndTree, nullptr, TRUE);
+	}
+}
 static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_MOUSEWHEEL && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+		if (delta != 0) {
+			const int next = std::max(6, std::min(20, g_treeFontPt + (delta > 0 ? 1 : -1)));
+			if (next != g_treeFontPt) {
+				g_treeFontPt = next;
+				TreeApplyFont();
+			}
+		}
+		return 0;
+	}
 	if (umsg == WM_KEYDOWN) {
 		if (wParam == VK_DELETE) {
 			TreeDeleteSelected();
@@ -1123,6 +1152,10 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 
 	case WM_DESTROY:
 		TreeStopWatcher();
+		if (g_treeFont != nullptr) {
+			DeleteObject(g_treeFont);
+			g_treeFont = nullptr;
+		}
 		return 0;
 
 	case WM_NOTIFY: {
@@ -1145,7 +1178,7 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 						if (TreeView_GetItemRect(hwndTree, hItem, &rc, TRUE)) {
 							int iconW = 16, iconH = 16;
 							ImageList_GetIconSize(himlTree, &iconW, &iconH);
-							const int x = std::max(0, static_cast<int>(rc.left) - iconW - NcScale(3));
+							const int x = std::max(0, static_cast<int>(rc.left) - iconW);
 							const int y = rc.top + ((rc.bottom - rc.top) - iconH) / 2;
 							ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
 								cd->nmcd.hdc, x, y, ILD_TRANSPARENT);
@@ -1231,10 +1264,11 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 	}
 
 	hwndTree = CreateWindowExW(0, WC_TREEVIEWW, nullptr,
-		WS_CHILD | WS_VISIBLE | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+		WS_CHILD | WS_VISIBLE | TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT,
 		0, 0, 0, 0, hwndTreeHost, nullptr, GetModuleHandleW(nullptr), nullptr);
 	if (hwndTree != nullptr) {
 		g_treeOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndTree, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreeSubclassProc)));
+		TreeApplyFont();
 	}
 
 	if (DarkMode_IsActive()) {
