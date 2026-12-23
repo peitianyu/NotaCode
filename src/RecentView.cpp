@@ -17,6 +17,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "Workspace.h"
 #include "Panel.h"
@@ -37,11 +38,7 @@ const size_t kMaxRecent = 12;
 const int kShowRecent = 6;
 
 int Scale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
-}
-
-std::wstring U(const WCHAR *en, const WCHAR *zh) noexcept {
-	return UiIsChinese() ? zh : en;
+	return NcScale(v);
 }
 
 //----------------------------------------------------------------------

@@ -23,6 +23,7 @@
 #include <vector>
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "ImageViewer.h"
 
@@ -214,7 +215,7 @@ struct ViewerState {
 ViewerState g_viewer;
 
 int ViewerScale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
 struct ViewerColors {

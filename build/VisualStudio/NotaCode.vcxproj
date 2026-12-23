@@ -786,6 +786,7 @@
     <ClInclude Include="..\..\src\MarkdownPreview.h" />
     <ClInclude Include="..\..\src\RemoteControl.h" />
     <ClInclude Include="..\..\src\QrCode.h" />
+    <ClInclude Include="..\..\src\NotaUtil.h" />
     <ClInclude Include="..\..\src\RecentView.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />

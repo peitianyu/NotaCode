@@ -26,6 +26,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
 #include "Tabs.h"
@@ -64,8 +65,7 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
 static int SearchScale(int v) noexcept {
-	UINT dpi = g_uCurrentDPI ? g_uCurrentDPI : 96;
-	return MulDiv(v, static_cast<int>(dpi), 96);
+	return NcScale(v);
 }
 
 static HBRUSH SearchDarkBrush() noexcept {

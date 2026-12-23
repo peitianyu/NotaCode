@@ -16,6 +16,7 @@
 #include <uxtheme.h>
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "Panel.h"
 
@@ -44,7 +45,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
 static int PanelScale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
 static int PanelSlotFromWindow(HWND hwnd) noexcept {

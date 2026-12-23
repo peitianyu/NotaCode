@@ -33,6 +33,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "Panel.h"
 #include "Workspace.h"
@@ -464,9 +465,7 @@ static const int kMaxScrollLines = 500;
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
 static int TermScale(int v) noexcept {
-	int dpi = static_cast<int>(g_uCurrentDPI);
-	if (dpi <= 0) dpi = 96;
-	return MulDiv(v, dpi, 96);
+	return NcScale(v);
 }
 
 static int TermTabBarH() noexcept { return TermScale(kTabBarPx); }

@@ -27,6 +27,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "MarkdownPreview.h"
 #include "ImageViewer.h"
@@ -43,17 +44,9 @@ const WCHAR *const kMdClass = L"NP4MarkdownPreview";
 const UINT kMsgRefresh = WM_APP + 0x71;
 
 int Scale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
-std::wstring Utf8ToWide(const std::string &s) noexcept {
-	if (s.empty()) return std::wstring();
-	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-	if (n <= 0) return std::wstring();
-	std::wstring out(static_cast<size_t>(n), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n);
-	return out;
-}
 
 std::wstring TrimLeftW(const std::wstring &s) noexcept {
 	size_t i = 0;

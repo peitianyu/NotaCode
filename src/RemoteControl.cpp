@@ -38,36 +38,21 @@
 #include "AgentPanel.h"
 #include "Workspace.h"
 #include "QrCode.h"
+#include "NotaUtil.h"
 #include "RemoteControl.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
 #endif
 
-bool UiIsChinese() noexcept;
-
 namespace {
 
-std::wstring U(const WCHAR *en, const WCHAR *zh) noexcept {
-	return UiIsChinese() ? zh : en;
-}
-
 std::wstring WideFromUtf8(const std::string &s) noexcept {
-	if (s.empty()) return std::wstring();
-	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-	if (n <= 0) return std::wstring();
-	std::wstring out(static_cast<size_t>(n), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n);
-	return out;
+	return Utf8ToWide(s);
 }
 
 std::string Utf8FromWide(const std::wstring &s) noexcept {
-	if (s.empty()) return std::string();
-	int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
-	if (n <= 0) return std::string();
-	std::string out(static_cast<size_t>(n), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n, nullptr, nullptr);
-	return out;
+	return WideToUtf8(s);
 }
 
 //----------------------------------------------------------------------

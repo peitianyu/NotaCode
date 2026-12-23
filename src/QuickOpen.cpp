@@ -22,6 +22,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
 #include "Workspace.h"
@@ -159,8 +160,7 @@ static void QOOpenSelected() noexcept {
 }
 
 static int QoScale(int v) noexcept {
-	UINT dpi = g_uCurrentDPI ? g_uCurrentDPI : 96;
-	return MulDiv(v, static_cast<int>(dpi), 96);
+	return NcScale(v);
 }
 
 static void QOLayout(int w, int h) noexcept {

@@ -18,6 +18,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
 #include "Edit.h"
@@ -48,7 +49,7 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 static void TabShowContextMenu(HWND hwnd, int index) noexcept;
 
 static int TabScale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
 static bool TabsIsBlankTab(const TabDocState *st) noexcept {

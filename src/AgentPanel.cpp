@@ -24,6 +24,7 @@
 #include <algorithm>
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "Workspace.h"
 #include "Panel.h"
@@ -53,36 +54,9 @@ static int ClampI(int v, int lo, int hi) noexcept {
 }
 
 static int AgentScale(int v) noexcept {
-	return MulDiv(v, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
-static std::wstring Utf8ToWide(const char *s, int len = -1) noexcept {
-	if (s == nullptr) return std::wstring();
-	if (len < 0) len = static_cast<int>(lstrlenA(s));
-	if (len <= 0) return std::wstring();
-	int n = MultiByteToWideChar(CP_UTF8, 0, s, len, nullptr, 0);
-	if (n <= 0) return std::wstring();
-	std::wstring out(static_cast<size_t>(n), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s, len, &out[0], n);
-	return out;
-}
-
-static std::wstring Utf8ToWide(const std::string &s) noexcept {
-	return Utf8ToWide(s.data(), static_cast<int>(s.size()));
-}
-
-static std::string WideToUtf8(const std::wstring &s) noexcept {
-	if (s.empty()) return std::string();
-	int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
-	if (n <= 0) return std::string();
-	std::string out(static_cast<size_t>(n), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n, nullptr, nullptr);
-	return out;
-}
-
-static std::wstring U(const WCHAR *en, const WCHAR *zh) noexcept {
-	return UiText(en, zh);
-}
 
 //----------------------------------------------------------------------
 // hax_core.dll loader

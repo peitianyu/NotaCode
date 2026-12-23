@@ -20,6 +20,7 @@
 #include <string>
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "Version.h"
 #include "Update.h"
 
@@ -243,14 +244,6 @@ std::string JsonStringField(const std::string &json, const char *key, size_t fro
 	return out;
 }
 
-std::wstring Utf8ToWide(const std::string &s) noexcept {
-	if (s.empty()) return std::wstring();
-	int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-	if (len <= 0) return std::wstring();
-	std::wstring out(static_cast<size_t>(len), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], len);
-	return out;
-}
 
 //----------------------------------------------------------------------
 // version comparison

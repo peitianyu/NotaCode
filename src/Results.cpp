@@ -17,6 +17,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
 #include "Tabs.h"
@@ -67,8 +68,7 @@ static HFONT g_fontBold;
 static bool g_bVisible;
 
 static int ResultsScale(int v) noexcept {
-	const UINT dpi = g_uCurrentDPI ? g_uCurrentDPI : USER_DEFAULT_SCREEN_DPI;
-	return MulDiv(v, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
+	return NcScale(v);
 }
 
 static HFONT ResultsBoldFont() noexcept {
