@@ -1135,9 +1135,21 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 	switch (umsg) {
 	case WM_SIZE:
 		if (hwndTree != nullptr) {
-			MoveWindow(hwndTree, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
+			const int pad = NcScale(8);
+			const int w = std::max(0, static_cast<int>(LOWORD(lParam)) - pad * 2);
+			MoveWindow(hwndTree, pad, 0, w, static_cast<int>(HIWORD(lParam)), TRUE);
 		}
 		return 0;
+
+	case WM_ERASEBKGND: {
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		const COLORREF bg = DarkMode_IsActive() ? RGB(30, 30, 30) : GetSysColor(COLOR_WINDOW);
+		const HBRUSH br = CreateSolidBrush(bg);
+		FillRect(reinterpret_cast<HDC>(wParam), &rc, br);
+		DeleteObject(br);
+		return 1;
+	}
 
 	case WM_TIMER:
 		if (wParam == IDT_FILETREE_REFRESH) {
