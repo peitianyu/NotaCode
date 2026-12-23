@@ -234,12 +234,26 @@ static void sb_append_quoted(struct sbuf *b, const char *arg)
     sb_append_str(b, "\"");
 }
 
+/* wsl.exe 会把带引号的简单分发名当成字面量（`wsl -d "u20"` 报 WSL_E_DISTRO_NOT_FOUND），
+ * 所以只在名字里确实有空白或引号时才加引号。 */
+static int distro_needs_quotes(const char *s)
+{
+    for (; *s; s++) {
+        if (*s == ' ' || *s == '\t' || *s == '"') return 1;
+    }
+    return 0;
+}
+
 char *hax_wsl_bash_cmdline(const char *command)
 {
     if (!g_active || !g_distro[0] || !command) return NULL;
     struct sbuf b = {0};
     sb_append_str(&b, "wsl.exe -d ");
-    sb_append_quoted(&b, g_distro);
+    if (distro_needs_quotes(g_distro)) {
+        sb_append_quoted(&b, g_distro);
+    } else {
+        sb_append_str(&b, g_distro);
+    }
     if (g_wslcwd[0]) {
         sb_append_str(&b, " --cd ");
         sb_append_quoted(&b, g_wslcwd);
