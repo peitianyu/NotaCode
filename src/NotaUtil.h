@@ -35,6 +35,17 @@ inline std::wstring NotaLocalDataPath(const WCHAR *leaf, bool createLeafDir) noe
 	}
 	return path;
 }
+// Path helpers (the editor accepts both slash styles in paths).
+inline std::wstring FileNameOf(const std::wstring &path) noexcept {
+	const size_t slash = path.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+inline std::wstring DirNameOf(const std::wstring &path) noexcept {
+	const size_t slash = path.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
 // Whitespace trimming helpers.
 inline std::wstring TrimLeftW(const std::wstring &s) noexcept {
 	size_t i = 0;

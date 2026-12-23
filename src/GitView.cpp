@@ -390,9 +390,8 @@ std::wstring FindStartDir() noexcept {
 	}
 	LPCWSTR cur = TabBridgeCurrentFile();
 	if (cur != nullptr && *cur != L'\0') {
-		std::wstring dir = cur;
-		const size_t slash = dir.find_last_of(L"\\/");
-		if (slash != std::wstring::npos) return dir.substr(0, slash);
+		const std::wstring dir = DirNameOf(std::wstring(cur));
+		if (!dir.empty()) return dir;
 	}
 	WCHAR cwd[MAX_PATH];
 	if (GetCurrentDirectoryW(COUNTOF(cwd), cwd) != 0) return cwd;

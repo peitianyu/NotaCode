@@ -249,9 +249,7 @@ MdPal GetPal() noexcept {
 std::wstring GetDocumentDir() noexcept {
 	LPCWSTR cur = TabBridgeCurrentFile();
 	if (cur == nullptr || *cur == L'\0') return std::wstring();
-	const std::wstring path = cur;
-	const size_t slash = path.find_last_of(L"\\/");
-	return (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash);
+	return DirNameOf(std::wstring(cur));
 }
 
 std::wstring DecodePercentEscapes(const std::wstring &s) noexcept {

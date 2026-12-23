@@ -531,10 +531,6 @@ static void WrapWide(HDC dc, HFONT font, const std::wstring &text, int maxWidth,
 // images: pasted attachments and tool-result screenshots
 //----------------------------------------------------------------------
 
-static std::wstring FileNameOf(const std::wstring &path) noexcept {
-	const size_t slash = path.find_last_of(L"\\/");
-	return slash == std::wstring::npos ? path : path.substr(slash + 1);
-}
 
 // %LOCALAPPDATA%\NotaCode\<leaf> (falls back to %TEMP%)
 static std::wstring AgentDataDir(const WCHAR *leaf) noexcept {

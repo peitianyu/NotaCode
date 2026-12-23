@@ -343,9 +343,8 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 		}
 		// name + path
 		const std::wstring full = info.path ? info.path : L"";
-		const size_t slash = full.find_last_of(L"\\/");
-		const std::wstring name = (slash == std::wstring::npos) ? full : full.substr(slash + 1);
-		const std::wstring parent = (slash == std::wstring::npos) ? L"" : full.substr(0, slash);
+		const std::wstring name = FileNameOf(full);
+		const std::wstring parent = DirNameOf(full);
 		{
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.bold);
 			SetBkMode(mem, TRANSPARENT);
