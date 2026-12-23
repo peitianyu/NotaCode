@@ -447,6 +447,7 @@ void TabsInit(HWND hwndParent) noexcept {
 	SendMessageW(hwndEdit, SCI_ADDREFDOCUMENT, 0, reinterpret_cast<LPARAM>(st.doc));
 	g_tabs.push_back(st);
 	g_active = 0;
+	ShowWindow(hwndTabBar, SW_HIDE);
 	g_paneEdit[0] = hwndEdit;
 	if (hwndEdit != nullptr && g_paneOldProc[0] == nullptr) {
 		g_paneOldProc[0] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndEdit, GWLP_WNDPROC,
@@ -468,22 +469,30 @@ void TabsSetShown(bool bShow) noexcept {
 	}
 }
 
+static bool TabsOnlyBlankActive() noexcept {
+	return g_tabs.size() == 1 && g_active == 0 && TabsIsBlankTab(&g_tabs[0]);
+}
+
 int TabsBarHeight() noexcept {
-	return (g_bTabBarShown && hwndTabBar != nullptr) ? NcScale(kTabBarHeight) : 0;
+	return (g_bTabBarShown && hwndTabBar != nullptr && !TabsOnlyBlankActive()) ? NcScale(kTabBarHeight) : 0;
 }
 
 void TabsBarLayout(int x, int y, int cx) noexcept {
 	if (hwndTabBar != nullptr) {
-		const int h = NcScale(kTabBarHeight);
+		const int h = TabsBarHeight();
 		SetWindowPos(hwndTabBar, nullptr, x, y, (cx > 0) ? cx : 0, h, SWP_NOZORDER | SWP_NOACTIVATE);
-		TabsEnsureActiveVisible();
+		if (h > 0) TabsEnsureActiveVisible();
 	}
 }
 
 void TabsRefresh() noexcept {
-	if (hwndTabBar != nullptr) {
-		InvalidateRect(hwndTabBar, nullptr, TRUE);
+	if (hwndTabBar == nullptr) return;
+	const bool shouldShow = g_bTabBarShown && !TabsOnlyBlankActive();
+	if ((IsWindowVisible(hwndTabBar) != FALSE) != shouldShow) {
+		ShowWindow(hwndTabBar, shouldShow ? SW_SHOWNA : SW_HIDE);
+		if (hwndMain != nullptr) SendWMSize(hwndMain);
 	}
+	InvalidateRect(hwndTabBar, nullptr, TRUE);
 }
 
 void TabsBeforeNewDocument() noexcept {
