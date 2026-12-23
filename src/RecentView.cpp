@@ -482,10 +482,8 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		if (hit >= 0) {
 			OpenItem(hit);
 		} else {
-			// let the user edit the blank document
-			g_dismissed = true;
-			if (hwndEdit != nullptr) SetFocus(hwndEdit);
-			WelcomeViewSync();
+			// Ignore blank-area clicks so the welcome view stays visible instead of
+			// dropping into an empty untitled edit buffer.
 		}
 		return 0;
 	}
