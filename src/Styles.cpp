@@ -655,6 +655,17 @@ static inline void FindDarkThemeFile(LPWSTR lpszIniFile) noexcept {
 	// relative to program ini file
 	lstrcpy(lpszIniFile, szIniFile);
 	lstrcpy(PathFindFileName(lpszIniFile), L"NotaCode DarkTheme.ini");
+	if (GetFileAttributesW(lpszIniFile) == INVALID_FILE_ATTRIBUTES) {
+		WCHAR exeDir[MAX_PATH];
+		if (GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir)) != 0) {
+			PathRemoveFileSpecW(exeDir);
+			WCHAR templatePath[MAX_PATH];
+			PathCombine(templatePath, exeDir, L"NotaCode DarkTheme.ini-default");
+			if (GetFileAttributesW(templatePath) != INVALID_FILE_ATTRIBUTES) {
+				CopyFileW(templatePath, lpszIniFile, FALSE);
+			}
+		}
+	}
 }
 
 void Style_LoadTabSettings(LPCEDITLEXER pLex) noexcept {
@@ -1177,25 +1188,24 @@ void Style_OnStyleThemeChanged(HWND hwndOwner, int theme) noexcept {
 	styleThemeSetting = theme;
 	const UINT previous = g_DarkModeStatus;
 	theme = DarkMode_ResolveStyleTheme(theme);
+	const bool themeChanged = theme != styleThemeActive && !bStyleDialogOpen;
+	if (themeChanged) {
+		if (theme != StyleTheme_Light
+			&& (StrIsEmpty(darkStyleThemeFilePath) || GetFileAttributesW(darkStyleThemeFilePath) == INVALID_FILE_ATTRIBUTES)) {
+			FindDarkThemeFile(darkStyleThemeFilePath);
+		}
+		if (fStylesModified) {
+			SaveSettingsNow(true, true);
+		}
+		styleThemeActive = theme;
+		bCustomColorLoaded = false;
+		// Apply the editor colors before the window-wide dark-mode redraw so
+		// the middle editor and surrounding panels switch together.
+		Style_SetLexer(pLexCurrent, false);
+	}
 	if (previous != g_DarkModeStatus) {
 		DarkMode_OnDarkModeChange(hwndOwner);
 	}
-	if (theme == styleThemeActive || bStyleDialogOpen) {
-		// Defer editor theme change until the style changes have been committed or restored.
-		return;
-	}
-	if (theme != StyleTheme_Light) {
-		if (StrIsEmpty(darkStyleThemeFilePath)) {
-			FindDarkThemeFile(darkStyleThemeFilePath);
-		}
-	}
-
-	if (fStylesModified) {
-		SaveSettingsNow(true, true);
-	}
-	styleThemeActive = theme;
-	bCustomColorLoaded = false;
-	Style_SetLexer(pLexCurrent, false);
 }
 
 void Style_UpdateCaret() noexcept {
