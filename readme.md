@@ -1,71 +1,168 @@
 # NotaCode
 
-**NotaCode** 是基于 [Notepad2⨯2 / Notepad2++](https://github.com/zufuliu/notepad4)（源自 Florian's [Notepad2](https://www.flos-freeware.ch/notepad2.html) 与 XhmikosR's [Notepad2-mod](https://xhmikosr.github.io/notepad2-mod/)）的轻量级 Windows 文本 / 代码编辑器。
+### 轻量如记事本，顺手如 IDE
 
-在保留「**单 exe、零运行时依赖、秒开**」特性的同时，补上了 VS Code 式的日常开发体验：**工作区文件树、集成终端（ConPTY，多标签 + 拆分 + WSL/SSH）、快速打开、搜索、文档标签栏、AI Agent** 等。`matepath` 是基于 Florian's [metapath](https://www.flos-freeware.ch/archive.html) 的文件浏览器插件。
+**NotaCode 是一款面向 Windows 的原生代码编辑器：单文件秒开、无需安装运行时、常驻内存通常只有几十 MB，却内置工作区文件树、集成终端、Git 图谱、Markdown 预览、AI Agent，以及用手机远程操控 Agent 的能力。相比 VS Code 这类基于 Electron 的编辑器，它没有 Chromium / Node 的庞大开销，内存占用和启动速度都轻量得多。**
+
+它基于经典的 [Notepad2⨯2 / Notepad2++](https://github.com/zufuliu/notepad4) 打造，保留了 Notepad2 家族「小、快、纯 Win32」的灵魂，同时补齐了现代开发者在日常编码中真正离不开的工作流。压缩包还附带了基于 metapath 的 `matepath` 文件浏览器插件。
+
+[![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](License.txt)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20ARM64-0078D4.svg)](#系统要求)
+[![Latest Release](https://img.shields.io/github/v/release/peitianyu/NotaCode)](https://github.com/peitianyu/NotaCode/releases/latest)
 
 ![NotaCode 界面：文件树、编辑器、集成终端与 AI Agent](doc/screenshot.png)
 
-[![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](License.txt)
+---
+
+## 为什么选择 NotaCode？
+
+- **快**：原生 Win32 + Scintilla，启动即用，不背 Electron 的包袱
+- **省内存**：不跑 Chromium / Node / 多进程 JS 运行时，常驻通常几十 MB；VS Code 这类 Electron 编辑器往往数百 MB 起步
+- **小**：单 exe 零运行时依赖，下载解压就能写代码
+- **全**：文件树、多标签、终端、搜索、Git 图谱，一个编辑器全搞定
+- **懂 AI**：内置可调用工具读写项目、执行命令的 Agent，支持多会话并行
+- **能远程**：扫码用手机查看进度、继续对话，离开电脑也不断线
+- **本地优先**：AI 密钥与配置由你自己掌控，支持任意 OpenAI 兼容接口
+
+无论你是想快速改一个配置文件，还是想在一个安静的轻量编辑器里完成整个项目开发，NotaCode 都是一个「打开就能进入状态」的选择。
 
 ---
 
-## ✨ 功能亮点
+## 内存与性能：为什么比 VS Code 更轻？
 
-| 功能 | 说明 | 快捷键 |
+很多现代编辑器把浏览器内核一起塞进了桌面：Chromium 渲染进程、Node 服务、扩展宿主、语言服务器各自占内存，开一个项目动辄数百 MB，多开几个窗口风扇就开始转。
+
+NotaCode 走的是完全不同的路线：
+
+| 对比项 | NotaCode | VS Code |
 |---|---|---|
-| **打开文件夹** | 选择工作区根目录，文件树 / 终端 cwd / 窗口标题随之生效；命令行或拖入文件夹也可直接打开 | — |
-| **文件树** | 懒加载 + 系统图标，双击打开，右键新建 / 重命名 / 删除 / 复制路径 / 在终端中打开 / 添加到聊天（插入 @路径 到 Agent 输入框）/ Git 图谱；支持 WSL 软链接 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
-| **快速打开** | 工作区文件名模糊匹配，回车即开 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> |
-| **集成终端** | ConPTY 原生终端，256 色、滚动回滚、resize、鼠标选区、`Ctrl+C` 智能复制/中断、右键菜单、内置查找 | <kbd>Ctrl</kbd>+<kbd>`</kbd> |
-| **终端多标签 + 拆分** | 左右 / 上下拆分窗格，拖动分隔条调大小；隐藏面板不杀进程 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>`</kbd> 新建<br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>5</kbd> 左右拆<br><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>+</kbd>/<kbd>-</kbd> 上下拆<br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> 关闭窗格<br><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> 切标签 |
-| **WSL / SSH** | 自动检测 WSL 并优先使用，标签显示发行版名，Windows ↔ WSL 路径自动转换；状态栏一键切换 cmd / PowerShell / pwsh / WSL | — |
-| **搜索** | 搜索当前文件与所有已打开标签，结果按文件分组显示在下方搜索结果面板，跨标签跳转 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
-| **文档标签栏** | 多文档标签切换；右键菜单可「关闭 / 关闭其他标签 / 关闭右侧 / 关闭左侧 / 全部关闭」 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd><br><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> 关闭 |
-| **检查更新** | 帮助菜单检查 GitHub 最新 Release，一键下载安装并自动重启 | — |
-| **AI Agent** | 右侧 Copilot 风格 Chat 面板：对话、流式回复、代码块、工具卡片（读写/编辑工作区文件、执行命令）；`Ctrl+V` 可直接粘贴图片给 Agent，Agent 读取的图片 / 截图在对话里直接显示缩略图，点击即可弹出完整图片查看器（滚轮缩放 / 拖动平移 / 双击 100%）；运行中可直接输入并回车插入补充输入（下一个模型请求前生效）；支持运行中并行新开 Agent、按工作区保存/恢复历史并随时切回之前的 Agent；需 `hax_core.dll`（用 `build\hax\build_hax_core.ps1` 构建） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
-| **远程控制** | 状态栏 `远程` 按钮打开对话框：电脑端启动/停止内置 HTTP 服务、复制访问地址（含 6 位数字密钥）、重置密钥，启动后在对话框显示连接**二维码**；手机浏览器扫码或打开 `http://<局域网IP>:<端口>/?token=<密钥>` 即可查看/控制对应**工作区**的 Agent：页面顶部可按 `#编号 + 标题` 切换不同聊天窗口，对话（含思考过程，默认折叠）、工具卡片与图片、发送消息（运行中即补充输入）、停止、新会话；每次请求都显示工作区名称与路径，多开不同工作区时各自独立端口 | — |
-| **Git 图谱** | 状态栏 `Git: 分支名` 按钮（每 2 秒从 `.git/HEAD` 自动更新当前分支）或文件树右键「Git 图谱」打开：彩色分支泳道、分支/标签徽标、提交详情与彩色 unified diff；首行「工作区改动」列出未提交文件及差异（含 Agent 的编辑），支持刷新 / 拖拽分隔条 / 滚轮与键盘浏览 | — |
-| **最近常用** | 空白文档时在编辑区显示最近打开的 6 个文件夹（工作区），每个条目右侧标注当时的终端环境（如 `u20` / `pwsh` / `powershell` / `cmd`），点击直接用对应环境打开该工作区；任务栏跳转菜单同步显示「最近常用」分类；最多保存 12 条（`%LOCALAPPDATA%\NotaCode\recent.ini`） | — |
-| **Markdown 预览** | 活动标签是 Markdown 文件时标签栏右侧出现「预览」按钮：渲染标题、强调、行内/围栏代码、列表、引用、表格、链接、分隔线与图片（相对路径图片按窗口宽度缩放显示），跟随编辑内容刷新，滚轮/滚动条/PgUp/PgDn 浏览，`Ctrl+左键` 点击链接/图片跳转（URL 用浏览器打开，本地文件在 NotaCode 打开），`Esc` 或按钮关闭 | — |
-| **图片预览** | 打开 PNG / JPEG / GIF / BMP / TIFF / ICO / WebP 文件时在编辑区直接显示图片（不再显示乱码字节）：滚轮缩放、拖动平移、双击 100%、`0` 适应窗口，状态栏显示格式与尺寸；图片标签页只读，标签切换 / 重新加载 / 文件变动提示照常工作 | — |
+| 技术栈 | 原生 Win32 + Scintilla（C++） | Electron + Chromium + Node.js |
+| 常驻内存 | **通常几十 MB** | 数百 MB 起步，窗口/扩展越多越高 |
+| 启动速度 | 双击即开，无插件加载等待 | 需要加载内核与扩展，通常更慢 |
+| 安装体积 | 单 exe + 少量 DLL，解压即用 | 数百 MB 安装包 |
+| 运行时依赖 | 无 Electron / Node / 浏览器内核 | 自带完整浏览器运行时 |
+| 内置 AI Agent | 开箱即用，支持多会话并行 | 需安装扩展并配置 |
+| 手机远程控制 | 内置，扫码即连 | 非原生能力，需要额外方案 |
+| 配置与密钥 | 本地 JSON，自选任意 OpenAI 兼容接口 | 依赖扩展配置体系 |
 
-**编辑与外观（继承自 Notepad2++）**
-
-- 100+ 语言语法高亮、代码折叠、API 列表（完整清单见下方）
-- 单词 / 函数自动完成、上下文补全、自动缩进、括号引号自动配对、书签
-- Boost 正则搜索、Base64、进制转换、GUID / 时间戳、表达式求值、CSS/JS/JSON 压缩美化
-- 暗色主题、高 DPI、Direct2D 渲染（连字 / 彩色 Emoji）、全屏、编码转换、中日韩输入法支持
-- 资源管理器右键「用 NotaCode 打开」、任务栏跳转列表（最近文件夹）、多语言界面
+**你要的不是用完即走的纪念品，而是从早开到晚都不心疼内存的工作台。** NotaCode 在保留语法高亮、工作区、终端、Git 与 AI Agent 的同时，把常驻成本压到最低——适合长时间挂着、同时开很多窗口、或者机器配置不算宽裕的开发者。
 
 ---
 
-##  构建
+## 核心能力
 
-环境：Visual Studio（MSVC）或 Clang / GCC（MSYS2），Windows SDK。
+### 🗂 工作区与顺手的编辑体验
+
+打开一个文件夹，文件树、终端工作目录和窗口标题立即就位。多文档标签、快速打开、跨标签搜索、文件树右键新建/重命名/删除/复制路径，一切都围绕真实项目组织。
+
+### 🤖 内置 AI Agent
+
+右侧 Chat 面板是你的开发搭档：
+
+- 对话式读写、编辑工作区文件，执行终端命令
+- 工具调用卡片与实时输出，思考过程可折叠查看
+- `Ctrl+V` 直接粘贴截图或图片给 Agent，回复中的图片可点开大图查看
+- 支持**多聊天窗口并行运行**，按工作区自动保存/恢复历史
+- Windows、PowerShell、WSL 环境下自动使用对应的工具与路径习惯
+- 兼容 OpenAI 兼容 API，模型、接口、密钥完全自定义
+
+### 📱 手机远程控制
+
+点击状态栏「远程」启动内置服务，对话框立即显示连接二维码：
+
+- 手机扫码即可打开专属控制页面
+- 查看完整对话、思考过程、工具输出与图片
+- 直接发消息、追加指令、停止任务或新建会话
+- 页面顶部按编号切换不同聊天窗口
+- 多开工作区时各自独立端口，互不干扰
+
+离开工位，手机上也能继续推进任务。
+
+### 💻 原生集成终端
+
+基于 ConPTY 的终端，支持多标签、左右/上下拆分与滚动回滚：
+
+- 自动检测并使用 WSL，Windows ↔ WSL 路径自动转换
+- 状态栏一键切换 cmd / Windows PowerShell / PowerShell 7 / WSL
+- `Ctrl+左键` 直接打开终端里的链接或本地文件路径
+- 隐藏面板不杀进程，多窗格拖拽调整大小
+
+### 🌿 Git 图谱与分支状态
+
+状态栏实时显示当前分支（`Git: 分支名`），点击打开 Git 图谱窗口：
+
+- 彩色分支泳道与提交历史
+- 分支/标签徽标、提交详情与彩色 unified diff
+- 「工作区改动」首行列出未提交文件及差异，包括 Agent 的编辑
+- 终端里切换分支后状态栏自动更新
+
+### 📝 Markdown 与图片预览
+
+在编辑器里直接查看最终效果：
+
+- Markdown：标题、表格、代码块、列表、引用、链接与内联图片，编辑时实时刷新
+- `Ctrl+左键` 点击链接/图片跳转，本地图片按窗口宽度自适应显示
+- PNG / JPEG / GIF / BMP / TIFF / ICO / WebP 图片直接以图片方式打开，支持滚轮缩放、拖动平移与 100% 查看
+
+### 🕘 最近常用，一触即达
+
+空白页展示最近打开的 6 个文件夹，条目带有打开时的终端环境标签（如 `u20`、`pwsh`、`cmd`），点击后自动切回对应环境并打开工作区。任务栏跳转列表同步提供「最近常用」入口。
+
+### ⚡ 不只是编辑器
+
+继承 Notepad2++ 的深厚功底：
+
+- 100+ 语言语法高亮、代码折叠、API 自动完成
+- 单词/函数/上下文补全、自动缩进、括号引号配对、书签
+- Boost 正则搜索、Base64、进制转换、GUID/时间戳、表达式求值
+- JSON/CSS/JS 格式化与压缩、文本转写
+- 暗色主题、高 DPI、Direct2D/DirectWrite 连字与彩色 Emoji
+- 系统右键菜单集成、任务栏跳转列表、多语言界面
+
+---
+
+## 高频快捷键
+
+| 操作 | 快捷键 |
+|---|---|
+| 快速打开工作区文件 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> |
+| 显示/隐藏文件树 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
+| 打开/聚焦终端面板 | <kbd>Ctrl</kbd>+<kbd>`</kbd> |
+| 新建终端标签 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>`</kbd> |
+| 打开 AI Agent 面板 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> |
+| 跨标签搜索 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
+| 上一个/下一个标签 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> |
+| 关闭当前标签 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> |
+
+---
+
+## 下载与开始使用
+
+前往 [GitHub Releases](https://github.com/peitianyu/NotaCode/releases/latest) 下载最新版压缩包，解压后直接运行 `NotaCode.exe`。
+
+- 便携使用：整个程序与语言包放在同一目录即可
+- 状态栏「远程」按钮可开启手机控制
+- 首次使用 AI Agent 时按下方说明配置模型接口
+
+### 从源码构建
+
+环境：Visual Studio（MSVC），Windows SDK。
 
 ```bat
 :: 编译 NotaCode（x64 Release）
 build\VisualStudio\build.bat Build x64 Release nopause
-:: 产物：build\bin\Release\x64\NotaCode.exe
 
-:: 编译汉化语言包（可选）
+:: 编译 AI 内核（MinGW gcc）
+powershell -ExecutionPolicy Bypass -File build\hax\build_hax_core.ps1
+
+:: 编译语言包（可选）
 cd locale
 build.bat Build x64 Release nopause
-:: 产物：build\bin\Release\x64\locale\zh-Hans\NotaCode.dll
 ```
 
-其他编译器与平台见 `build/VisualStudio/build_*.bat` 与 [Wiki](https://github.com/zufuliu/notepad4/wiki/Build-Notepad4)。
+### 配置 AI Agent
 
-### AI Agent / API 配置
-
-Agent 使用内置的 hax 核心，配置保存在：
-
-- `%APPDATA%\hax\config.json` —— provider / model / base_url / api_key 等
-- `%LOCALAPPDATA%\hax\state.json` —— 交互选择记忆（不要手改）
-- 会话记录：`%LOCALAPPDATA%\hax\sessions\`
-
-`config.json` 示例（OpenAI 兼容接口）：
+Agent 使用内置 hax 核心，支持任意 OpenAI 兼容接口。配置文件位于 `%APPDATA%\hax\config.json`：
 
 ```json
 {
@@ -80,65 +177,42 @@ Agent 使用内置的 hax 核心，配置保存在：
 }
 ```
 
-也支持环境变量：`HAX_PROVIDER`、`HAX_MODEL`、`HAX_API_KEY`（按 provider 也可用 `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` 等），优先级高于配置文件。
+也支持环境变量 `HAX_PROVIDER`、`HAX_MODEL`、`HAX_API_KEY`。Chat 面板右上角 `⋯` 菜单可快速打开配置并重新加载。
 
-Chat 面板右上角 `⋯` 可快速「打开 hax 配置文件」和「重新加载 Agent 配置」。首次打开面板或重新加载时读取配置。
+<details>
+<summary><b>AI 配置与数据位置</b></summary>
+
+- `%APPDATA%\hax\config.json`：provider / model / base_url / api_key
+- `%LOCALAPPDATA%\hax\sessions\`：按工作区保存的会话记录
+- `%LOCALAPPDATA%\NotaCode\recent.ini`：最近常用文件夹
+- `%LOCALAPPDATA%\NotaCode\remote.ini`：远程控制端口与密钥
+
+</details>
+
+---
+
+## 系统要求
+
+- Windows 10 / 11、Windows Server 2016+（32 位与 64 位）
+- Windows 10 / 11 on ARM64
+- 集成终端需要 Windows 10 1809（build 17763）及以上；不支持时终端自动隐藏，其余功能正常
+- 更老的 Windows 版本可使用上游 [v25.06r5696](https://github.com/zufuliu/notepad4/releases/tag/v25.06r5696)
 
 ---
 
 <details>
-<summary><b>相比 Notepad2 / Notepad2-mod 的上游改动（点击展开）</b></summary>
+<summary><b>支持的编辑语言（100+）</b></summary>
 
-* 书签，高亮所有匹配项并显示匹配数
-* 增强的自动完成（单词 / 函数 / 上下文）、自动缩进、括号引号自动配对
-* Boost regex 正则搜索、颜色预览 CallTip
-* Base64 编解码、GUID / 时间戳、进制转换、表达式求值、文本转写
-* 折叠指定层级（`Alt+数字`）、折叠当前块（`Alt+C`）
-* CSS / JS / JSON / JSON5 压缩与美化、复制为 RTF、URL 高亮
-* 暗色主题、高 DPI、Direct2D / DirectWrite（连字、彩色 Emoji、双向文本）、全屏
-* 中日韩输入法内联模式、按字符统计光标位置、分数字号
-* 从 VS / Android Studio / IntelliJ IDEA 拖放文件，各种 Windows 系统集成
-* 100+ 语言语法高亮 / 代码折叠 / API 列表（见下）
+Plain Text、C/C++、C#、Rust、Go、Python、Java、JavaScript / TypeScript、JSON / JSON5、YAML、TOML、HTML、CSS / SCSS / Less、Markdown、SQL、Shell / PowerShell / Batch、Lua、PHP、Ruby、Swift、Kotlin、Dart、Scala、Haskell、OCaml、F#、Erlang、Elixir、Fortran、Julia、MATLAB、R、LaTeX、Typst、CMake、Makefile、Dockerfile、Diff/Patch、汇编、VHDL、Verilog、WebAssembly 等，完整列表见 `doc/FileExt.txt`。
+
+</details>
 
 <details>
-<summary><b>支持的语言列表（点击展开）</b></summary>
+<summary><b>致谢与项目链接</b></summary>
 
-* Plain Text
-* ABAQUS、ANSYS APDL、Asymptote、AWK、ActionScript、AutoHotkey、AutoIt3、AviSynth
-* Android Smali（javap、Jasmin）、ANSI Art
-* Assembler（MASM、GNU Assembler、NASM）
-* C/C++、Objective-C/C++（含 C Standard Library、C++ STL）
-* C#、Vala、Visual Basic / VB.NET / VBA / VBScript
-* Cangjie（仓颉）、D、Dart、Go / Go+、Zig、Nim、Rust、Swift、Kotlin、Scala、Haxe
-* CSS / SCSS / Less / HSS、HTML（ASP、ASP.NET、JSP、PHP）、XML / SVG / SGML / DTD
-* CMake、Gradle、GN、Makefile（nmake / gmake / qmake / ninja）、Boost Jam、Inno Setup、NSIS
-* CoffeeScript、JavaScript（ES2026、JSX）、TypeScript
-* JSON / JSON5、YAML、TOML、INI / Properties、CSV
-* Diff/Patch、Markdown（CommonMark / GFM / GitLab / Pandoc）、LaTeX、Typst、Texinfo
-* Elixir、Erlang、F#、Haskell、OCaml、Lisp（Common Lisp / Clojure / Scheme）、REBOL / Red
-* Fortran、Julia、MATLAB / Octave / Scilab / Gnuplot、Mathematica / WolframScript、R、SAS
-* Java / BeanShell、Groovy、Lua、Perl、PHP、Python、Ruby、TCL、Vim Script
-* PowerShell、Batch、Shell（Bash 等、C Shell、M4 / Autoconf）、Windows Resource Script
-* SQL（Standard、MySQL、SQLite3、PostgreSQL、Transact-SQL、Oracle）
-* Pascal / Delphi、PowerBuilder、VHDL、Verilog / SystemVerilog、WinHex Script
-* LLVM IR / MLIR、WebAssembly、GraphViz Dot、blockdiag 系列、Common Intermediate Language
-* 以及更多（完整清单见 `doc/FileExt.txt`）
+- [Notepad2](https://www.flos-freeware.ch/notepad2.html) / [Notepad2-mod](https://xhmikosr.github.io/notepad2-mod/) / [Scintilla](https://www.scintilla.org/)
+- [Notepad4 Wiki](https://github.com/zufuliu/notepad4/wiki)
+- 贡献者：Florian Balmer、XhmikosR、Kai Liu、RL Vision 及上游 GitHub 贡献者
+- 项目内文档：`doc/notacode-mvp.md`、`doc/notacode-vscode-minimal-plan.md`
 
 </details>
-
-</details>
-
-## 支持的操作系统
-
-* Windows Vista / 7 / 8 / 8.1 / 10 / 11，Windows Server 2008–2025（32 位与 64 位）
-* Windows 10 / 11 on ARM64
-* 老系统（XP / Windows RT）请使用上游 [v25.06r5696](https://github.com/zufuliu/notepad4/releases/tag/v25.06r5696)；其他系统可经 [Wine](https://www.winehq.org/) 运行
-
-> 集成终端（ConPTY）需要 Windows 10 1809（build 17763）及以上，系统不支持时终端自动隐藏，其余功能不受影响。
-
-## 更多信息
-
-* [Notepad2](https://www.flos-freeware.ch/notepad2.html) / [Notepad2-mod](https://xhmikosr.github.io/notepad2-mod/) / [Scintilla](https://www.scintilla.org/)
-* [Notepad4 Wiki](https://github.com/zufuliu/notepad4/wiki)（构建、本地化、系统集成）
-* 贡献者：Florian Balmer、XhmikosR、Kai Liu、RL Vision 及 [GitHub 贡献者](https://github.com/zufuliu/notepad4/graphs/contributors)
-* 项目内文档：`doc/notacode-mvp.md`（功能进度）、`doc/notacode-vscode-minimal-plan.md`（架构设计）
