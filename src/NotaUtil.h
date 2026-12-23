@@ -6,6 +6,7 @@
 #pragma once
 
 #include <windows.h>
+#include <cstring>
 #include <string>
 
 extern UINT g_uCurrentDPI;
@@ -35,6 +36,30 @@ inline std::wstring NotaLocalDataPath(const WCHAR *leaf, bool createLeafDir) noe
 	}
 	return path;
 }
+// Copies text to the clipboard as CF_UNICODETEXT.
+inline bool SetClipboardText(HWND owner, const std::wstring &text) noexcept {
+	if (text.empty()) return false;
+	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
+	HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+	if (mem == nullptr) return false;
+	void *dst = GlobalLock(mem);
+	if (dst == nullptr) {
+		GlobalFree(mem);
+		return false;
+	}
+	memcpy(dst, text.c_str(), bytes);
+	GlobalUnlock(mem);
+	if (!OpenClipboard(owner)) {
+		GlobalFree(mem);
+		return false;
+	}
+	EmptyClipboard();
+	const bool ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+	CloseClipboard();
+	if (!ok) GlobalFree(mem);
+	return ok;
+}
+
 // Path helpers (the editor accepts both slash styles in paths).
 inline std::wstring FileNameOf(const std::wstring &path) noexcept {
 	const size_t slash = path.find_last_of(L"\\/");

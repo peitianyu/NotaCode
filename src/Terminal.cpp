@@ -1704,32 +1704,13 @@ static bool TermSelText(const TermSession *s, std::wstring &out) noexcept {
 	return true;
 }
 
-static void TermClipboardSetText(HWND hwnd, const std::wstring &text) noexcept {
-	if (text.empty() || !OpenClipboard(hwnd)) return;
-	EmptyClipboard();
-	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-	if (hMem != nullptr) {
-		void *p = GlobalLock(hMem);
-		if (p != nullptr) {
-			memcpy(p, text.c_str(), bytes);
-			GlobalUnlock(hMem);
-			if (SetClipboardData(CF_UNICODETEXT, hMem) == nullptr) {
-				GlobalFree(hMem);
-			}
-		} else {
-			GlobalFree(hMem);
-		}
-	}
-	CloseClipboard();
-}
 
 // copies the current selection (false when there is none)
 static bool TermCopySelection() noexcept {
 	TermSession *s = TermActiveSession();
 	std::wstring text;
 	if (s == nullptr || !TermSelText(s, text) || text.empty()) return false;
-	TermClipboardSetText(hwndTerm, text);
+	SetClipboardText(hwndTerm, text);
 	return true;
 }
 

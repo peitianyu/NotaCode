@@ -482,26 +482,6 @@ HBITMAP g_qrBitmap = nullptr;
 int g_qrScale = 6;
 int g_qrPx = 246;
 
-void CopyWideText(HWND owner, const std::wstring &text) noexcept {
-	if (text.empty()) return;
-	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
-	HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-	if (mem == nullptr) return;
-	void *dst = GlobalLock(mem);
-	if (dst == nullptr) {
-		GlobalFree(mem);
-		return;
-	}
-	memcpy(dst, text.c_str(), bytes);
-	GlobalUnlock(mem);
-	if (!OpenClipboard(owner)) {
-		GlobalFree(mem);
-		return;
-	}
-	EmptyClipboard();
-	if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) GlobalFree(mem);
-	CloseClipboard();
-}
 
 //----------------------------------------------------------------------
 // QR code display in the dialog
@@ -655,7 +635,7 @@ INT_PTR CALLBACK RemoteDlgProc(HWND dlg, UINT umsg, WPARAM wParam, LPARAM lParam
 			return TRUE;
 		}
 		if (id == IDC_RC_COPY) {
-			CopyWideText(dlg, RemoteControlBuildUrl());
+			SetClipboardText(dlg, RemoteControlBuildUrl());
 			return TRUE;
 		}
 		if (id == IDC_RC_RESET) {

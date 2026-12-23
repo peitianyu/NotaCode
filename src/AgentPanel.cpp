@@ -3287,33 +3287,11 @@ static std::wstring BuildSelectedText(bool all) noexcept {
 	return out;
 }
 
-static bool CopyToClipboard(const std::wstring &text) noexcept {
-	if (text.empty()) return false;
-	const size_t bytes = (text.size() + 1) * sizeof(WCHAR);
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-	if (hMem == nullptr) return false;
-	void *dst = GlobalLock(hMem);
-	if (dst == nullptr) {
-		GlobalFree(hMem);
-		return false;
-	}
-	memcpy(dst, text.c_str(), bytes);
-	GlobalUnlock(hMem);
-	if (!OpenClipboard(g_hwnd)) {
-		GlobalFree(hMem);
-		return false;
-	}
-	EmptyClipboard();
-	const bool ok = SetClipboardData(CF_UNICODETEXT, hMem) != nullptr;
-	CloseClipboard();
-	if (!ok) GlobalFree(hMem);
-	return ok;
-}
 
 static void CopySelection(bool all) noexcept {
 	const std::wstring text = BuildSelectedText(all);
 	if (!text.empty()) {
-		CopyToClipboard(text);
+		SetClipboardText(g_hwnd, text);
 	}
 }
 
