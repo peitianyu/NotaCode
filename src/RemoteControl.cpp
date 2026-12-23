@@ -37,6 +37,7 @@
 #include <vector>
 #include "AgentPanel.h"
 #include "Workspace.h"
+#include "QrCode.h"
 #include "RemoteControl.h"
 
 #ifdef _MSC_VER
@@ -387,6 +388,9 @@ void HandleConnection(SOCKET s) noexcept {
 	} else if (path == "/api/new" && method == "POST") {
 		const int rc = SendAgentRequest(4, std::string(), nullptr);
 		SendJson(s, 200, "OK", rc == 0, rc == 0 ? std::string() : "failed");
+	} else if (path == "/api/select" && method == "POST") {
+		const int rc = SendAgentRequest(6, body, nullptr);
+		SendJson(s, 200, "OK", rc == 0, rc == 0 ? std::string() : "select failed");
 	} else {
 		SendJson(s, 404, "Not Found", false, "not found");
 	}
@@ -499,7 +503,13 @@ enum {
 	IDC_RC_RESET = 107,
 	IDC_RC_URL_LABEL = 108,
 	IDC_RC_TOKEN_LABEL = 109,
+	IDC_RC_QR = 110,
+	IDC_RC_QR_HINT = 111,
 };
+
+HBITMAP g_qrBitmap = nullptr;
+int g_qrScale = 6;
+int g_qrPx = 246;
 
 void CopyWideText(HWND owner, const std::wstring &text) noexcept {
 	if (text.empty()) return;
@@ -522,6 +532,112 @@ void CopyWideText(HWND owner, const std::wstring &text) noexcept {
 	CloseClipboard();
 }
 
+//----------------------------------------------------------------------
+// QR code display in the dialog
+//----------------------------------------------------------------------
+
+int QrModuleScale() noexcept {
+	HDC dc = GetDC(nullptr);
+	const int dpi = dc != nullptr ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+	if (dc != nullptr) ReleaseDC(nullptr, dc);
+	int scale = MulDiv(6, dpi, 96);
+	if (scale < 4) scale = 4;
+	if (scale > 10) scale = 10;
+	return scale;
+}
+
+HBITMAP QrBitmapFromUrl(const std::wstring &url, int scale) noexcept {
+	std::vector<unsigned char> modules;
+	int qrSize = 0;
+	if (!QrCodeEncodeText(Utf8FromWide(url), modules, qrSize)) return nullptr;
+	const int quiet = 4;
+	const int modulesAcross = qrSize + quiet * 2;
+	const int px = modulesAcross * scale;
+	BITMAPINFO bmi;
+	memset(&bmi, 0, sizeof(bmi));
+	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	bmi.bmiHeader.biWidth = px;
+	bmi.bmiHeader.biHeight = -px;
+	bmi.bmiHeader.biPlanes = 1;
+	bmi.bmiHeader.biBitCount = 32;
+	bmi.bmiHeader.biCompression = BI_RGB;
+	void *bits = nullptr;
+	HDC dc = GetDC(nullptr);
+	HBITMAP hbm = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (dc != nullptr) ReleaseDC(nullptr, dc);
+	if (hbm == nullptr || bits == nullptr) {
+		if (hbm != nullptr) DeleteObject(hbm);
+		return nullptr;
+	}
+	unsigned int *pixels = static_cast<unsigned int *>(bits);
+	for (int y = 0; y < px; ++y) {
+		const int my = y / scale - quiet;
+		for (int x = 0; x < px; ++x) {
+			const int mx = x / scale - quiet;
+			bool dark = false;
+			if (mx >= 0 && mx < qrSize && my >= 0 && my < qrSize) {
+				dark = modules[static_cast<size_t>(my * qrSize + mx)] != 0;
+			}
+			pixels[y * px + x] = dark ? 0x00000000u : 0x00FFFFFFu;
+		}
+	}
+	return hbm;
+}
+
+void RefreshRemoteQr(HWND dlg) noexcept {
+	if (g_qrBitmap != nullptr) {
+		DeleteObject(g_qrBitmap);
+		g_qrBitmap = nullptr;
+	}
+	if (RemoteControlIsRunning()) {
+		g_qrBitmap = QrBitmapFromUrl(RemoteControlBuildUrl(), g_qrScale);
+	}
+	HWND qr = GetDlgItem(dlg, IDC_RC_QR);
+	if (qr != nullptr) {
+		SendMessageW(qr, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(g_qrBitmap));
+		ShowWindow(qr, g_qrBitmap != nullptr ? SW_SHOWNA : SW_HIDE);
+	}
+	HWND hint = GetDlgItem(dlg, IDC_RC_QR_HINT);
+	if (hint != nullptr) {
+		ShowWindow(hint, g_qrBitmap == nullptr ? SW_SHOWNA : SW_HIDE);
+	}
+}
+
+void LayoutRemoteQr(HWND dlg) noexcept {
+	g_qrScale = QrModuleScale();
+	g_qrPx = (33 + 8) * g_qrScale;
+	RECT urlRc = { 0, 0, 0, 0 };
+	HWND url = GetDlgItem(dlg, IDC_RC_URL);
+	if (url != nullptr) GetWindowRect(url, &urlRc);
+	POINT pts[2] = { { urlRc.left, urlRc.top }, { urlRc.right, urlRc.bottom } };
+	MapWindowPoints(nullptr, dlg, pts, 2);
+	RECT cr;
+	GetClientRect(dlg, &cr);
+	const int margin = std::max(10, g_qrScale * 2);
+	const int gap = std::max(12, g_qrScale * 2);
+	const int left = pts[1].x + gap;
+	const int needW = left + g_qrPx + margin;
+	const int needH = g_qrPx + margin * 2;
+	if (needW > cr.right || needH > cr.bottom) {
+		RECT wr;
+		GetWindowRect(dlg, &wr);
+		const int addW = std::max(0, needW - static_cast<int>(cr.right));
+		const int addH = std::max(0, needH - static_cast<int>(cr.bottom));
+		SetWindowPos(dlg, nullptr, 0, 0, (wr.right - wr.left) + addW, (wr.bottom - wr.top) + addH,
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+		GetClientRect(dlg, &cr);
+	}
+	const int top = std::max(margin, (static_cast<int>(cr.bottom) - g_qrPx) / 2);
+	HWND qr = GetDlgItem(dlg, IDC_RC_QR);
+	if (qr != nullptr) {
+		SetWindowPos(qr, nullptr, left, top, g_qrPx, g_qrPx, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	HWND hint = GetDlgItem(dlg, IDC_RC_QR_HINT);
+	if (hint != nullptr) {
+		SetWindowPos(hint, nullptr, left, top + (g_qrPx - 36) / 2, g_qrPx, 36, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+}
+
 void UpdateRemoteDialog(HWND dlg) noexcept {
 	std::wstring ws = WorkspaceText();
 	if (ws.empty()) ws = U(L"(no workspace opened)", L"（未打开工作区）");
@@ -542,12 +658,14 @@ void UpdateRemoteDialog(HWND dlg) noexcept {
 		: U(L"Start service", L"启动服务");
 	SetDlgItemTextW(dlg, IDC_RC_TOGGLE, toggleText.c_str());
 	EnableWindow(GetDlgItem(dlg, IDC_RC_COPY), running ? TRUE : FALSE);
+	RefreshRemoteQr(dlg);
 }
 
 INT_PTR CALLBACK RemoteDlgProc(HWND dlg, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	(void)lParam;
 	switch (umsg) {
 	case WM_INITDIALOG:
+		LayoutRemoteQr(dlg);
 		UpdateRemoteDialog(dlg);
 		return TRUE;
 	case WM_COMMAND: {
@@ -583,6 +701,12 @@ INT_PTR CALLBACK RemoteDlgProc(HWND dlg, UINT umsg, WPARAM wParam, LPARAM lParam
 	case WM_CLOSE:
 		EndDialog(dlg, IDCANCEL);
 		return TRUE;
+	case WM_DESTROY:
+		if (g_qrBitmap != nullptr) {
+			DeleteObject(g_qrBitmap);
+			g_qrBitmap = nullptr;
+		}
+		return TRUE;
 	default:
 		break;
 	}
@@ -601,6 +725,7 @@ const char8_t kPage[] = u8R"HTML(<!doctype html>
 body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#121214;color:#e6e6ea;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 header{background:#1d1d20;border-bottom:1px solid #303036;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:2px;flex:none}
 header .ws{font-size:14px;font-weight:600;color:#e6e6ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header select{width:100%;background:#26262b;color:#e6e6ea;border:1px solid #3a3a42;border-radius:6px;padding:4px 6px;font-size:12px;margin-top:2px}
 header .meta{color:#9a9aa2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #log{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
 .msg{max-width:92%;padding:8px 10px;border-radius:10px;font-size:14px;line-height:1.45;word-break:break-word;white-space:pre-wrap}
@@ -634,6 +759,7 @@ button:disabled{opacity:.45}
 <body>
 <header>
 <div class="ws" id="ws">连接中…</div>
+<select id="conv" title="聊天窗口"></select>
 <div class="meta" id="meta"></div>
 </header>
 <div id="log"></div>
@@ -651,7 +777,10 @@ let token=qs.get('token')||localStorage.getItem('nc_token')||'';
 if(qs.get('token'))localStorage.setItem('nc_token',token);
 let lastState=null,cachedEntries=[],lastSig=-1,lastCount=-1,pendingFull=false;
 const expandedReasons=new Set();
-const logEl=document.getElementById('log'),wsEl=document.getElementById('ws'),metaEl=document.getElementById('meta');
+const logEl=document.getElementById('log'),wsEl=document.getElementById('ws'),metaEl=document.getElementById('meta'),convEl=document.getElementById('conv');
+let convSig='';
+function renderConversations(st){const list=st.conversations||[];const sig=JSON.stringify(list.map(c=>[c.id,c.title,c.busy?1:0]));if(sig!==convSig){convSig=sig;convEl.innerHTML='';for(const c of list){const opt=document.createElement('option');opt.value=String(c.id);opt.textContent='#'+(c.id+1)+' '+(c.title||'新会话')+(c.busy?' · 运行中':'');convEl.appendChild(opt);}convEl.style.display=list.length?'block':'none';}convEl.value=String(st.activeConv!=null?st.activeConv:0);}
+convEl.onchange=async()=>{try{const r=await api('/api/select',{method:'POST',body:convEl.value});if(r&&r.ok===false){alert('切换聊天窗口失败');}else{convSig='';lastSig=-1;lastCount=-1;cachedEntries=[];setTimeout(poll,120);}}catch(e){}};
 const inputEl=document.getElementById('input'),sendBtn=document.getElementById('send'),stopBtn=document.getElementById('stop'),newBtn=document.getElementById('new');
 function esc(s){return(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function md(s){s=esc(s||'');s=s.replace(/```[^\n]*\n([\s\S]*?)```/g,(m,code)=>'<pre>'+code+'</pre>');s=s.replace(/`([^`\n]+)`/g,'<code>$1</code>');s=s.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');return s;}
@@ -661,6 +790,8 @@ function requestFull(){if(pendingFull)return;pendingFull=true;fetch('/api/state?
 function eachImageHTML(imgs){if(!imgs||!imgs.length)return'';let h='<div class="imgs">';for(const src of imgs){if(src)h+='<img src="'+esc(src)+'">';}h+='</div>';return h;}
 function render(){if(!lastState)return;const st=lastState;
 wsEl.textContent='工作区：'+(st.workspaceName||'(未打开)')+(st.workspace?'  ·  '+st.workspace:'');
+document.title=(st.workspaceName||'NotaCode')+' · NotaCode Agent';
+renderConversations(st);
 const parts=[];if(st.provider||st.model)parts.push((st.provider||'')+' · '+(st.model||''));parts.push(st.busy?(st.status||'运行中…'):'空闲');
 metaEl.textContent=parts.join('  |  ');
 const entries=st.entries||[];let html='';
@@ -779,7 +910,7 @@ bool RemoteControlStart(std::wstring *error) noexcept {
 		return false;
 	}
 	BOOL yes = TRUE;
-	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&yes), sizeof(yes));
+	setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&yes), sizeof(yes));
 	sockaddr_in addr = {};
 	addr.sin_family = AF_INET;
 	addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -838,7 +969,7 @@ void RemoteControlStop() noexcept {
 void RemoteControlShowDialog(HWND owner) noexcept {
 	DlgTpl tpl;
 	const DWORD baseStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | WS_VISIBLE;
-	tpl.begin(baseStyle, 0, 0, 0, 404, 166, U(L"Remote control - Agent", L"远程控制 - Agent").c_str());
+	tpl.begin(baseStyle, 0, 0, 0, 560, 166, U(L"Remote control - Agent", L"远程控制 - Agent").c_str());
 	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 8, 384, 11, IDC_RC_WORKSPACE, kAtomStatic, L"");
 	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 22, 384, 11, IDC_RC_STATE, kAtomStatic, L"");
 	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 42, 120, 10, IDC_RC_URL_LABEL, kAtomStatic,
@@ -855,7 +986,14 @@ void RemoteControlShowDialog(HWND owner) noexcept {
 		U(L"Reset token", L"重置密钥").c_str());
 	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 292, 116, 88, 16, IDCANCEL, kAtomButton,
 		U(L"Close", L"关闭").c_str());
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, 404, 10, 140, 140, IDC_RC_QR, kAtomStatic, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_CENTER, 404, 60, 140, 36, IDC_RC_QR_HINT, kAtomStatic,
+		U(L"Start the service to show the QR code", L"启动服务后显示二维码").c_str());
 	tpl.align4();
 	DialogBoxIndirectParamW(GetModuleHandleW(nullptr), reinterpret_cast<LPCDLGTEMPLATEW>(tpl.buf.data()),
 		owner, RemoteDlgProc, 0);
+	if (g_qrBitmap != nullptr) {
+		DeleteObject(g_qrBitmap);
+		g_qrBitmap = nullptr;
+	}
 }

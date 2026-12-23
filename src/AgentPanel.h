@@ -20,7 +20,7 @@
 #define WM_AGENT_REMOTE			(WM_APP + 0x53)
 struct AgentRemoteRequest {
 	int type = 0;			// 1 = state JSON, 2 = send text, 3 = cancel, 4 = new session,
-							// 5 = state JSON including inline images
+							// 5 = state JSON including inline images, 6 = select conversation
 	std::string input;		// send text (UTF-8)
 	std::string output;		// state JSON (filled for type 1)
 	int result = 0;			// 0 = ok, < 0 = failed

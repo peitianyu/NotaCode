@@ -17,6 +17,7 @@
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -1692,6 +1693,29 @@ static std::string TruncateUtf8(const std::string &s, size_t maxBytes) noexcept 
 	return out;
 }
 
+static std::wstring RemoteConversationTitle(int slot) noexcept {
+	for (const Entry &e : g_convs[slot].entries) {
+		if (e.kind != K_User) continue;
+		std::vector<std::wstring> ignored;
+		const std::wstring text = ExtractPastedImages(Utf8ToWide(e.text), ignored);
+		std::wstring title;
+		for (WCHAR ch : text) {
+			if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+			title.push_back(ch);
+			if (title.size() >= 48) {
+				title += L"\u2026";
+				break;
+			}
+		}
+		while (!title.empty() && title.front() == L' ') title.erase(title.begin());
+		while (!title.empty() && title.back() == L' ') title.pop_back();
+		if (!title.empty()) return title;
+		if (!ignored.empty()) return U(L"Image", L"图片");
+		return U(L"New conversation", L"新会话");
+	}
+	return U(L"New conversation", L"新会话");
+}
+
 static void RemoteBuildStateJson(std::string &out, bool includeImages) noexcept {
 	out.clear();
 	std::wstring ws;
@@ -1717,6 +1741,25 @@ static void RemoteBuildStateJson(std::string &out, bool includeImages) noexcept 
 	AppendJsonString(out, WideToUtf8(g_model));
 	out += ",\"provider\":";
 	AppendJsonString(out, (g_hax.provider_name != nullptr) ? std::string(g_hax.provider_name()) : std::string());
+	out += ",\"activeConv\":";
+	out += std::to_string(g_activeConv);
+	out += ",\"conversations\":[";
+	bool firstConv = true;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; ++i) {
+		if (!g_convs[i].used) continue;
+		if (!firstConv) out += ",";
+		firstConv = false;
+		out += "{\"id\":";
+		out += std::to_string(i);
+		out += ",\"title\":";
+		AppendJsonString(out, WideToUtf8(RemoteConversationTitle(i)));
+		out += ",\"busy\":";
+		out += g_convs[i].busy ? "true" : "false";
+		out += ",\"active\":";
+		out += (i == g_activeConv) ? "true" : "false";
+		out += "}";
+	}
+	out += "]";
 	out += ",\"canSend\":";
 	out += g_inited ? "true" : "false";
 	size_t imgSig = 0;
@@ -1821,6 +1864,20 @@ static void AgentRemoteHandle(AgentRemoteRequest &req) noexcept {
 		AgentPanelNewSession();
 		req.result = 0;
 		break;
+	case 6: {
+		char *end = nullptr;
+		const long slot = strtol(req.input.c_str(), &end, 10);
+		if (end == req.input.c_str() || slot < 0 || slot >= AGENT_MAX_CONVERSATIONS || !g_convs[slot].used) {
+			break;
+		}
+		const int target = static_cast<int>(slot);
+		if (target != g_activeConv) {
+			if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+			ActivateConversation(target, true);
+		}
+		req.result = 0;
+		break;
+	}
 	default:
 		break;
 	}
