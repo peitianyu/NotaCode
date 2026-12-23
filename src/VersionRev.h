@@ -1,6 +1,6 @@
 #define VERSION_MINOR 26
 #define VERSION_BUILD_NUM 12
 #define VERSION_BUILD 12
-#define VERSION_HASH TEXT("8effadd8")
-#define VERSION_REV 6512
-#define VERSION_REV_FULL TEXT("r6512 (8effadd8)")
+#define VERSION_HASH TEXT("ac4c423e")
+#define VERSION_REV 6513
+#define VERSION_REV_FULL TEXT("r6513 (ac4c423e)")
