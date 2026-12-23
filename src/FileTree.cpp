@@ -192,7 +192,7 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
 		tvi.item.pszText = text;
 		tvi.item.lParam = TreeDupPath(full.c_str());
-		const int icon = TreeGetIconIndex(full.c_str(), e.bDir);
+		const int icon = e.bDir ? I_IMAGENONE : TreeGetIconIndex(full.c_str(), false);
 		tvi.item.iImage = icon;
 		tvi.item.iSelectedImage = icon;
 		if (e.bDir) {
@@ -247,7 +247,7 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 	tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_CHILDREN;
 	tvi.item.pszText = text;
 	tvi.item.lParam = TreeDupPath(lpszFolder);
-	const int icon = TreeGetIconIndex(lpszFolder, true);
+	const int icon = I_IMAGENONE;
 	tvi.item.iImage = icon;
 	tvi.item.iSelectedImage = icon;
 	tvi.item.cChildren = 1;
