@@ -474,6 +474,7 @@ static bool TabsOnlyBlankActive() noexcept {
 }
 
 int TabsBarHeight() noexcept {
+	TabsSyncActive();
 	return (g_bTabBarShown && hwndTabBar != nullptr && !TabsOnlyBlankActive()) ? NcScale(kTabBarHeight) : 0;
 }
 
@@ -487,6 +488,7 @@ void TabsBarLayout(int x, int y, int cx) noexcept {
 
 void TabsRefresh() noexcept {
 	if (hwndTabBar == nullptr) return;
+	TabsSyncActive();
 	const bool shouldShow = g_bTabBarShown && !TabsOnlyBlankActive();
 	if ((IsWindowVisible(hwndTabBar) != FALSE) != shouldShow) {
 		ShowWindow(hwndTabBar, shouldShow ? SW_SHOWNA : SW_HIDE);
