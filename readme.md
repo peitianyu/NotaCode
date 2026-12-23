@@ -2,7 +2,7 @@
 
 ### 轻量如记事本，顺手如 IDE
 
-**NotaCode 是一款面向 Windows 的原生代码编辑器：单文件秒开、无需安装运行时、常驻内存通常只有几十 MB，却内置工作区文件树、集成终端、Git 图谱、Markdown 预览、AI Agent，以及用手机远程操控 Agent 的能力。相比 VS Code 这类基于 Electron 的编辑器，它没有 Chromium / Node 的庞大开销，内存占用和启动速度都轻量得多。**
+**NotaCode 是一款面向 Windows 的原生代码编辑器：免安装、启动快，常驻内存通常只有几十 MB，却内置工作区文件树、分屏编辑、集成终端、Git 图谱、Markdown 与图片预览、AI Agent，以及用手机远程操控 Agent 的能力。相比 VS Code 这类基于 Electron 的编辑器，它没有 Chromium / Node 的庞大开销，在内存占用和启动速度上轻量得多。**
 
 它基于经典的 [Notepad2⨯2 / Notepad2++](https://github.com/zufuliu/notepad4) 打造，保留了 Notepad2 家族「小、快、纯 Win32」的灵魂，同时补齐了现代开发者在日常编码中真正离不开的工作流。压缩包还附带了基于 metapath 的 `matepath` 文件浏览器插件。
 
@@ -10,16 +10,16 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20ARM64-0078D4.svg)](#系统要求)
 [![Latest Release](https://img.shields.io/github/v/release/peitianyu/NotaCode)](https://github.com/peitianyu/NotaCode/releases/latest)
 
-![NotaCode 界面：文件树、编辑器、集成终端与 AI Agent](doc/screenshot.png)
+![NotaCode 界面：工作区文件树、C++ 编辑器、内置终端与 AI Agent](doc/screenshot.png)
 
 ---
 
 ## 为什么选择 NotaCode？
 
-- **快**：原生 Win32 + Scintilla，启动即用，不背 Electron 的包袱
+- **快**：原生 Win32 + Scintilla，双击即开，不背 Electron 的包袱
 - **省内存**：不跑 Chromium / Node / 多进程 JS 运行时，常驻通常几十 MB；VS Code 这类 Electron 编辑器往往数百 MB 起步
-- **小**：单 exe 零运行时依赖，下载解压就能写代码
-- **全**：文件树、多标签、终端、搜索、Git 图谱，一个编辑器全搞定
+- **小**：绿色免安装，解压即用，无需额外运行时
+- **全**：文件树、多标签、分屏编辑、终端、搜索、Git 图谱，一个编辑器全搞定
 - **懂 AI**：内置可调用工具读写项目、执行命令的 Agent，支持多会话并行
 - **能远程**：扫码用手机查看进度、继续对话，离开电脑也不断线
 - **本地优先**：AI 密钥与配置由你自己掌控，支持任意 OpenAI 兼容接口
@@ -37,7 +37,7 @@ NotaCode 走的是完全不同的路线：
 | 对比项 | NotaCode | VS Code |
 |---|---|---|
 | 技术栈 | 原生 Win32 + Scintilla（C++） | Electron + Chromium + Node.js |
-| 常驻内存 | **通常几十 MB** | 数百 MB 起步，窗口/扩展越多越高 |
+| 常驻内存 | **通常几十 MB**（随文件、终端与 Agent 使用而变化） | 数百 MB 起步，窗口/扩展越多越高 |
 | 启动速度 | 双击即开，无插件加载等待 | 需要加载内核与扩展，通常更慢 |
 | 安装体积 | 单 exe + 少量 DLL，解压即用 | 数百 MB 安装包 |
 | 运行时依赖 | 无 Electron / Node / 浏览器内核 | 自带完整浏览器运行时 |
@@ -47,13 +47,21 @@ NotaCode 走的是完全不同的路线：
 
 **你要的不是用完即走的纪念品，而是从早开到晚都不心疼内存的工作台。** NotaCode 在保留语法高亮、工作区、终端、Git 与 AI Agent 的同时，把常驻成本压到最低——适合长时间挂着、同时开很多窗口、或者机器配置不算宽裕的开发者。
 
+VS Code 拥有庞大的扩展生态，适合重度依赖扩展的团队；NotaCode 则把最常用的能力内置化，专注于轻量、快速和开箱即用。两者定位不同，选择适合自己工作流的那一个就好。
+
 ---
 
 ## 核心能力
 
 ### 🗂 工作区与顺手的编辑体验
 
-打开一个文件夹，文件树、终端工作目录和窗口标题立即就位。多文档标签、快速打开、跨标签搜索、文件树右键新建/重命名/删除/复制路径，一切都围绕真实项目组织。
+打开一个文件夹，文件树、终端工作目录和窗口标题立即就位。
+
+- 多标签编辑、左右分屏（菜单「查看 → 向右分屏编辑器」或标签右键）、快速打开、跨标签搜索
+- 文件树轻量直观：文件使用紧凑图标，整行选中，支持多选、Ctrl+滚轮调整字号
+- 右键新建/重命名/删除/复制路径；删除走回收站并避免重复确认
+- 文件同步刷新：外部新增、删除或重命名文件自动更新，已删除文件的未修改标签自动关闭
+- 空白欢迎页提供「+ New File」，也可从最近常用列表一键回到工作区
 
 ### 🤖 内置 AI Agent
 
@@ -63,6 +71,7 @@ NotaCode 走的是完全不同的路线：
 - 工具调用卡片与实时输出，思考过程可折叠查看
 - `Ctrl+V` 直接粘贴截图或图片给 Agent，回复中的图片可点开大图查看
 - 支持**多聊天窗口并行运行**，按工作区自动保存/恢复历史
+- 右键「Add to Chat」可将当前文件或选中行范围加入上下文（如 `@src/main.cpp:25-30`）
 - Windows、PowerShell、WSL 环境下自动使用对应的工具与路径习惯
 - 兼容 OpenAI 兼容 API，模型、接口、密钥完全自定义
 
@@ -85,22 +94,24 @@ NotaCode 走的是完全不同的路线：
 - 自动检测并使用 WSL，Windows ↔ WSL 路径自动转换
 - 状态栏一键切换 cmd / Windows PowerShell / PowerShell 7 / WSL
 - `Ctrl+左键` 直接打开终端里的链接或本地文件路径
+- 切换工作区时自动重启终端并进入新目录
 - 隐藏面板不杀进程，多窗格拖拽调整大小
 
 ### 🌿 Git 图谱与分支状态
 
 状态栏实时显示当前分支（`Git: 分支名`），点击打开 Git 图谱窗口：
 
-- 彩色分支泳道与提交历史
+- 彩色分支泳道与提交历史，含提交者信息
 - 分支/标签徽标、提交详情与彩色 unified diff
 - 「工作区改动」首行列出未提交文件及差异，包括 Agent 的编辑
+- 右键「Git History for Current Line」查看当前行的 `git blame` 历史
 - 终端里切换分支后状态栏自动更新
 
 ### 📝 Markdown 与图片预览
 
 在编辑器里直接查看最终效果：
 
-- Markdown：标题、表格、代码块、列表、引用、链接与内联图片，编辑时实时刷新
+- Markdown：标题、表格（对齐与斑马纹）、代码块、列表、引用、链接与内联图片，编辑时实时刷新
 - `Ctrl+左键` 点击链接/图片跳转，本地图片按窗口宽度自适应显示
 - PNG / JPEG / GIF / BMP / TIFF / ICO / WebP 图片直接以图片方式打开，支持滚轮缩放、拖动平移与 100% 查看
 
@@ -133,6 +144,7 @@ NotaCode 走的是完全不同的路线：
 | 跨标签搜索 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
 | 上一个/下一个标签 | <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> |
 | 关闭当前标签 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> |
+| 打开最近常用 | <kbd>Alt</kbd>+<kbd>H</kbd> |
 
 ---
 
