@@ -27,6 +27,7 @@
 #include "FileTree.h"
 #include "ShellMenu.h"
 #include "AgentPanel.h"
+#include "RecentView.h"
 
 extern HWND hwndMain;
 extern HWND hwndStatus;
@@ -68,9 +69,9 @@ void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {
 	WorkspaceLoad(lpszFolder);
 	WorkspaceRefreshUI();
 	if (szWorkspaceFolder[0] != L'\0') {
-		// remember it for the taskbar jump list ("最近使用的文件夹")
+		// remember it for the taskbar jump list ("最近常用") + the in-app list
 		ShellFoldersAdd(szWorkspaceFolder);
-		ShellJumpListUpdate();
+		RecentItemsRecord(szWorkspaceFolder, true);	// also refreshes the jump list
 	}
 }
 

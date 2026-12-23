@@ -54,6 +54,7 @@
 #include "MarkdownPreview.h"
 #include "GitView.h"
 #include "RemoteControl.h"
+#include "RecentView.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -306,6 +307,7 @@ extern int iCaretBlinkPeriod;
 
 bool fIsElevated = false;
 static WCHAR wchWndClass[16] = WC_NOTACODE;
+static WCHAR wchEnvArg[64] = L"";	// -env=<u20|pwsh|...> from the taskbar jump list
 
 // rarely changed statusbar items
 struct CachedStatusItem {
@@ -682,6 +684,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 	DarkMode_Init(version);
 	// Load Settings
 	LoadSettings();
+	if (wchEnvArg[0] != L'\0') {
+		WCHAR shell[600] = L"";
+		const int distroCount = TerminalWslDistroCount();
+		for (int i = 0; i < distroCount; i++) {
+			WCHAR name[128];
+			if (TerminalWslDistroName(i, name, COUNTOF(name)) && _wcsicmp(name, wchEnvArg) == 0) {
+				TerminalMakeWslShell(name, shell, COUNTOF(shell));
+				break;
+			}
+		}
+		if (shell[0] == L'\0') {
+			if (_wcsicmp(wchEnvArg, L"pwsh") == 0) lstrcpynW(shell, L"pwsh.exe", COUNTOF(shell));
+			else if (_wcsicmp(wchEnvArg, L"powershell") == 0) lstrcpynW(shell, L"powershell.exe", COUNTOF(shell));
+			else if (_wcsicmp(wchEnvArg, L"cmd") == 0) lstrcpynW(shell, L"cmd.exe", COUNTOF(shell));
+		}
+		if (shell[0] != L'\0') {
+			TerminalSetShell(shell);
+		}
+	}
 	if (DarkMode_IsActive()) {
 		DarkMode_SetAppDarkMode(TRUE);
 	}
@@ -1225,9 +1246,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 			// LAN web remote control server (stop before tearing down the panel)
 			RemoteControlDestroy();
 
-			// image / markdown preview windows + GDI+ image cache
+			// image / markdown preview windows + welcome overlay + GDI+ image cache
 			ImagePreviewDestroy();
 			MarkdownPreviewDestroy();
+			WelcomeViewDestroy();
 
 			// stop the AI agent worker and unload hax_core.dll
 			AgentPanelDestroy();
@@ -1959,6 +1981,8 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	EditCreate(hwnd);
 	ImagePreviewInit(hwnd);
 	MarkdownPreviewInit(hwnd);
+	RecentItemsInit();
+	WelcomeViewInit(hwnd);
 	RemoteControlInit(hwnd);
 
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
@@ -2323,6 +2347,7 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	SetWindowPos(hwndEdit, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
 	ImagePreviewLayout(x, y, cx, cy);
 	MarkdownPreviewLayout(x, y, cx, cy);
+	WelcomeViewLayout(x, y, cx, cy);
 
 	// resize Statusbar items
 	UpdateStatusbar();
@@ -5012,6 +5037,8 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 // Terminal environment switch menu: local shells (cmd / Windows PowerShell / pwsh)
 // and every installed WSL distribution. The chosen shell becomes the default for
 // newly opened terminal tabs (saved to [Settings] TerminalShell).
+void NotaCodeSetTerminalShell(LPCWSTR shell) noexcept;
+
 static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	HMENU hMenu = CreatePopupMenu();
 	if (hMenu == nullptr) {
@@ -5094,10 +5121,7 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	if (newShell[0] == L'\0' || _wcsicmp(newShell, cur) == 0) {
 		return;
 	}
-	TerminalSetShell(newShell);
-	AgentPanelOnEnvironmentChanged();
-	UpdateStatusBarCache(StatusItem_Terminal);
-	UpdateStatusbar();
+	NotaCodeSetTerminalShell(newShell);
 	SaveSettingsNow(false, true);
 	// make the switch visible right away: open a tab in the new environment
 	// (existing tabs keep running their own shell)
@@ -5333,6 +5357,7 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 			UpdateStatusBarCacheLineColumn();
 			AutoSave_Start(false);
 			MarkdownPreviewContentChanged();
+			WelcomeViewContentChanged();
 			break;
 
 		case SCN_ZOOM:
@@ -6409,6 +6434,10 @@ CommandParseState ParseCommandLineOption(LPWSTR lp1, LPWSTR lp2) noexcept {
 			state = CommandParseState_Unknown;
 			break;
 		}
+	} else if (StrStartsWithCase(opt, L"env=")) {
+		lstrcpynW(wchEnvArg, opt + CSTRLEN(L"env="), COUNTOF(wchEnvArg));
+		StrTrim(wchEnvArg, L"\" ");
+		return CommandParseState_Consumed;
 	} else {
 		state = CommandParseState_Unknown;
 	}
@@ -7404,6 +7433,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		InstallFileWatching(true);
 		ImagePreviewSync(L"");
 		MarkdownPreviewSync(L"");
+		WelcomeViewSync();
 		UpdateStatusBarCache(StatusItem_Lexer);
 		TabsRefresh();
 		return true;
@@ -7602,6 +7632,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		if (bImagePreview) {
 			ImagePreviewSync(szCurFile);
 			MarkdownPreviewSync(L"");
+			WelcomeViewSync();
 			if (loadFlag & FileLoadFlag_Reload) {
 				ImagePreviewReload();
 			}
@@ -7612,6 +7643,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		}
 		ImagePreviewSync(L"");	// text file: make sure an image preview is hidden
 		MarkdownPreviewSync(szCurFile);
+		WelcomeViewSync();
 		// Show warning: Unicode file loaded as ANSI
 		if (status.bUnicodeError) {
 			MsgBoxWarn(MB_OK, IDS_ERR_UNICODE);
@@ -8900,11 +8932,38 @@ LPCWSTR TabBridgeCurrentFile() noexcept {
 	return szCurFile;
 }
 
+// Recent-file MRU access for the "最近常用" seed.
+int NotaCodeRecentMruCount() noexcept {
+	if (!mruFile.Loaded()) {
+		mruFile.Load();
+	}
+	return mruFile.iSize;
+}
+
+LPCWSTR NotaCodeRecentMruGet(int index) noexcept {
+	if (!mruFile.Loaded()) {
+		mruFile.Load();
+	}
+	if (index < 0 || index >= mruFile.iSize) return nullptr;
+	return mruFile.pszItems[index];
+}
+
 // Open a document from other UI modules (e.g. Markdown preview Ctrl+Click links).
 void NotaCodeOpenDocument(LPCWSTR path) noexcept {
 	if (path != nullptr && *path != L'\0') {
 		FileLoad(FileLoadFlag_Default, path);
 	}
+}
+
+// Switch the terminal environment from other UI modules (recent items, welcome
+// view): updates the agent, the recent-item env tag and the status bar.
+void NotaCodeSetTerminalShell(LPCWSTR shell) noexcept {
+	if (shell == nullptr || *shell == L'\0') return;
+	TerminalSetShell(shell);
+	AgentPanelOnEnvironmentChanged();
+	RecentItemsRecordCurrentEnv();
+	UpdateStatusBarCache(StatusItem_Terminal);
+	UpdateStatusbar();
 }
 
 void TabBridgeResetToNew() noexcept {
@@ -8924,6 +8983,7 @@ void TabBridgeResetToNew() noexcept {
 	Style_SetLexer(nullptr, true);
 	ImagePreviewSync(L"");
 	MarkdownPreviewSync(L"");
+	WelcomeViewSync();
 	UpdateStatusBarCache(StatusItem_Lexer);
 }
 
@@ -8963,6 +9023,7 @@ void TabBridgeActivate(const TabDocState *st) noexcept {
 	UpdateDocumentModificationStatus();
 	ImagePreviewSync(st->file);
 	MarkdownPreviewSync(st->file);
+	WelcomeViewSync();
 	UpdateStatusBarCache(StatusItem_Lexer);
 	UpdateStatusbar();
 }

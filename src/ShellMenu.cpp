@@ -20,6 +20,7 @@
 #include "config.h"
 #include "Helpers.h"
 #include "ShellMenu.h"
+#include "RecentView.h"
 
 extern WCHAR g_wchAppUserModelID[64];
 
@@ -270,32 +271,45 @@ void ShellJumpListUpdate() noexcept {
 	WCHAR szExe[MAX_PATH];
 	GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
 
-	// custom category: recent workspace folders (a jump list entry runs "exe <folder>")
+	// custom category: recent items ("最近常用", newest 6) from the in-app recent
+	// list, each annotated with the terminal environment it was used with
 	IObjectCollection *pocFolders = nullptr;
 	if (SUCCEEDED(CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pocFolders)))) {
 		UINT added = 0;
-		for (const std::wstring &folder : s_folders) {
-			const DWORD attr = GetFileAttributesW(folder.c_str());
-			if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-				continue;	// folder was deleted or moved
-			}
+		for (int i = 0; i < 6; i++) {
+			RecentItemInfo info;
+			if (!RecentItemsGet(i, info)) break;
+			if (info.path == nullptr || *info.path == L'\0') continue;
+			const DWORD attr = GetFileAttributesW(info.path);
+			if (attr == INVALID_FILE_ATTRIBUTES) continue;
 			IShellLinkW *psl = nullptr;
 			if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
 				continue;
 			}
 			psl->SetPath(szExe);
-			WCHAR args[MAX_PATH + 8];
-			wsprintfW(args, L"\"%s\"", folder.c_str());
+			WCHAR args[MAX_PATH + 96];
+			if (info.env != nullptr && *info.env != L'\0') {
+				wsprintfW(args, L"-env=%s \"%s\"", info.env, info.path);
+			} else {
+				wsprintfW(args, L"\"%s\"", info.path);
+			}
 			psl->SetArguments(args);
-			LPCWSTR name = PathFindFileNameW(folder.c_str());
-			ShellJumpListSetTitle(psl, (name != nullptr && *name != L'\0') ? name : folder.c_str());
+			LPCWSTR name = PathFindFileNameW(info.path);
+			if (name == nullptr || *name == L'\0') name = info.path;
+			WCHAR title[MAX_PATH + 64];
+			if (info.env != nullptr && *info.env != L'\0') {
+				wsprintfW(title, L"%s  ·  %s", name, info.env);
+			} else {
+				lstrcpynW(title, name, COUNTOF(title));
+			}
+			ShellJumpListSetTitle(psl, title);
 			if (SUCCEEDED(pocFolders->AddObject(psl))) {
 				added++;
 			}
 			psl->Release();
 		}
 		if (added > 0) {
-			pcdl->AppendCategory(UiText(L"Recent folders", L"最近使用的文件夹"), pocFolders);
+			pcdl->AppendCategory(UiText(L"Recent", L"最近常用"), pocFolders);
 		}
 		pocFolders->Release();
 	}
