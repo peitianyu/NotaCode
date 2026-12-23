@@ -12,6 +12,7 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 
 // Toggles the Git window (creates it on first use, refreshes when shown).
 void GitViewToggle(HWND hwndMain) noexcept;
@@ -21,6 +22,11 @@ bool GitViewIsShown() noexcept;
 
 // Called after the agent modified a workspace file: schedule a refresh.
 void GitViewNotifyChanged() noexcept;
+
+// Current branch of the repository containing the workspace / current file
+// (reads .git/HEAD directly; empty when not a Git repository; detached HEAD
+// returns a localized "(detached)" label).
+std::wstring GitViewGetBranchLabel() noexcept;
 
 // Destroys the window (main window is shutting down).
 void GitViewDestroy() noexcept;

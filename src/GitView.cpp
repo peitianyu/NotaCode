@@ -1901,6 +1901,79 @@ void GitViewToggle(HWND ownerMain) noexcept {
 	GitViewShow(ownerMain);
 }
 
+std::wstring GitViewGetBranchLabel() noexcept {
+	std::wstring dir = FindStartDir();
+	std::wstring gitDir;
+	while (!dir.empty()) {
+		while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+		const std::wstring candidate = dir + L"\\.git";
+		const DWORD attrs = GetFileAttributesW(candidate.c_str());
+		if (attrs != INVALID_FILE_ATTRIBUTES) {
+			if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+				gitDir = candidate;
+			} else {
+				HANDLE h = CreateFileW(candidate.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+					nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (h != INVALID_HANDLE_VALUE) {
+					char buf[2048];
+					DWORD got = 0;
+					if (ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr) && got > 0) {
+						buf[got] = '\0';
+						const std::string text(buf, got);
+						const size_t pos = text.find("gitdir:");
+						if (pos != std::string::npos) {
+							std::string p = text.substr(pos + 7);
+							while (!p.empty() && (p.front() == ' ' || p.front() == '\t' || p.front() == '\r' || p.front() == '\n')) p.erase(0, 1);
+							while (!p.empty() && (p.back() == ' ' || p.back() == '\t' || p.back() == '\r' || p.back() == '\n')) p.pop_back();
+							const std::wstring gp = Utf8ToWide(p);
+							if (!gp.empty()) {
+								if ((gp.size() >= 2 && gp[1] == L':') || gp[0] == L'\\' || gp[0] == L'/') {
+									gitDir = gp;
+								} else {
+									gitDir = dir + L"\\" + gp;
+								}
+							}
+						}
+					}
+					CloseHandle(h);
+				}
+			}
+			break;
+		}
+		if (dir.size() <= 3) break;
+		const size_t slash = dir.find_last_of(L"\\/");
+		if (slash == std::wstring::npos) break;
+		dir.resize(slash);
+		if (dir.size() == 2 && dir[1] == L':') dir += L'\\';
+	}
+	if (gitDir.empty()) return std::wstring();
+	std::wstring headPath = gitDir;
+	if (headPath.back() != L'\\' && headPath.back() != L'/') headPath += L'\\';
+	headPath += L"HEAD";
+	HANDLE h = CreateFileW(headPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return std::wstring();
+	char buf[512];
+	DWORD got = 0;
+	std::wstring head;
+	if (ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr) && got > 0) {
+		buf[got] = '\0';
+		head = Trim(Utf8ToWide(std::string(buf, got)));
+	}
+	CloseHandle(h);
+	if (head.empty()) return std::wstring();
+	if (head.rfind(L"ref:", 0) == 0) {
+		const std::wstring ref = Trim(head.substr(4));
+		const std::wstring prefix = L"refs/heads/";
+		if (ref.rfind(prefix, 0) == 0) return ref.substr(prefix.size());
+		return ref;
+	}
+	if (head.size() >= 7 && head.find(L' ') == std::wstring::npos) {
+		return U(L"(detached)", L"（游离）");
+	}
+	return head;
+}
+
 void GitViewNotifyChanged() noexcept {
 	if (g_hwnd == nullptr || !g_visible || !IsWindowVisible(g_hwnd)) return;
 	// refresh on the next message-loop turn so bursts of edits coalesce

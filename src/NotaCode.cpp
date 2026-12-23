@@ -333,7 +333,7 @@ struct CachedStatusItem {
 	LPCWSTR pszRemoteButton;
 	WCHAR tchTermButton[32];
 	WCHAR tchAgentButton[32];
-	WCHAR tchGitButton[32];
+	WCHAR tchGitButton[64];
 	WCHAR tchRemoteButton[32];
 
 	WCHAR tchItemFormat[128]; // IDS_STATUSITEM_FORMAT
@@ -1324,6 +1324,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 	case WM_TIMER:
 		if (wParam == ID_AUTOSAVETIMER) {
 			AutoSave_DoWork(FileSaveFlag_Default);
+		} else if (wParam == ID_GITBRANCHTIMER) {
+			const std::wstring oldLabel = cachedStatusItem.pszGitButton != nullptr ? cachedStatusItem.pszGitButton : L"";
+			UpdateStatusBarCache(StatusItem_GitBtn);
+			const std::wstring newLabel = cachedStatusItem.pszGitButton != nullptr ? cachedStatusItem.pszGitButton : L"";
+			if (oldLabel != newLabel) {
+				UpdateStatusbar();
+			} else {
+				cachedStatusItem.updateMask &= ~(1 << StatusItem_GitBtn);
+			}
 		}
 		break;
 
@@ -1984,6 +1993,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	RecentItemsInit();
 	WelcomeViewInit(hwnd);
 	RemoteControlInit(hwnd);
+	SetTimer(hwnd, ID_GITBRANCHTIMER, 2000, nullptr);
 
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
 
@@ -1995,6 +2005,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	FileTreeCreate(hwnd);
 	AgentPanelCreate(hwnd);
 	WorkspaceRefreshUI();
+	UpdateStatusBarCache(StatusItem_GitBtn);
 	if (PanelIsVisible(PanelSlot_Bottom)) {
 		TerminalCreate(hwnd);
 	}
@@ -2392,6 +2403,17 @@ void UpdateStatusBarCache(int item) noexcept {
 			? UiText(L"Remote ●", L"远程●") : UiText(L"Remote", L"远程");
 		lstrcpynW(cachedStatusItem.tchRemoteButton, label.c_str(), COUNTOF(cachedStatusItem.tchRemoteButton));
 		cachedStatusItem.pszRemoteButton = cachedStatusItem.tchRemoteButton;
+	} break;
+
+	case StatusItem_GitBtn: {
+		std::wstring label = L"Git";
+		const std::wstring branch = GitViewGetBranchLabel();
+		if (!branch.empty()) {
+			label += L": ";
+			label += branch;
+		}
+		lstrcpynW(cachedStatusItem.tchGitButton, label.c_str(), COUNTOF(cachedStatusItem.tchGitButton));
+		cachedStatusItem.pszGitButton = cachedStatusItem.tchGitButton;
 	} break;
 	}
 }
