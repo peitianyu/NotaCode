@@ -572,6 +572,8 @@ enum {
 	TabCtx_CloseRight,
 	TabCtx_CloseLeft,
 	TabCtx_CloseAll,
+	TabCtx_ToggleSplit,
+	TabCtx_OpenRight,
 };
 
 static void TabsCloseMany(int anchor, int mode) noexcept {
@@ -606,11 +608,32 @@ static void TabShowContextMenu(HWND hwnd, int index) noexcept {
 	AppendMenuW(menu, MF_STRING | (index > 0 ? 0 : MF_GRAYED), TabCtx_CloseLeft,
 		UiText(L"Close to the Left", L"关闭左侧标签"));
 	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+	if (TabsIsSplit()) {
+		AppendMenuW(menu, MF_STRING, TabCtx_OpenRight, UiText(L"Open in Right Pane", L"\u5728\u53f3\u4fa7\u7a97\u683c\u6253\u5f00"));
+		AppendMenuW(menu, MF_STRING, TabCtx_ToggleSplit, UiText(L"Unsplit Editor", L"\u53d6\u6d88\u5206\u5217"));
+	} else {
+		AppendMenuW(menu, MF_STRING, TabCtx_ToggleSplit, UiText(L"Split Editor Right", L"\u5411\u53f3\u5206\u5217"));
+	}
+	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(menu, MF_STRING, TabCtx_CloseAll, UiText(L"Close All", L"全部关闭"));
 	POINT pt;
 	GetCursorPos(&pt);
 	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
 	DestroyMenu(menu);
+	if (cmd == TabCtx_ToggleSplit) {
+		if (TabsIsSplit()) {
+			TabsToggleSplit();
+		} else {
+			TabsSplitWithTab(index);
+		}
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
+		return;
+	}
+	if (cmd == TabCtx_OpenRight) {
+		TabsSplitWithTab(index);
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
+		return;
+	}
 	if (cmd >= TabCtx_Close && cmd <= TabCtx_CloseAll) {
 		TabsCloseMany(index, cmd);
 		TabsRefresh();
@@ -766,6 +789,30 @@ void TabsToggleSplit() noexcept {
 	TabsRefresh();
 	TabsEnsureActiveVisible();
 	SendWMSize(hwndMain);
+}
+
+void TabsSplitWithTab(int index) noexcept {
+	if (!TabsIsEnabled() || hwndMain == nullptr) return;
+	if (!g_split) {
+		TabsToggleSplit();
+		if (g_split && index >= 0 && index < static_cast<int>(g_tabs.size())) {
+			g_paneTab[1] = index;
+			if (g_paneEdit[1] != nullptr) {
+				SendMessageW(g_paneEdit[1], SCI_SETDOCPOINTER, 0, reinterpret_cast<LPARAM>(g_tabs[index].doc));
+			}
+		}
+		TabsRefresh();
+		return;
+	}
+	if (index < 0 || index >= static_cast<int>(g_tabs.size())) return;
+	if (g_activePane == 1) {
+		TabsSwitchTo(index);
+	} else if (g_paneEdit[1] != nullptr) {
+		TabsSyncActive();
+		g_paneTab[1] = index;
+		SendMessageW(g_paneEdit[1], SCI_SETDOCPOINTER, 0, reinterpret_cast<LPARAM>(g_tabs[index].doc));
+		TabsRefresh();
+	}
 }
 
 bool TabsIsSplit() noexcept {

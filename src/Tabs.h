@@ -65,6 +65,7 @@ bool TabsActivateDoc(HANDLE doc) noexcept;
 
 // Side-by-side editor split (both panes share the same tab list).
 void TabsToggleSplit() noexcept;
+void TabsSplitWithTab(int index) noexcept;
 bool TabsIsSplit() noexcept;
 void TabsLayoutEditors(int x, int y, int cx, int cy,
 	int *activeX = nullptr, int *activeY = nullptr, int *activeCX = nullptr, int *activeCY = nullptr) noexcept;
