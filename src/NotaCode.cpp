@@ -3421,7 +3421,24 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	case IDM_EDIT_ADD_TO_CHAT:
 		if (szCurFile[0] != L'\0') {
-			AgentPanelAddContextPath(szCurFile);
+			const Sci_Position curPos = SciCall_GetCurrentPos();
+			const int curLine = static_cast<int>(SciCall_LineFromPosition(curPos)) + 1;
+			const Sci_Position selStart = SciCall_GetSelectionStart();
+			const Sci_Position selEnd = SciCall_GetSelectionEnd();
+			int startLine = curLine;
+			int endLine = curLine;
+			if (selEnd > selStart) {
+				startLine = static_cast<int>(SciCall_LineFromPosition(selStart)) + 1;
+				endLine = static_cast<int>(SciCall_LineFromPosition(selEnd - 1)) + 1;
+			}
+			AgentPanelAddContextPath(szCurFile, startLine, endLine);
+		}
+		break;
+
+	case IDM_EDIT_GIT_LINE_HISTORY:
+		if (szCurFile[0] != L'\0') {
+			const int curLine = static_cast<int>(SciCall_LineFromPosition(SciCall_GetCurrentPos())) + 1;
+			GitViewShowLineHistory(hwnd, szCurFile, curLine);
 		}
 		break;
 

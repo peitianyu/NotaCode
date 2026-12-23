@@ -39,7 +39,7 @@ void AgentPanelShow(HWND hwndMain) noexcept;
 
 // File tree "Add to Chat": shows the chat panel and appends a @path mention to
 // the composer (workspace-relative when possible; directories end with '/').
-void AgentPanelAddContextPath(LPCWSTR path) noexcept;
+void AgentPanelAddContextPath(LPCWSTR path, int line = 0, int endLine = 0) noexcept;
 
 // Re-initialises the agent for the new workspace folder.
 void AgentPanelOnWorkspaceChanged() noexcept;

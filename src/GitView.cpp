@@ -170,6 +170,7 @@ struct GitCommit {
 	std::wstring hash;
 	std::vector<std::wstring> parents;
 	std::wstring author;
+	std::wstring committer;
 	long long time = 0;
 	std::wstring refs;
 	std::wstring subject;
@@ -978,7 +979,7 @@ void RefreshRepo(bool keepSelection) noexcept {
 
 	// commits
 	std::wstring log = RunGitW(
-		L"log --all --date-order --max-count=400 --pretty=format:%x1e%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s",
+		L"log --all --date-order --max-count=400 --pretty=format:%x1e%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%cn",
 		g_repoRoot, &ok);
 	if (ok && !log.empty()) {
 		// records are separated by 0x1e; fields by 0x1f
@@ -998,6 +999,7 @@ void RefreshRepo(bool keepSelection) noexcept {
 			c.time = _wtoi64(f[3].c_str());
 			c.refs = f[4];
 			c.subject = f[5];
+			if (f.size() >= 8) c.committer = f[7];
 			while (!c.subject.empty() && (c.subject.back() == L'\n' || c.subject.back() == L'\r')) c.subject.pop_back();
 			g_commits.push_back(std::move(c));
 		}
@@ -1422,14 +1424,23 @@ void Paint(HDC hdc) noexcept {
 				RECT clipRow = { textX, rowTop, listRight - NcScale(8), rowTop + rowH };
 				DrawRefBadges(mem, c.refs, clipRow, x, rowTop, rowH, pal);
 				std::wstring subject = c.subject;
+				const int listRightEdge = listRight - NcScale(8);
 				const int metaW = NcScale(150);
-				const int subjectRight = std::max(x + NcScale(20), listRight - NcScale(8) - metaW);
+				const int metaLeft = std::max(x + NcScale(20), listRightEdge - metaW);
+				const int authorW = (metaLeft - x > NcScale(220)) ? NcScale(110) : 0;
+				const int subjectRight = std::max(x + NcScale(20), metaLeft - authorW);
 				RECT sr = { x, rowTop, subjectRight, rowTop + rowH };
 				DrawTextAt(mem, g_fonts.ui, pal.text, sr, x, rowTop + (rowH - g_fonts.hUI) / 2, subject,
 					DT_END_ELLIPSIS);
-				if (listRight - NcScale(8) - subjectRight > NcScale(60)) {
+				if (authorW > 0) {
+					const std::wstring &who = c.committer.empty() ? c.author : c.committer;
+					RECT ar = { subjectRight, rowTop, metaLeft, rowTop + rowH };
+					DrawTextAt(mem, g_fonts.smallFont, pal.muted, ar, ar.left + NcScale(8),
+						rowTop + (rowH - g_fonts.hSmall) / 2, who, DT_END_ELLIPSIS);
+				}
+				if (listRightEdge - metaLeft > NcScale(60)) {
 					const std::wstring meta = c.hash.substr(0, 7) + L"  " + FormatShortDate(c.time);
-					RECT mr = { subjectRight, rowTop, listRight - NcScale(8), rowTop + rowH };
+					RECT mr = { metaLeft, rowTop, listRightEdge, rowTop + rowH };
 					DrawTextAt(mem, g_fonts.smallFont, pal.muted, mr, mr.left,
 						rowTop + (rowH - g_fonts.hSmall) / 2, meta, DT_RIGHT | DT_END_ELLIPSIS);
 				}
@@ -1885,6 +1896,53 @@ void GitViewToggle(HWND ownerMain) noexcept {
 	GitViewShow(ownerMain);
 }
 
+
+void GitViewShowLineHistory(HWND ownerMain, LPCWSTR filePath, int line) noexcept {
+	if (filePath == nullptr || *filePath == L'\0' || line <= 0) return;
+	const std::wstring file = filePath;
+	const std::wstring fileDir = DirNameOf(file);
+	bool ok = false;
+	std::wstring root;
+	if (!fileDir.empty() && GetFileAttributesW(fileDir.c_str()) != INVALID_FILE_ATTRIBUTES) {
+		root = Trim(RunGitW(L"rev-parse --show-toplevel", fileDir, &ok));
+	}
+	if (!ok || root.empty()) {
+		root = Trim(RunGitW(L"rev-parse --show-toplevel", FindStartDir(), &ok));
+	}
+	if (!ok || root.empty()) return;
+
+	std::wstring rel = file;
+	if (_wcsnicmp(file.c_str(), root.c_str(), root.size()) == 0
+		&& file.size() > root.size() && (file[root.size()] == L'\\' || file[root.size()] == L'/')) {
+		rel = file.substr(root.size() + 1);
+	}
+	rel = NormalizeGitPath(rel);
+	const std::wstring lineText = std::to_wstring(line);
+	const std::wstring blame = RunGitW(
+		L"blame --porcelain -L " + lineText + L"," + lineText + L" -- " + QuoteGitPath(rel),
+		root, &ok);
+	std::wstring hash;
+	if (ok && !blame.empty()) {
+		const size_t nl = blame.find(L'\n');
+		const std::wstring first = (nl == std::wstring::npos) ? blame : blame.substr(0, nl);
+		const size_t sp = first.find(L' ');
+		hash = Trim(sp == std::wstring::npos ? first : first.substr(0, sp));
+	}
+
+	GitViewShow(ownerMain != nullptr ? ownerMain : hwndMain);
+	if (g_hwnd == nullptr) return;
+	bool found = false;
+	if (!hash.empty()) {
+		for (size_t i = 0; i < g_commits.size(); ++i) {
+			if (_wcsnicmp(g_commits[i].hash.c_str(), hash.c_str(), hash.size()) == 0) {
+				SelectRow(static_cast<int>(i) + 1);
+				found = true;
+				break;
+			}
+		}
+	}
+	if (!found) SelectRow(0);
+}
 std::wstring GitViewGetBranchLabel() noexcept {
 	std::wstring dir = FindStartDir();
 	std::wstring gitDir;

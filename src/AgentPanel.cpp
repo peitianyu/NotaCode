@@ -1381,7 +1381,7 @@ void AgentPanelCancel() noexcept {
 }
 
 // Adds a file/folder mention to the chat composer (file tree context menu).
-void AgentPanelAddContextPath(LPCWSTR path) noexcept {
+void AgentPanelAddContextPath(LPCWSTR path, int line, int endLine) noexcept {
 	if (path == nullptr || *path == L'\0' || g_hwnd == nullptr) return;
 	if (!PanelIsVisible(PanelSlot_Chat) && g_hwndMain != nullptr) {
 		SendMessageW(g_hwndMain, WM_COMMAND, MAKEWPARAM(IDM_VIEW_CHAT, 0), 0);
@@ -1400,10 +1400,16 @@ void AgentPanelAddContextPath(LPCWSTR path) noexcept {
 		if (ch == L'\\') ch = L'/';
 	}
 	const DWORD attr = GetFileAttributesW(path);
-	if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+	const bool isDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+	if (isDir) {
 		if (!rel.empty() && rel.back() != L'/') rel.push_back(L'/');
 	}
-	const std::wstring insertion = L"@" + rel + L" ";
+	std::wstring suffix;
+	if (!isDir && line > 0) {
+		suffix = L":" + std::to_wstring(line);
+		if (endLine > line) suffix += L"-" + std::to_wstring(endLine);
+	}
+	const std::wstring insertion = L"@" + rel + suffix + L" ";
 	const int len = GetWindowTextLengthW(g_hwndEdit);
 	SendMessageW(g_hwndEdit, EM_SETSEL, len, len);
 	SendMessageW(g_hwndEdit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(insertion.c_str()));

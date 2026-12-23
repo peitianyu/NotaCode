@@ -28,5 +28,8 @@ void GitViewNotifyChanged() noexcept;
 // returns a localized "(detached)" label).
 std::wstring GitViewGetBranchLabel() noexcept;
 
+// Opens Git Graph with the commit that last modified the given 1-based line selected.
+void GitViewShowLineHistory(HWND ownerMain, LPCWSTR filePath, int line) noexcept;
+
 // Destroys the window (main window is shutting down).
 void GitViewDestroy() noexcept;
