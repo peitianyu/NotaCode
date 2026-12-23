@@ -24,6 +24,7 @@
 #include "Terminal.h"
 #include "ShellMenu.h"
 #include "RecentView.h"
+#include "FileTree.h"
 
 extern HWND hwndEdit;
 extern HWND hwndMain;
@@ -218,6 +219,8 @@ int RowGap() noexcept {
 struct Layout {
 	RECT rcTitle = {};
 	RECT rcSub = {};
+	RECT rcNewFile = {};
+	bool hasWorkspace = false;
 	RECT rcRows[kShowRecent] = {};
 	int count = 0;
 };
@@ -226,14 +229,21 @@ Layout ComputeLayout(int w, int h) noexcept {
 	Layout l = {};
 	const int listW = std::min(std::max(w - NcScale(48), NcScale(220)), NcScale(680));
 	const int x = (w - listW) / 2;
+	const LPCWSTR workspace = WorkspaceGetFolder();
+	l.hasWorkspace = workspace != nullptr && *workspace != L'\0';
 	const int count = std::min(RecentItemsCount(), kShowRecent);
 	const int rowsH = count > 0 ? count * RowHeight() + (count - 1) * RowGap() : NcScale(40);
-	const int total = g_fonts.hHeading + NcScale(10) + g_fonts.hSmall + NcScale(20) + rowsH;
+	const int newFileH = l.hasWorkspace ? NcScale(40) + NcScale(12) : 0;
+	const int total = g_fonts.hHeading + NcScale(10) + g_fonts.hSmall + NcScale(20) + newFileH + rowsH;
 	int y = std::max(NcScale(24), (h - total) / 2);
 	l.rcTitle = { x, y, x + listW, y + g_fonts.hHeading };
 	y += g_fonts.hHeading + NcScale(10);
 	l.rcSub = { x, y, x + listW, y + g_fonts.hSmall };
 	y += g_fonts.hSmall + NcScale(20);
+	if (l.hasWorkspace) {
+		l.rcNewFile = { x, y, x + listW, y + NcScale(40) };
+		y += NcScale(40) + NcScale(12);
+	}
 	l.count = count;
 	for (int i = 0; i < count; i++) {
 		l.rcRows[i] = { x, y, x + listW, y + RowHeight() };
@@ -288,6 +298,32 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			L"点击直接打开 · 显示最近 6 个 · 右侧标签为当时的终端环境");
 		DrawTextW(mem, sub.c_str(), -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		SelectObject(mem, oldFont);
+	}
+	if (l.hasWorkspace) {
+		const RECT &row = l.rcNewFile;
+		const HBRUSH brCard = CreateSolidBrush(pal.card);
+		const HPEN penCard = CreatePen(PS_SOLID, 1, pal.cardBorder);
+		const HGDIOBJ oldBr = SelectObject(mem, brCard);
+		const HGDIOBJ oldPen = SelectObject(mem, penCard);
+		RoundRect(mem, row.left, row.top, row.right, row.bottom, NcScale(8), NcScale(8));
+		SelectObject(mem, oldBr);
+		SelectObject(mem, oldPen);
+		DeleteObject(brCard);
+		DeleteObject(penCard);
+		const int pad = NcScale(12);
+		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.bold);
+		SetBkMode(mem, TRANSPARENT);
+		SetTextColor(mem, pal.accent);
+		RECT nr = { row.left + pad, row.top, row.right - pad, row.bottom };
+		const std::wstring label = U(L"+ New File", L"\u002b \u65b0\u5efa\u6587\u4ef6");
+		DrawTextW(mem, label.c_str(), -1, &nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		SelectObject(mem, oldFont);
+		const HGDIOBJ oldSmall = SelectObject(mem, g_fonts.smallFont);
+		SetTextColor(mem, pal.muted);
+		const std::wstring wsName = FileNameOf(std::wstring(WorkspaceGetFolder()));
+		RECT wr = { row.left + pad, row.top, row.right - pad, row.bottom };
+		DrawTextW(mem, wsName.c_str(), -1, &wr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+		SelectObject(mem, oldSmall);
 	}
 	for (int i = 0; i < l.count; i++) {
 		RecentItemInfo info;
@@ -385,11 +421,6 @@ void OpenItem(int index) noexcept {
 	const std::wstring path = info.path ? info.path : L"";
 	const std::wstring env = info.env ? info.env : L"";
 	const bool isDir = info.isDir;
-	g_dismissed = true;
-	if (g_hwnd != nullptr) {
-		g_visible = false;
-		ShowWindow(g_hwnd, SW_HIDE);
-	}
 	if (!env.empty()) ApplyEnvLabel(env);
 	if (path.empty()) return;
 	if (isDir) {
@@ -397,10 +428,18 @@ void OpenItem(int index) noexcept {
 		if (!PanelIsVisible(PanelSlot_Sidebar) && g_hwndParent != nullptr) {
 			PanelToggle(PanelSlot_Sidebar, g_hwndParent);
 		}
+		g_dismissed = false;
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
+		WelcomeViewSync();
 	} else {
+		g_dismissed = true;
+		if (g_hwnd != nullptr) {
+			g_visible = false;
+			ShowWindow(g_hwnd, SW_HIDE);
+		}
 		NotaCodeOpenDocument(path.c_str());
+		if (hwndEdit != nullptr) SetFocus(hwndEdit);
 	}
-	if (hwndEdit != nullptr) SetFocus(hwndEdit);
 }
 
 void PositionOverEdit() noexcept {
@@ -435,6 +474,10 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		GetClientRect(hwnd, &rc);
 		EnsureFonts();
 		const Layout l = ComputeLayout(rc.right, rc.bottom);
+		if (l.hasWorkspace && PtInRect(&l.rcNewFile, pt)) {
+			FileTreeNewFileInWorkspace();
+			return 0;
+		}
 		const int hit = HitTestRow(l, pt);
 		if (hit >= 0) {
 			OpenItem(hit);
@@ -455,7 +498,7 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 				GetClientRect(g_hwnd, &rc);
 				EnsureFonts();
 				const Layout l = ComputeLayout(rc.right, rc.bottom);
-				if (HitTestRow(l, pt) >= 0) {
+				if ((l.hasWorkspace && PtInRect(&l.rcNewFile, pt)) || HitTestRow(l, pt) >= 0) {
 					SetCursor(LoadCursorW(nullptr, IDC_HAND));
 					return TRUE;
 				}
@@ -625,6 +668,11 @@ void WelcomeViewSync() noexcept {
 		g_visible = false;
 		ShowWindow(g_hwnd, SW_HIDE);
 	}
+}
+
+void WelcomeViewOnWorkspaceChanged() noexcept {
+	g_dismissed = false;
+	WelcomeViewSync();
 }
 
 void WelcomeViewContentChanged() noexcept {

@@ -40,5 +40,7 @@ void WelcomeViewInit(HWND hwndParent) noexcept;
 void WelcomeViewDestroy() noexcept;
 void WelcomeViewLayout(int x, int y, int cx, int cy) noexcept;
 void WelcomeViewSync() noexcept;
+// Called after opening/changing the workspace: re-shows the welcome panel on a blank editor.
+void WelcomeViewOnWorkspaceChanged() noexcept;
 void WelcomeViewContentChanged() noexcept;
 void WelcomeViewRefresh() noexcept;

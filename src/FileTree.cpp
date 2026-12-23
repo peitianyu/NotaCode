@@ -840,6 +840,14 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 	FileTreeSetRoot(WorkspaceGetFolder());
 }
 
+void FileTreeNewFileInWorkspace() noexcept {
+	LPCWSTR folder = WorkspaceGetFolder();
+	if (folder == nullptr || *folder == L'\0') return;
+	HTREEITEM root = (hwndTree != nullptr) ? TreeView_GetRoot(hwndTree) : nullptr;
+	if (root != nullptr) TreeView_SelectItem(hwndTree, root);
+	TreeCmdNewFile(root, folder);
+}
+
 void FileTreeFocus() noexcept {
 	if (hwndTree != nullptr) {
 		SetFocus(hwndTree);

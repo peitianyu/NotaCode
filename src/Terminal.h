@@ -52,6 +52,8 @@ bool TerminalIsWslEnvironment() noexcept;
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
 // Re-applies dark/light default colors to existing terminal sessions.
 void TerminalRefreshTheme() noexcept;
+// Restarts terminal sessions in the current workspace folder after it changes.
+void TerminalOnWorkspaceChanged() noexcept;
 // Converts an environment label ("u20", "pwsh", "powershell", "cmd") into the
 // matching shell command line; returns false for unknown labels.
 bool TerminalShellFromEnvLabel(LPCWSTR pszLabel, LPWSTR pszShell, int cchShell) noexcept;

@@ -3531,6 +3531,17 @@ void TerminalFocus() noexcept {
 	}
 }
 
+void TerminalOnWorkspaceChanged() noexcept {
+	if (hwndTerm == nullptr) return;
+	TermDestroyAll();
+	gSelActive = false;
+	gSelDragging = false;
+	gSelSessionId = 0;
+	TermFindClear();
+	TermMakeTab();
+	if (hwndTerm != nullptr) InvalidateRect(hwndTerm, nullptr, TRUE);
+}
+
 void TerminalNewTab() noexcept {
 	if (hwndTerm == nullptr) return;
 	TermMakeTab();
