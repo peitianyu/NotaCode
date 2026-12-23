@@ -29,6 +29,7 @@
 #include "Panel.h"
 #include "Workspace.h"
 #include "FileTree.h"
+#include "Tabs.h"
 #include "Terminal.h"
 #include "GitView.h"
 #include "AgentPanel.h"
@@ -743,7 +744,9 @@ static void TreeCmdDelete(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
 	if (FAILED(hr)) {
 		MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"\u5220\u9664\u5931\u8d25\u3002"), UiText(L"Delete", L"\u5220\u9664"), MB_OK | MB_ICONWARNING);
 		return;
-	}	TreeRefreshDir(TreeParentDirItem(hItem), false);
+	}
+	TabsFileDeleted(lpszPath);
+	TreeRefreshDir(TreeParentDirItem(hItem), false);
 }
 
 static void TreeCmdReveal(LPCWSTR lpszPath, bool bIsDir) noexcept {

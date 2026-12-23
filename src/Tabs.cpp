@@ -527,12 +527,12 @@ bool TabsBeforeOpenFile(LPCWSTR path) noexcept {
 	return false;
 }
 
-bool TabsCloseCurrent() noexcept {
+static bool TabsCloseCurrentInternal(bool skipSavePrompt) noexcept {
 	if (!TabsIsEnabled() || g_active < 0 || g_active >= static_cast<int>(g_tabs.size())) {
 		return false;
 	}
 	TabsSyncActive();
-	if (g_tabs[g_active].modified) {
+	if (!skipSavePrompt && g_tabs[g_active].modified) {
 		if (!FileSave(FileSaveFlag_Ask)) {
 			return false;	// cancelled by the user
 		}
@@ -576,6 +576,47 @@ bool TabsCloseCurrent() noexcept {
 	TabsRefresh();
 	TabsEnsureActiveVisible();
 	return true;
+}
+
+bool TabsCloseCurrent() noexcept {
+	return TabsCloseCurrentInternal(false);
+}
+
+void TabsFileDeleted(LPCWSTR path) noexcept {
+	if (!TabsIsEnabled() || path == nullptr || *path == L'\0') return;
+	TabsSyncActive();
+	const LPCWSTR curFile = TabBridgeCurrentFile();
+	const std::wstring originalPath = curFile != nullptr ? std::wstring(curFile) : std::wstring();
+	for (int guard = 0; guard < 1024; ++guard) {
+		TabsSyncActive();
+		int match = -1;
+		for (int i = 0; i < static_cast<int>(g_tabs.size()); ++i) {
+			if (g_tabs[static_cast<size_t>(i)].file[0] != L'\0'
+				&& _wcsicmp(g_tabs[static_cast<size_t>(i)].file, path) == 0) {
+				match = i;
+				break;
+			}
+		}
+		if (match < 0) break;
+		if (match != g_active) TabsSwitchTo(match);
+		TabsCloseCurrentInternal(true);
+	}
+	if (originalPath.empty()) {
+		for (int i = 0; i < static_cast<int>(g_tabs.size()); ++i) {
+			if (TabsIsBlankTab(&g_tabs[static_cast<size_t>(i)])) {
+				if (i != g_active) TabsSwitchTo(i);
+				break;
+			}
+		}
+	} else if (_wcsicmp(originalPath.c_str(), path) != 0) {
+		for (int i = 0; i < static_cast<int>(g_tabs.size()); ++i) {
+			if (g_tabs[static_cast<size_t>(i)].file[0] != L'\0'
+				&& _wcsicmp(g_tabs[static_cast<size_t>(i)].file, originalPath.c_str()) == 0) {
+				if (i != g_active) TabsSwitchTo(i);
+				break;
+			}
+		}
+	}
 }
 
 enum {

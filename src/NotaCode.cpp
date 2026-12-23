@@ -1566,6 +1566,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 					}
 				}
 			}
+		} else if (!IsDocumentModified()) {
+			const std::wstring deletedPath = szCurFile;
+			TabsFileDeleted(deletedPath.c_str());
+			InstallFileWatching(true);
+			terminate = true;
 		} else {
 			const int result = MsgBoxWarn(MB_YESNOCANCEL, IDS_FILECHANGENOTIFY2);
 			terminate = result == IDCANCEL;
@@ -9007,6 +9012,7 @@ void TabBridgeResetToNew() noexcept {
 	SciCall_SetCodePage((iCurrentEncoding == CPI_DEFAULT) ? iDefaultCodePage : SC_CP_UTF8);
 	SciCall_SetReadOnly(false);
 	Style_SetLexer(nullptr, true);
+	InstallFileWatching(false);
 	ImagePreviewSync(L"");
 	MarkdownPreviewSync(L"");
 	WelcomeViewSync();

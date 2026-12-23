@@ -48,6 +48,8 @@ void TabsRefresh() noexcept;
 void TabsBeforeNewDocument() noexcept;
 bool TabsBeforeOpenFile(LPCWSTR path) noexcept;
 bool TabsCloseCurrent() noexcept;
+// Closes any tabs showing a file that was deleted from disk without a save prompt.
+void TabsFileDeleted(LPCWSTR path) noexcept;
 void TabsNext() noexcept;
 void TabsPrev() noexcept;
 bool TabsSaveAllOnExit() noexcept;
