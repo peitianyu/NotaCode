@@ -48,21 +48,6 @@ int Scale(int v) noexcept {
 }
 
 
-std::wstring TrimLeftW(const std::wstring &s) noexcept {
-	size_t i = 0;
-	while (i < s.size() && (s[i] == L' ' || s[i] == L'\t')) ++i;
-	return s.substr(i);
-}
-
-std::wstring TrimRightW(const std::wstring &s) noexcept {
-	size_t n = s.size();
-	while (n > 0 && (s[n - 1] == L' ' || s[n - 1] == L'\t')) --n;
-	return s.substr(0, n);
-}
-
-std::wstring TrimW(const std::wstring &s) noexcept {
-	return TrimLeftW(TrimRightW(s));
-}
 
 int CountLeadingSpaces(const std::wstring &s) noexcept {
 	int n = 0;

@@ -22,6 +22,30 @@ inline int NcScale(int v) noexcept {
 	return MulDiv(v, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
 }
 
+// Whitespace trimming helpers.
+inline std::wstring TrimLeftW(const std::wstring &s) noexcept {
+	size_t i = 0;
+	while (i < s.size() && (s[i] == L' ' || s[i] == L'\t')) ++i;
+	return s.substr(i);
+}
+
+inline std::wstring TrimRightW(const std::wstring &s) noexcept {
+	size_t n = s.size();
+	while (n > 0 && (s[n - 1] == L' ' || s[n - 1] == L'\t')) --n;
+	return s.substr(0, n);
+}
+
+inline std::wstring TrimW(const std::wstring &s) noexcept {
+	return TrimLeftW(TrimRightW(s));
+}
+
+inline std::wstring Trim(const std::wstring &s) noexcept {
+	size_t a = 0, b = s.size();
+	while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) ++a;
+	while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
+	return s.substr(a, b - a);
+}
+
 // UTF-8 <-> UTF-16 conversion helpers.
 inline std::wstring Utf8ToWide(const char *s, int len = -1) noexcept {
 	if (s == nullptr) return std::wstring();

@@ -48,12 +48,6 @@ int Scale(int v) noexcept {
 }
 
 
-std::wstring Trim(const std::wstring &s) noexcept {
-	size_t a = 0, b = s.size();
-	while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) ++a;
-	while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) --b;
-	return s.substr(a, b - a);
-}
 
 std::vector<std::wstring> Split(const std::wstring &s, WCHAR sep) noexcept {
 	std::vector<std::wstring> out;

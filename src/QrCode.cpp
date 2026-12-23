@@ -16,7 +16,6 @@
 namespace {
 
 const int kSize = 33;			// version 4: 4 * 4 + 17
-const int kQuietZone = 4;
 const int kDataCodewords = 64;	// 2 blocks * 32
 const int kEccCodewords = 18;	// per block
 const int kBlocks = 2;
@@ -282,7 +281,6 @@ bool QrCodeEncodeText(const std::string &text, std::vector<unsigned char> &modul
 		upward = !upward;
 	}
 
-	int bestMask = 0;
 	int bestPenalty = 0x7FFFFFFF;
 	Matrix best;
 	for (int mask = 0; mask < 8; ++mask) {
@@ -298,11 +296,9 @@ bool QrCodeEncodeText(const std::string &text, std::vector<unsigned char> &modul
 		const int penalty = PenaltyScore(tmp);
 		if (penalty < bestPenalty) {
 			bestPenalty = penalty;
-			bestMask = mask;
 			best = tmp;
 		}
 	}
-	(void)bestMask;
 
 	size = kSize;
 	modules.resize(static_cast<size_t>(kSize * kSize));
