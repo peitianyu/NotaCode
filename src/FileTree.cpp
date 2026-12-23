@@ -44,6 +44,9 @@ static HWND hwndTree;			// SysTreeView32
 static WNDPROC g_treeOldProc;
 static HIMAGELIST himlTree;
 static std::vector<WCHAR*> g_treePaths;
+static std::vector<std::wstring> g_treeSel;
+static std::wstring g_treeAnchor;
+static void TreeApplySelectionVisuals() noexcept;
 static HANDLE g_watchThread;
 static HANDLE g_watchStopEvent;
 static void TreeStopWatcher() noexcept;
@@ -553,6 +556,7 @@ static void TreeRefreshFromDisk() noexcept {
 		g_treePaths.erase(g_treePaths.begin() + 1, g_treePaths.begin() + static_cast<ptrdiff_t>(oldCount));
 	}
 	TreeRestoreExpanded(root, expanded);
+	TreeApplySelectionVisuals();
 	if (!selected.empty()) {
 		HTREEITEM h = TreeFindItemByPath(root, selected.c_str());
 		if (h != nullptr) {
@@ -707,48 +711,220 @@ static void TreeCmdRename(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
 	TreeSelectPath(hParent, newPath);
 }
 
-static void TreeCmdDelete(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
-	WCHAR msg[MAX_PATH + 200];
-	wsprintfW(msg, UiText(L"Delete \"%s\" to the Recycle Bin?", L"确定要将 \"%s\" 移到回收站吗？"), lpszPath);
-	if (MessageBoxW(g_hwndMain, msg, UiText(L"Delete", L"删除"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+static bool TreeItemPath(HTREEITEM hItem, std::wstring &out) noexcept {
+	if (hItem == nullptr || hwndTree == nullptr) return false;
+	WCHAR path[MAX_PATH];
+	if (!TreeGetItemPath(hItem, path, COUNTOF(path))) return false;
+	out = path;
+	return true;
+}
+
+static bool TreePathSelected(const std::wstring &path) noexcept {
+	for (const std::wstring &p : g_treeSel) {
+		if (_wcsicmp(p.c_str(), path.c_str()) == 0) return true;
+	}
+	return false;
+}
+
+static void TreeCollectAllItems(HTREEITEM hItem, std::vector<HTREEITEM> &out) noexcept {
+	if (hItem == nullptr) return;
+	out.push_back(hItem);
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		TreeCollectAllItems(h, out);
+	}
+}
+
+static void TreeCollectVisiblePaths(HTREEITEM hItem, std::vector<std::wstring> &out) noexcept {
+	if (hItem == nullptr) return;
+	std::wstring path;
+	if (TreeItemPath(hItem, path)) out.push_back(path);
+	TVITEMW it;
+	memset(&it, 0, sizeof(it));
+	it.mask = TVIF_STATE;
+	it.stateMask = TVIS_EXPANDED;
+	it.hItem = hItem;
+	if (!TreeView_GetItem(hwndTree, &it)) return;
+	if ((it.state & TVIS_EXPANDED) == 0) return;
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		TreeCollectVisiblePaths(h, out);
+	}
+}
+
+static void TreeApplySelectionVisuals() noexcept {
+	if (hwndTree == nullptr) return;
+	std::vector<HTREEITEM> items;
+	TreeCollectAllItems(TreeView_GetRoot(hwndTree), items);
+	for (HTREEITEM h : items) {
+		std::wstring path;
+		const bool selected = TreeItemPath(h, path) && TreePathSelected(path);
+		TreeView_SetItemState(hwndTree, h, selected ? TVIS_SELECTED : 0, TVIS_SELECTED);
+	}
+}
+
+static void TreeHandleLeftClick() noexcept {
+	if (hwndTree == nullptr) return;
+	POINT pt;
+	GetCursorPos(&pt);
+	ScreenToClient(hwndTree, &pt);
+	TVHITTESTINFO ht;
+	memset(&ht, 0, sizeof(ht));
+	ht.pt = pt;
+	HTREEITEM h = TreeView_HitTest(hwndTree, &ht);
+	if (h == nullptr || (ht.flags & TVHT_ONITEMBUTTON) != 0) return;
+	std::wstring path;
+	if (!TreeItemPath(h, path)) return;
+	const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+	const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+	const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+	if (shift && !g_treeAnchor.empty()) {
+		std::vector<std::wstring> visible;
+		TreeCollectVisiblePaths(TreeView_GetRoot(hwndTree), visible);
+		int a = -1, b = -1;
+		for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
+			if (_wcsicmp(visible[static_cast<size_t>(i)].c_str(), g_treeAnchor.c_str()) == 0) a = i;
+			if (_wcsicmp(visible[static_cast<size_t>(i)].c_str(), path.c_str()) == 0) b = i;
+		}
+		g_treeSel.clear();
+		if (a >= 0 && b >= 0) {
+			if (a > b) { const int tmp = a; a = b; b = tmp; }
+			for (int i = a; i <= b; ++i) g_treeSel.push_back(visible[static_cast<size_t>(i)]);
+		} else {
+			g_treeSel.push_back(path);
+		}
+	} else if (ctrl || alt) {
+		bool erased = false;
+		for (size_t i = 0; i < g_treeSel.size(); ++i) {
+			if (_wcsicmp(g_treeSel[i].c_str(), path.c_str()) == 0) {
+				g_treeSel.erase(g_treeSel.begin() + static_cast<ptrdiff_t>(i));
+				erased = true;
+				break;
+			}
+		}
+		if (!erased) g_treeSel.push_back(path);
+		g_treeAnchor = path;
+	} else {
+		g_treeSel.clear();
+		g_treeSel.push_back(path);
+		g_treeAnchor = path;
+	}
+	TreeApplySelectionVisuals();
+}
+
+static void TreeSyncSelectionFromControl() noexcept {
+	if (hwndTree == nullptr) return;
+	HTREEITEM sel = TreeView_GetSelection(hwndTree);
+	std::wstring path;
+	if (sel != nullptr && TreeItemPath(sel, path)) {
+		if (g_treeSel.size() != 1 || _wcsicmp(g_treeSel[0].c_str(), path.c_str()) != 0) {
+			g_treeSel.clear();
+			g_treeSel.push_back(path);
+			g_treeAnchor = path;
+			TreeApplySelectionVisuals();
+		}
+	} else if (!g_treeSel.empty()) {
+		g_treeSel.clear();
+		g_treeAnchor.clear();
+		TreeApplySelectionVisuals();
+	}
+}
+
+static void TreeSelectAllVisible() noexcept {
+	if (hwndTree == nullptr) return;
+	std::vector<std::wstring> visible;
+	TreeCollectVisiblePaths(TreeView_GetRoot(hwndTree), visible);
+	LPCWSTR root = WorkspaceGetFolder();
+	g_treeSel.clear();
+	for (const std::wstring &p : visible) {
+		if (root != nullptr && *root != L'\0' && _wcsicmp(p.c_str(), root) == 0) continue;
+		g_treeSel.push_back(p);
+	}
+	g_treeAnchor = g_treeSel.empty() ? std::wstring() : g_treeSel[0];
+	TreeApplySelectionVisuals();
+}
+
+static void TreeDeletePaths(const std::vector<std::wstring> &paths) noexcept {
+	std::vector<std::wstring> valid;
+	LPCWSTR root = WorkspaceGetFolder();
+	for (const std::wstring &p : paths) {
+		if (p.empty()) continue;
+		if (root != nullptr && *root != L'\0' && _wcsicmp(p.c_str(), root) == 0) continue;
+		if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) valid.push_back(p);
+	}
+	if (valid.empty()) return;
+
+	WCHAR msg[MAX_PATH + 256];
+	if (valid.size() == 1) {
+		wsprintfW(msg, UiText(L"Delete \"%s\" to the Recycle Bin?", L"\u786e\u5b9a\u8981\u5c06 \"%s\" \u79fb\u5230\u56de\u6536\u7ad9\u5417\uff1f"), valid[0].c_str());
+	} else {
+		wsprintfW(msg, UiText(L"Delete %u selected items to the Recycle Bin?",
+			L"\u786e\u5b9a\u8981\u5c06\u6240\u9009 %u \u4e2a\u9879\u76ee\u79fb\u5230\u56de\u6536\u7ad9\u5417\uff1f"), static_cast<unsigned>(valid.size()));
+	}
+	if (MessageBoxW(g_hwndMain, msg, UiText(L"Delete", L"\u5220\u9664"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+
 	HRESULT hr = E_FAIL;
 	IFileOperation *pfo = nullptr;
 	if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&pfo))) && pfo != nullptr) {
 		pfo->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOFX_RECYCLEONDELETE);
-		IShellItem *pItem = nullptr;
-		if (SUCCEEDED(SHCreateItemFromParsingName(lpszPath, nullptr, IID_PPV_ARGS(&pItem))) && pItem != nullptr) {
-			hr = pfo->DeleteItem(pItem, nullptr);
-			pItem->Release();
-			if (SUCCEEDED(hr)) {
-				hr = pfo->PerformOperations();
-				if (SUCCEEDED(hr)) {
-					BOOL aborted = FALSE;
-					if (SUCCEEDED(pfo->GetAnyOperationsAborted(&aborted)) && aborted) hr = E_ABORT;
-				}
+		HRESULT addHr = S_OK;
+		for (const std::wstring &path : valid) {
+			IShellItem *pItem = nullptr;
+			if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&pItem))) && pItem != nullptr) {
+				const HRESULT dhr = pfo->DeleteItem(pItem, nullptr);
+				pItem->Release();
+				if (FAILED(dhr)) addHr = dhr;
+			} else {
+				addHr = E_FAIL;
 			}
+		}
+		hr = SUCCEEDED(addHr) ? pfo->PerformOperations() : addHr;
+		if (SUCCEEDED(hr)) {
+			BOOL aborted = FALSE;
+			if (SUCCEEDED(pfo->GetAnyOperationsAborted(&aborted)) && aborted) hr = E_ABORT;
 		}
 		pfo->Release();
 	}
 	if (FAILED(hr)) {
-		WCHAR from[MAX_PATH + 2];
-		memset(from, 0, sizeof(from));
-		lstrcpynW(from, lpszPath, MAX_PATH);
-		SHFILEOPSTRUCTW op;
-		memset(&op, 0, sizeof(op));
-		op.hwnd = g_hwndMain;
-		op.wFunc = FO_DELETE;
-		op.pFrom = from;
-		op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-		hr = (SHFileOperationW(&op) == 0) ? S_OK : E_FAIL;
+		bool anyOk = false;
+		for (const std::wstring &path : valid) {
+			WCHAR from[MAX_PATH + 2];
+			memset(from, 0, sizeof(from));
+			lstrcpynW(from, path.c_str(), MAX_PATH);
+			SHFILEOPSTRUCTW op;
+			memset(&op, 0, sizeof(op));
+			op.hwnd = g_hwndMain;
+			op.wFunc = FO_DELETE;
+			op.pFrom = from;
+			op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+			if (SHFileOperationW(&op) == 0) anyOk = true;
+		}
+		if (!anyOk) {
+			MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"\u5220\u9664\u5931\u8d25\u3002"), UiText(L"Delete", L"\u5220\u9664"), MB_OK | MB_ICONWARNING);
+			return;
+		}
 	}
-	if (FAILED(hr)) {
-		MessageBoxW(g_hwndMain, UiText(L"Delete failed.", L"\u5220\u9664\u5931\u8d25\u3002"), UiText(L"Delete", L"\u5220\u9664"), MB_OK | MB_ICONWARNING);
-		return;
+	for (const std::wstring &path : valid) {
+		TabsFileDeleted(path.c_str());
 	}
-	TabsFileDeleted(lpszPath);
-	TreeRefreshDir(TreeParentDirItem(hItem), false);
+	g_treeSel.clear();
+	g_treeAnchor.clear();
+	TreeRefreshFromDisk();
 }
 
+static void TreeDeleteSelected() noexcept {
+	if (!g_treeSel.empty()) {
+		TreeDeletePaths(g_treeSel);
+		return;
+	}
+	if (hwndTree != nullptr) {
+		HTREEITEM sel = TreeView_GetSelection(hwndTree);
+		std::wstring path;
+		if (sel != nullptr && TreeItemPath(sel, path)) {
+			std::vector<std::wstring> paths;
+			paths.push_back(path);
+			TreeDeletePaths(paths);
+		}
+	}
+}
 static void TreeCmdReveal(LPCWSTR lpszPath, bool bIsDir) noexcept {
 	WCHAR args[MAX_PATH + 32];
 	if (bIsDir) {
@@ -873,7 +1049,15 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		if (!bRoot) TreeCmdRename(hItem, path);
 		break;
 	case TreeCmd_Delete:
-		if (!bRoot) TreeCmdDelete(hItem, path);
+		if (!bRoot) {
+			if (g_treeSel.size() > 1) {
+				TreeDeletePaths(g_treeSel);
+			} else {
+				std::vector<std::wstring> paths;
+				paths.push_back(path);
+				TreeDeletePaths(paths);
+			}
+		}
 		break;
 	case TreeCmd_Refresh:
 		if (hDirItem != nullptr) TreeRefreshDir(hDirItem, false);
@@ -890,6 +1074,19 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 }
 
 static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_KEYDOWN) {
+		if (wParam == VK_DELETE) {
+			TreeDeleteSelected();
+			return 0;
+		}
+		if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+			TreeSelectAllVisible();
+			return 0;
+		}
+		const LRESULT r = CallWindowProcW(g_treeOldProc, hwnd, umsg, wParam, lParam);
+		TreeSyncSelectionFromControl();
+		return r;
+	}
 	if (umsg == WM_CONTEXTMENU) {
 		if (lParam != -1) {
 			return 0;	// mouse right-click is handled by NM_RCLICK
@@ -952,6 +1149,9 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 						}
 					}
 				}
+			} else if (code == static_cast<int>(NM_CLICK)) {
+				TreeHandleLeftClick();
+				return 0;
 			} else if (code == static_cast<int>(NM_DBLCLK)) {
 				TreeActivate(TreeView_GetSelection(hwndTree), false);
 			} else if (code == static_cast<int>(NM_RETURN)) {
@@ -966,7 +1166,14 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 				ht.pt = cpt;
 				HTREEITEM hItem = TreeView_HitTest(hwndTree, &ht);
 				if (hItem != nullptr) {
+					std::wstring rightPath;
+					if (TreeItemPath(hItem, rightPath) && !TreePathSelected(rightPath)) {
+						g_treeSel.clear();
+						g_treeSel.push_back(rightPath);
+						g_treeAnchor = rightPath;
+					}
 					TreeView_SelectItem(hwndTree, hItem);
+					TreeApplySelectionVisuals();
 				}
 				TreeShowContextMenu(pt.x, pt.y, hItem);
 				return 0;
