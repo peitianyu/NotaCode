@@ -50,6 +50,11 @@ bool TerminalWslDefaultDistroName(LPWSTR pszName, int cchName) noexcept;
 bool TerminalIsWslEnvironment() noexcept;
 // e.g. "WSL: u20" / "本地: cmd" for the status bar switch button
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
+// Converts an environment label ("u20", "pwsh", "powershell", "cmd") into the
+// matching shell command line; returns false for unknown labels.
+bool TerminalShellFromEnvLabel(LPCWSTR pszLabel, LPWSTR pszShell, int cchShell) noexcept;
+// Short label of the current environment: WSL distro name or local shell name.
+void TerminalShortEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept;
 // index in the TerminalWslDistroName list used by the current default shell, or -1
 int  TerminalCurrentWslDistroIndex() noexcept;
 // name of the WSL distribution used by the current default shell (false when not WSL)

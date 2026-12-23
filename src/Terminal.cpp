@@ -3526,6 +3526,56 @@ bool TerminalCurrentWslDistroName(LPWSTR pszName, int cchName) noexcept {
 	return true;
 }
 
+bool TerminalShellFromEnvLabel(LPCWSTR pszLabel, LPWSTR pszShell, int cchShell) noexcept {
+	if (pszLabel == nullptr || *pszLabel == L'\0' || pszShell == nullptr || cchShell <= 0) return false;
+	pszShell[0] = L'\0';
+	const int distroCount = TerminalWslDistroCount();
+	for (int i = 0; i < distroCount; i++) {
+		WCHAR name[128];
+		if (TerminalWslDistroName(i, name, COUNTOF(name)) && _wcsicmp(name, pszLabel) == 0) {
+			TerminalMakeWslShell(name, pszShell, cchShell);
+			return true;
+		}
+	}
+	if (_wcsicmp(pszLabel, L"pwsh") == 0) {
+		lstrcpynW(pszShell, L"pwsh.exe", cchShell);
+		return true;
+	}
+	if (_wcsicmp(pszLabel, L"powershell") == 0) {
+		lstrcpynW(pszShell, L"powershell.exe", cchShell);
+		return true;
+	}
+	if (_wcsicmp(pszLabel, L"cmd") == 0) {
+		lstrcpynW(pszShell, L"cmd.exe", cchShell);
+		return true;
+	}
+	return false;
+}
+
+void TerminalShortEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
+	if (pszLabel == nullptr || cchLabel <= 0) return;
+	pszLabel[0] = L'\0';
+	if (TerminalIsWslEnvironment()) {
+		WCHAR distro[128];
+		if (TerminalCurrentWslDistroName(distro, COUNTOF(distro)) && distro[0] != L'\0') {
+			lstrcpynW(pszLabel, distro, cchLabel);
+		} else {
+			lstrcpynW(pszLabel, L"wsl", cchLabel);
+		}
+		return;
+	}
+	const LPCWSTR shell = TerminalGetShell();
+	WCHAR base[64];
+	TermShellBaseName(shell, base, COUNTOF(base));
+	if (base[0] == L'\0') {
+		lstrcpynW(pszLabel, L"cmd", cchLabel);
+		return;
+	}
+	if (_wcsicmp(base, L"cmd") == 0) lstrcpynW(pszLabel, L"cmd", cchLabel);
+	else if (_wcsicmp(base, L"powershell") == 0) lstrcpynW(pszLabel, L"powershell", cchLabel);
+	else if (_wcsicmp(base, L"pwsh") == 0) lstrcpynW(pszLabel, L"pwsh", cchLabel);
+	else lstrcpynW(pszLabel, base, cchLabel);
+}
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
 	if (pszLabel == nullptr || cchLabel <= 0) return;
 	pszLabel[0] = L'\0';

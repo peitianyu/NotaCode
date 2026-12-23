@@ -686,20 +686,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 	LoadSettings();
 	if (wchEnvArg[0] != L'\0') {
 		WCHAR shell[600] = L"";
-		const int distroCount = TerminalWslDistroCount();
-		for (int i = 0; i < distroCount; i++) {
-			WCHAR name[128];
-			if (TerminalWslDistroName(i, name, COUNTOF(name)) && _wcsicmp(name, wchEnvArg) == 0) {
-				TerminalMakeWslShell(name, shell, COUNTOF(shell));
-				break;
-			}
-		}
-		if (shell[0] == L'\0') {
-			if (_wcsicmp(wchEnvArg, L"pwsh") == 0) lstrcpynW(shell, L"pwsh.exe", COUNTOF(shell));
-			else if (_wcsicmp(wchEnvArg, L"powershell") == 0) lstrcpynW(shell, L"powershell.exe", COUNTOF(shell));
-			else if (_wcsicmp(wchEnvArg, L"cmd") == 0) lstrcpynW(shell, L"cmd.exe", COUNTOF(shell));
-		}
-		if (shell[0] != L'\0') {
+		if (TerminalShellFromEnvLabel(wchEnvArg, shell, COUNTOF(shell))) {
 			TerminalSetShell(shell);
 		}
 	}

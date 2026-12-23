@@ -117,20 +117,7 @@ void LoadRecent() noexcept {
 bool ApplyEnvLabel(const std::wstring &label) noexcept {
 	if (label.empty()) return true;
 	WCHAR shell[600] = L"";
-	const int n = TerminalWslDistroCount();
-	for (int i = 0; i < n; i++) {
-		WCHAR name[128];
-		if (TerminalWslDistroName(i, name, COUNTOF(name)) && _wcsicmp(name, label.c_str()) == 0) {
-			TerminalMakeWslShell(name, shell, COUNTOF(shell));
-			break;
-		}
-	}
-	if (shell[0] == L'\0') {
-		if (_wcsicmp(label.c_str(), L"pwsh") == 0) lstrcpynW(shell, L"pwsh.exe", COUNTOF(shell));
-		else if (_wcsicmp(label.c_str(), L"powershell") == 0) lstrcpynW(shell, L"powershell.exe", COUNTOF(shell));
-		else if (_wcsicmp(label.c_str(), L"cmd") == 0) lstrcpynW(shell, L"cmd.exe", COUNTOF(shell));
-		else return false;
-	}
+	if (!TerminalShellFromEnvLabel(label.c_str(), shell, COUNTOF(shell))) return false;
 	NotaCodeSetTerminalShell(shell);
 	return true;
 }
@@ -502,33 +489,9 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 //----------------------------------------------------------------------
 
 std::wstring RecentCurrentEnvLabel() noexcept {
-	if (TerminalIsWslEnvironment()) {
-		WCHAR distro[128];
-		if (TerminalCurrentWslDistroName(distro, COUNTOF(distro)) && distro[0] != L'\0') {
-			return distro;
-		}
-		return L"wsl";
-	}
-	const LPCWSTR shell = TerminalGetShell();
-	if (shell == nullptr || *shell == L'\0') return L"cmd";
-	std::wstring s(shell);
-	if (!s.empty() && s[0] == L'"') {
-		const size_t end = s.find(L'"', 1);
-		if (end != std::wstring::npos) s = s.substr(1, end - 1);
-	} else {
-		const size_t sp = s.find(L' ');
-		if (sp != std::wstring::npos) s = s.substr(0, sp);
-	}
-	const size_t slash = s.find_last_of(L"\\/");
-	if (slash != std::wstring::npos) s = s.substr(slash + 1);
-	if (s.size() > 4 && _wcsicmp(s.c_str() + s.size() - 4, L".exe") == 0) {
-		s.resize(s.size() - 4);
-	}
-	if (s.empty()) return L"local";
-	if (_wcsicmp(s.c_str(), L"cmd") == 0) return L"cmd";
-	if (_wcsicmp(s.c_str(), L"powershell") == 0) return L"powershell";
-	if (_wcsicmp(s.c_str(), L"pwsh") == 0) return L"pwsh";
-	return s;
+	WCHAR label[128] = L"";
+	TerminalShortEnvLabel(label, COUNTOF(label));
+	return label[0] != L'\0' ? std::wstring(label) : std::wstring(L"cmd");
 }
 
 void RecentItemsInit() noexcept {
