@@ -21,6 +21,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "NotaUtil.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
 #include "Panel.h"
@@ -436,26 +437,7 @@ static bool TreeGetItemPath(HTREEITEM hItem, LPWSTR pszPath, int cchPath) noexce
 }
 
 static bool TreeCopyText(LPCWSTR lpszText) noexcept {
-	const size_t len = lstrlenW(lpszText);
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (len + 1) * sizeof(WCHAR));
-	if (hMem == nullptr) return false;
-	void *p = GlobalLock(hMem);
-	if (p == nullptr) {
-		GlobalFree(hMem);
-		return false;
-	}
-	memcpy(p, lpszText, (len + 1) * sizeof(WCHAR));
-	GlobalUnlock(hMem);
-	if (!OpenClipboard(g_hwndMain)) {
-		GlobalFree(hMem);
-		return false;
-	}
-	EmptyClipboard();
-	if (SetClipboardData(CF_UNICODETEXT, hMem) == nullptr) {
-		GlobalFree(hMem);
-	}
-	CloseClipboard();
-	return true;
+	return lpszText != nullptr && *lpszText != L'\0' && SetClipboardText(g_hwndMain, std::wstring(lpszText));
 }
 
 static bool TreeIsValidName(LPCWSTR lpszName) noexcept {
