@@ -137,7 +137,8 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			SelectObject(hdc, hOldFont);
 		}
 		EndPaint(hwnd, &ps);
-	}	return 0;
+	}
+	return 0;
 
 	default:
 		break;

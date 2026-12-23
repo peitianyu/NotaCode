@@ -10,8 +10,7 @@
 #include "QrCode.h"
 
 #include <algorithm>
-#include <cstdint>
-#include <cstring>
+#include <cstdlib>
 
 namespace {
 
