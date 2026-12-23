@@ -1318,7 +1318,7 @@ bool HitTestLinkAt(POINT pt, std::wstring &target, std::wstring &imagePath) noex
 	return false;
 }
 
-void FollowLinkTarget(const std::wstring &target) noexcept {
+void FollowLinkTargetInternal(const std::wstring &target) noexcept {
 	const std::wstring t = TrimW(target);
 	if (t.empty()) return;
 	if (t.rfind(L"http://", 0) == 0 || t.rfind(L"https://", 0) == 0
@@ -1445,7 +1445,7 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 			std::wstring imagePath;
 			if (HitTestLinkAt(pt, target, imagePath)) {
 				if (!target.empty()) {
-					FollowLinkTarget(target);
+					FollowLinkTargetInternal(target);
 				} else if (!imagePath.empty()) {
 					if (GetFileAttributesW(imagePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
 						NotaCodeOpenDocument(imagePath.c_str());
@@ -1514,6 +1514,10 @@ LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) n
 //----------------------------------------------------------------------
 // public interface
 //----------------------------------------------------------------------
+
+void FollowLinkTarget(const std::wstring &target) noexcept {
+	FollowLinkTargetInternal(target);
+}
 
 bool MarkdownPreviewIsMarkdownFile(LPCWSTR path) noexcept {
 	if (path == nullptr || *path == L'\0') return false;

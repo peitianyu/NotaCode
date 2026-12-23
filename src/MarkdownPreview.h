@@ -12,6 +12,7 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 
 void MarkdownPreviewInit(HWND hwndParent) noexcept;
 void MarkdownPreviewDestroy() noexcept;
@@ -34,3 +35,6 @@ void MarkdownPreviewToggle() noexcept;
 
 // Positions the preview over the editor rect (called from MsgSize()).
 void MarkdownPreviewLayout(int x, int y, int cx, int cy) noexcept;
+
+// Opens a link target: http/https/mailto via the shell, other targets as workspace files.
+void FollowLinkTarget(const std::wstring &target) noexcept;

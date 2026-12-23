@@ -30,6 +30,7 @@
 #include "AgentPanel.h"
 #include "HaxHost/hax_api.h"
 #include "ImageViewer.h"
+#include "MarkdownPreview.h"
 #include "resource.h"
 
 #define AGENT_CLASS_NAME	L"NP4AgentPanel"
@@ -205,6 +206,7 @@ struct VisRun {
 	std::wstring text;
 	int style = ST_BODY;
 	int dx = 0;		// extra pixels before this run (table column alignment)
+	std::wstring url;	// OSC 8 hyperlink target (empty for plain text)
 };
 
 struct VisLine {
@@ -2261,14 +2263,16 @@ struct MdLine {
 	int blankStyle = ST_BODY;	// style of an empty line (e.g. blank line inside a code fence)
 };
 
-static void MdAppendRun(std::vector<VisRun> &runs, const WCHAR *text, int len, int style) noexcept {
+static void MdAppendRun(std::vector<VisRun> &runs, const WCHAR *text, int len, int style,
+	const std::wstring &url = std::wstring()) noexcept {
 	if (len <= 0) return;
-	if (!runs.empty() && runs.back().style == style) {
+	if (!runs.empty() && runs.back().style == style && runs.back().url == url) {
 		runs.back().text.append(text, static_cast<size_t>(len));
 	} else {
 		VisRun run;
 		run.text.assign(text, static_cast<size_t>(len));
 		run.style = style;
+		run.url = url;
 		runs.push_back(std::move(run));
 	}
 }
@@ -2313,6 +2317,7 @@ static void MdApplySgr(MdSgr &sgr, const int *params, int count) noexcept {
 static void MdParseAnsi(const std::string &ansi, std::vector<MdLine> &lines) noexcept {
 	MdSgr sgr;
 	MdLine cur;
+	std::wstring linkUrl;
 	const size_t n = ansi.size();
 	size_t i = 0;
 
@@ -2351,12 +2356,23 @@ static void MdParseAnsi(const std::string &ansi, std::vector<MdLine> &lines) noe
 				continue;
 			}
 			if (i + 1 < n && ansi[i + 1] == ']') {
-				// OSC (hyperlink): skip through BEL or ST
+				// OSC 8 hyperlink: ESC ] 8 ; params ; URI (BEL or ST); empty URI ends it
 				size_t j = i + 2;
 				while (j < n) {
 					if (ansi[j] == '\x07') { ++j; break; }
 					if (ansi[j] == '\x1b' && j + 1 < n && ansi[j + 1] == '\\') { j += 2; break; }
 					++j;
+				}
+				if (i + 4 <= n && ansi.compare(i + 2, 2, "8;") == 0) {
+					const size_t semi = ansi.find(';', i + 4);
+					if (semi != std::string::npos && semi < j) {
+						size_t end = j;
+						if (end > semi + 1 && ansi[end - 1] == '\x07') --end;
+						else if (end >= semi + 3 && ansi[end - 2] == '\x1b' && ansi[end - 1] == '\\') end -= 2;
+						linkUrl = end > semi + 1
+							? Utf8ToWide(ansi.substr(semi + 1, end - (semi + 1)))
+							: std::wstring();
+					}
 				}
 				i = j;
 				continue;
@@ -2381,7 +2397,7 @@ static void MdParseAnsi(const std::string &ansi, std::vector<MdLine> &lines) noe
 		if (i + static_cast<size_t>(len) > n) len = static_cast<int>(n - i);
 		WCHAR wbuf[4] = {};
 		const int wlen = MultiByteToWideChar(CP_UTF8, 0, ansi.data() + i, len, wbuf, COUNTOF(wbuf));
-		if (wlen > 0) MdAppendRun(cur.runs, wbuf, wlen, sgr.Style());
+		if (wlen > 0) MdAppendRun(cur.runs, wbuf, wlen, linkUrl.empty() ? sgr.Style() : ST_LINK, linkUrl);
 		i += static_cast<size_t>(len);
 	}
 	if (!cur.runs.empty()) flushLine();
@@ -2401,7 +2417,7 @@ static int MdRunWidth(const VisRun &run) noexcept {
 
 static void MdAppendRuns(std::vector<VisRun> &dst, const std::vector<VisRun> &src) noexcept {
 	for (const VisRun &r : src) {
-		MdAppendRun(dst, r.text.c_str(), static_cast<int>(r.text.size()), r.style);
+		MdAppendRun(dst, r.text.c_str(), static_cast<int>(r.text.size()), r.style, r.url);
 	}
 }
 
@@ -2425,15 +2441,16 @@ static void MdWrapLine(const std::vector<VisRun> &runs, int maxW, bool isCode, s
 	struct MdChar {
 		WCHAR ch;
 		int style;
+		const std::wstring *url;
 	};
 	std::vector<MdChar> chars;
 	for (const VisRun &r : runs) {
-		for (WCHAR ch : r.text) chars.push_back(MdChar{ ch, r.style });
+		for (WCHAR ch : r.text) chars.push_back(MdChar{ ch, r.style, &r.url });
 	}
 
 	auto emitLine = [&](size_t from, size_t to) {
 		VisLine vl;
-		for (size_t k = from; k < to; ++k) MdAppendRun(vl.runs, &chars[k].ch, 1, chars[k].style);
+		for (size_t k = from; k < to; ++k) MdAppendRun(vl.runs, &chars[k].ch, 1, chars[k].style, *chars[k].url);
 		MdTrimRuns(vl.runs);
 		MdFinishLine(vl, isCode);
 		out.push_back(std::move(vl));
@@ -2530,7 +2547,7 @@ static void MdSplitCells(const MdLine &line, MdRow &cells) noexcept {
 				pushCell();
 				continue;
 			}
-			MdAppendRun(cur, &ch, 1, r.style);
+			MdAppendRun(cur, &ch, 1, r.style, r.url);
 		}
 	}
 	pushCell();
@@ -3386,6 +3403,38 @@ static bool HitTestAttach(int x, int y, size_t &index, bool &onClose) noexcept {
 	return false;
 }
 
+// True when (x, yClient) lands on an OSC 8 hyperlink run; `url` receives its target.
+static bool HitTestLinkAt(int x, int yClient, std::wstring &url) noexcept {
+	if (g_hwnd == nullptr) return false;
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	const int headerH = HeaderHeight();
+	const int compTop = ComposerTop(rc.bottom);
+	if (yClient < headerH || yClient >= compTop) return false;
+	const int cy = yClient - headerH + g_scrollY;
+	EnsureFonts();
+	for (int ei = static_cast<int>(g_entries.size()) - 1; ei >= 0; --ei) {
+		const Entry &e = g_entries[static_cast<size_t>(ei)];
+		if (e.hidden) continue;
+		if (cy < e.top || cy >= e.top + e.height) continue;
+		for (const VisLine &vl : e.vis) {
+			const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
+			if (cy < vl.y || cy >= vl.y + lh) continue;
+			int rx = vl.x;
+			for (const VisRun &run : vl.runs) {
+				rx += run.dx;
+				const int w = MdTextWidth(g_layoutDC, run.text.c_str(), static_cast<int>(run.text.size()), run.style);
+				if (x >= rx && x < rx + w && !run.url.empty()) {
+					url = run.url;
+					return true;
+				}
+				rx += w;
+			}
+		}
+	}
+	return false;
+}
+
 // True when (x, yClient) lands on an inline thumbnail; `path` receives its file.
 static bool HitTestImage(int x, int yClient, std::wstring &path) noexcept {
 	if (g_hwnd == nullptr) return false;
@@ -3946,6 +3995,13 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 				SetCursor(LoadCursorW(nullptr, IDC_HAND));
 				return TRUE;
 			}
+			if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+				std::wstring linkUrl;
+				if (HitTestLinkAt(pt.x, pt.y, linkUrl)) {
+					SetCursor(LoadCursorW(nullptr, IDC_HAND));
+					return TRUE;
+				}
+			}
 		}
 		break;
 
@@ -4079,6 +4135,13 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		const int compTop = ComposerTop(rc.bottom);
 		if (pt.y >= headerH && pt.y < compTop) {
 			SetFocus(hwnd);
+			if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+				std::wstring linkUrl;
+				if (HitTestLinkAt(pt.x, pt.y, linkUrl)) {
+					FollowLinkTarget(linkUrl);
+					return 0;
+				}
+			}
 			std::wstring imgPath;
 			if (HitTestImage(pt.x, pt.y, imgPath)) {
 				ImageViewerShow(g_hwndMain != nullptr ? g_hwndMain : hwnd, imgPath, FileNameOf(imgPath));

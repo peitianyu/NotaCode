@@ -149,6 +149,8 @@ struct TermIoMsg {
 	char data[1];
 };
 
+void NotaCodeOpenDocument(LPCWSTR path) noexcept;
+
 static HWND hwndTerm;
 static HWND gHwndMain;
 static HINSTANCE hTermInst;
@@ -1808,6 +1810,212 @@ static TermSession *TermHitCell(HWND hwnd, int x, int y, int &line, int &col) no
 	return nullptr;
 }
 
+// ------------------------------------------------------------------ clickable links
+static bool TermIsLinkChar(uint32_t ch) noexcept {
+	if (ch == 0) return true;	// trailing cell of a wide character
+	if (ch == L' ' || ch == L'\t') return false;
+	if (ch == L'"' || ch == L'\'' || ch == L'<' || ch == L'>' || ch == L'|') return false;
+	if (ch == L'(' || ch == L'[' || ch == L'{') return false;
+	return true;
+}
+
+static void TermAppendCellChar(std::wstring &out, uint32_t ch) noexcept {
+	if (ch == 0) return;
+	if (ch <= 0xFFFF) {
+		out.push_back(static_cast<WCHAR>(ch));
+	} else {
+		const uint32_t cp = ch - 0x10000;
+		out.push_back(static_cast<WCHAR>(0xD800 + (cp >> 10)));
+		out.push_back(static_cast<WCHAR>(0xDC00 + (cp & 0x3FF)));
+	}
+}
+
+static void TermTrimLinkPunct(std::wstring &t) noexcept {
+	while (!t.empty()) {
+		const WCHAR c = t.back();
+		if (c == L'.' || c == L',' || c == L';' || c == L':' || c == L'!' || c == L'?'
+			|| c == L')' || c == L']' || c == L'}' || c == L'>' || c == L'"' || c == L'\'') {
+			t.pop_back();
+		} else {
+			break;
+		}
+	}
+}
+
+static size_t TermFindNoCase(const std::wstring &text, const WCHAR *needle) noexcept {
+	const size_t nlen = wcslen(needle);
+	if (nlen == 0 || text.size() < nlen) return std::wstring::npos;
+	for (size_t i = 0; i + nlen <= text.size(); ++i) {
+		if (_wcsnicmp(text.c_str() + i, needle, nlen) == 0) return i;
+	}
+	return std::wstring::npos;
+}
+
+// Strip a trailing ":line" / ":line:col" location suffix from compiler-style paths.
+static std::wstring TermStripLocation(const std::wstring &path) noexcept {
+	std::wstring t = path;
+	for (int pass = 0; pass < 2; ++pass) {
+		const size_t pos = t.rfind(L':');
+		if (pos == std::wstring::npos || pos + 1 >= t.size()) break;
+		if (pos == 1 && iswalpha(t[0])) break;
+		bool digits = true;
+		for (size_t i = pos + 1; i < t.size(); ++i) {
+			if (t[i] < L'0' || t[i] > L'9') { digits = false; break; }
+		}
+		if (!digits) break;
+		t.resize(pos);
+	}
+	return t;
+}
+
+static bool TermResolveLocalPath(const TermSession *s, const std::wstring &token, std::wstring &full) noexcept {
+	std::wstring cands[2];
+	int count = 0;
+	cands[count++] = token;
+	const std::wstring stripped = TermStripLocation(token);
+	if (stripped != token && !stripped.empty()) cands[count++] = stripped;
+	std::wstring bases[2];
+	int baseCount = 0;
+	if (s != nullptr && s->startDir[0] != L'\0') bases[baseCount++] = s->startDir;
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && *ws != L'\0') {
+		const std::wstring w = ws;
+		if (baseCount == 0 || bases[0] != w) bases[baseCount++] = w;
+	}
+	for (int ci = 0; ci < count; ++ci) {
+		std::wstring c = cands[ci];
+		// WSL path seen inside the terminal: /mnt/<drive>/... -> <Drive>:\...
+		if (c.size() >= 7 && c.compare(0, 5, L"/mnt/") == 0 && iswalpha(c[5]) && c[6] == L'/') {
+			const WCHAR drive = static_cast<WCHAR>(towupper(c[5]));
+			c = std::wstring(1, drive) + L":\\" + c.substr(7);
+		}
+		for (size_t i = 0; i < c.size(); ++i) {
+			if (c[i] == L'/') c[i] = L'\\';
+		}
+		const bool absolute = (c.size() >= 3 && iswalpha(c[0]) && c[1] == L':' && c[2] == L'\\')
+			|| (c.size() >= 2 && c[0] == L'\\' && c[1] == L'\\');
+		if (absolute) {
+			WCHAR buf[MAX_PATH * 2];
+			const DWORD n = GetFullPathNameW(c.c_str(), COUNTOF(buf), buf, nullptr);
+			if (n > 0 && n < COUNTOF(buf) && GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) {
+				full = buf;
+				return true;
+			}
+		} else {
+			for (int bi = 0; bi < baseCount; ++bi) {
+				const std::wstring combined = bases[bi] + L"\\" + c;
+				WCHAR buf[MAX_PATH * 2];
+				const DWORD n = GetFullPathNameW(combined.c_str(), COUNTOF(buf), buf, nullptr);
+				if (n > 0 && n < COUNTOF(buf) && GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) {
+					full = buf;
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+// Finds the URL or local file path under a terminal cell.
+static bool TermFindLinkAt(TermSession *s, int line, int col, std::wstring &target, bool &isUrl) noexcept {
+	target.clear();
+	isUrl = false;
+	if (s == nullptr || s->cols <= 0) return false;
+	const TermCell *cells = TermLineCells(s, line);
+	if (cells == nullptr || col < 0 || col >= s->cols) return false;
+	if (!TermIsLinkChar(cells[col].ch)) return false;
+
+	int a = col, b = col;
+	while (a > 0 && TermIsLinkChar(cells[a - 1].ch)) --a;
+	while (b + 1 < s->cols && TermIsLinkChar(cells[b + 1].ch)) ++b;
+
+	struct Seg { int line, from, to; };
+	std::vector<Seg> segs;
+	segs.push_back(Seg{ line, a, b });
+	int guard = 0;
+	while (segs.front().from == 0 && guard < 4) {
+		const TermCell *prev = TermLineCells(s, segs.front().line - 1);
+		if (prev == nullptr || !TermIsLinkChar(prev[s->cols - 1].ch)) break;
+		int pe = s->cols - 1;
+		while (pe > 0 && TermIsLinkChar(prev[pe - 1].ch)) --pe;
+		segs.insert(segs.begin(), Seg{ segs.front().line - 1, pe, s->cols - 1 });
+		++guard;
+	}
+	guard = 0;
+	while (segs.back().to == s->cols - 1 && guard < 4) {
+		const TermCell *next = TermLineCells(s, segs.back().line + 1);
+		if (next == nullptr || !TermIsLinkChar(next[0].ch)) break;
+		int nb = 0;
+		while (nb + 1 < s->cols && TermIsLinkChar(next[nb + 1].ch)) ++nb;
+		segs.push_back(Seg{ segs.back().line + 1, 0, nb });
+		++guard;
+	}
+	std::wstring raw;
+	for (const Seg &seg : segs) {
+		const TermCell *row = TermLineCells(s, seg.line);
+		if (row == nullptr) continue;
+		for (int i = seg.from; i <= seg.to; ++i) TermAppendCellChar(raw, row[i].ch);
+	}
+
+	static const WCHAR *const schemes[] = { L"https://", L"http://", L"mailto:" };
+	for (const WCHAR *scheme : schemes) {
+		const size_t pos = TermFindNoCase(raw, scheme);
+		if (pos != std::wstring::npos) {
+			target = raw.substr(pos);
+			TermTrimLinkPunct(target);
+			if (target.size() > wcslen(scheme)) {
+				isUrl = true;
+				return true;
+			}
+			target.clear();
+		}
+	}
+
+	std::wstring tok = raw;
+	TermTrimLinkPunct(tok);
+	while (!tok.empty() && (tok.front() == L'(' || tok.front() == L'[' || tok.front() == L'{'
+		|| tok.front() == L'"' || tok.front() == L'\'' || tok.front() == L',' || tok.front() == L';')) {
+		tok.erase(tok.begin());
+	}
+	size_t start = 0;
+	for (size_t i = 0; i + 2 < tok.size(); ++i) {
+		if (iswalpha(tok[i]) && tok[i + 1] == L':' && (tok[i + 2] == L'\\' || tok[i + 2] == L'/')) {
+			start = i;
+			break;
+		}
+	}
+	if (start == 0) {
+		const size_t unc = tok.find(L"\\\\");
+		if (unc != std::wstring::npos && unc > 0) start = unc;
+	}
+	if (start > 0) tok = tok.substr(start);
+	if (tok.empty()) return false;
+	const bool hasSep = tok.find(L'\\') != std::wstring::npos || tok.find(L'/') != std::wstring::npos;
+	const bool hasDot = tok.find(L'.') != std::wstring::npos;
+	if (!hasSep && !hasDot) return false;
+	std::wstring resolved;
+	if (TermResolveLocalPath(s, tok, resolved)) {
+		target = resolved;
+		isUrl = false;
+		return true;
+	}
+	return false;
+}
+
+static void TermOpenLinkTarget(HWND hwnd, const std::wstring &target, bool isUrl) noexcept {
+	if (isUrl) {
+		ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		return;
+	}
+	const DWORD attrs = GetFileAttributesW(target.c_str());
+	if (attrs == INVALID_FILE_ATTRIBUTES) return;
+	if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+		ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	} else {
+		NotaCodeOpenDocument(target.c_str());
+	}
+}
+
 static void TermFindClose() noexcept {
 	gFindOpen = false;
 	TermFindClear();
@@ -2563,7 +2771,17 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 			if (splitIndex >= 0) {
 				SetCursor(LoadCursorW(nullptr, gSplits[static_cast<size_t>(splitIndex)].vertical ? IDC_SIZEWE : IDC_SIZENS));
 			} else {
-				SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+				bool hand = false;
+				if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+					int line = 0, col = 0;
+					TermSession *s = TermHitCell(hwnd, pt.x, pt.y, line, col);
+					std::wstring target;
+					bool isUrl = false;
+					if (s != nullptr && TermFindLinkAt(s, line, col, target, isUrl)) {
+						hand = true;
+					}
+				}
+				SetCursor(LoadCursorW(nullptr, hand ? IDC_HAND : IDC_IBEAM));
 			}
 			return TRUE;
 		}
@@ -2626,6 +2844,14 @@ static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM 
 				tab->activeSessionId = s->id;
 				TermSelClear();
 				TermFindClear();
+			}
+			if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+				std::wstring target;
+				bool isUrl = false;
+				if (TermFindLinkAt(s, line, col, target, isUrl)) {
+					TermOpenLinkTarget(hwnd, target, isUrl);
+					return 0;
+				}
 			}
 			const int dist = TermTotalLines(s) - line;
 			if ((GetKeyState(VK_SHIFT) & 0x8000) != 0 && gSelActive && gSelSessionId == s->id) {
