@@ -1801,8 +1801,7 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 		}
 		break;
 	case WM_CLOSE:
-		ShowWindow(hwnd, SW_HIDE);
-		g_visible = false;
+		DestroyWindow(hwnd);
 		return 0;
 	case WM_DESTROY:
 		if (g_measureDC != nullptr) {
@@ -1880,8 +1879,11 @@ void GitViewShow(HWND ownerMain) noexcept {
 }
 
 void GitViewHide() noexcept {
-	if (g_hwnd != nullptr && IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_HIDE);
 	g_visible = false;
+	if (g_hwnd != nullptr) {
+		HWND hwnd = g_hwnd;
+		DestroyWindow(hwnd);
+	}
 }
 
 bool GitViewIsShown() noexcept {
