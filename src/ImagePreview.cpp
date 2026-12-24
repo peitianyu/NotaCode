@@ -32,6 +32,7 @@ extern HWND hwndEdit;
 namespace {
 
 const WCHAR *const kPreviewClass = L"NP4ImagePreview";
+#define IDT_PREVIEW_ANIM 1
 
 HWND g_hwnd = nullptr;
 HWND g_hwndParent = nullptr;
@@ -39,6 +40,8 @@ std::wstring g_path;
 std::wstring g_type;		// upper-case extension without the dot, e.g. "PNG"
 int g_imgW = 0;
 int g_imgH = 0;
+int g_animCount = 0;
+int g_animFrame = 0;
 double g_zoom = 1.0;		// 1.0 = fit the editor area (large images shrink, small ones stay 100%)
 double g_panX = 0.0;
 double g_panY = 0.0;
@@ -133,12 +136,29 @@ RECT ImageRect(HWND hwnd) noexcept {
 void LoadImage() noexcept {
 	g_imgW = 0;
 	g_imgH = 0;
+	g_animCount = 0;
+	g_animFrame = 0;
 	if (g_path.empty()) return;
 	int w = 0, h = 0;
 	void *image = ImageLoadCached(g_path, &w, &h);
 	if (image != nullptr && w > 0 && h > 0) {
 		g_imgW = w;
 		g_imgH = h;
+		g_animCount = ImageAnimationFrameCount(image);
+		if (g_animCount > 1) {
+			ImageAnimationSelectFrame(image, 0);
+		}
+	}
+}
+
+void UpdateAnimationTimer(HWND hwnd) noexcept {
+	if (hwnd == nullptr) return;
+	void *image = g_path.empty() ? nullptr : ImageLoadCached(g_path, nullptr, nullptr);
+	if (g_visible && image != nullptr && g_animCount > 1) {
+		SetTimer(hwnd, IDT_PREVIEW_ANIM,
+			static_cast<UINT>(ImageAnimationFrameDelayMs(image)), nullptr);
+	} else {
+		KillTimer(hwnd, IDT_PREVIEW_ANIM);
 	}
 }
 
@@ -284,6 +304,23 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
+	case WM_TIMER:
+		if (wParam == IDT_PREVIEW_ANIM) {
+			if (!g_path.empty()) {
+				void *image = ImageLoadCached(g_path, nullptr, nullptr);
+				if (image != nullptr && g_animCount > 1) {
+					g_animFrame = (g_animFrame + 1) % g_animCount;
+					ImageAnimationSelectFrame(image, g_animFrame);
+					InvalidateRect(hwnd, nullptr, FALSE);
+					SetTimer(hwnd, IDT_PREVIEW_ANIM,
+						static_cast<UINT>(ImageAnimationFrameDelayMs(image)), nullptr);
+				} else {
+					KillTimer(hwnd, IDT_PREVIEW_ANIM);
+				}
+			}
+			return 0;
+		}
+		break;
 	case WM_SIZE:
 		ClampPan(hwnd);
 		InvalidateRect(hwnd, nullptr, FALSE);
@@ -419,6 +456,9 @@ void ImagePreviewInit(HWND hwndParent) noexcept {
 }
 
 void ImagePreviewDestroy() noexcept {
+	if (g_hwnd != nullptr) KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
+	g_animCount = 0;
+	g_animFrame = 0;
 	if (g_font != nullptr) {
 		DeleteObject(g_font);
 		g_font = nullptr;
@@ -462,10 +502,13 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 		if (g_visible) {
 			g_visible = false;
 			g_dragging = false;
+			KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
 			g_path.clear();
 			g_type.clear();
 			g_imgW = 0;
 			g_imgH = 0;
+			g_animCount = 0;
+			g_animFrame = 0;
 			ShowWindow(g_hwnd, SW_HIDE);
 			if (GetFocus() == g_hwnd && hwndEdit != nullptr) {
 				SetFocus(hwndEdit);
@@ -478,6 +521,7 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 		InvalidateRect(g_hwnd, nullptr, FALSE);
 		return;
 	}
+	KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
 	g_path = path;
 	g_type = TypeOfPath(g_path);
 	g_zoom = 1.0;
@@ -488,6 +532,7 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 	g_visible = true;
 	PositionOverEdit();
 	ShowWindow(g_hwnd, SW_SHOWNA);
+	UpdateAnimationTimer(g_hwnd);
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 	if (GetFocus() == hwndEdit) {
 		SetFocus(g_hwnd);
@@ -496,8 +541,10 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 
 void ImagePreviewReload() noexcept {
 	if (g_hwnd == nullptr || g_path.empty()) return;
+	KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
 	ImageCacheForget(g_path);
 	LoadImage();
+	UpdateAnimationTimer(g_hwnd);
 	ClampPan(g_hwnd);
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 }

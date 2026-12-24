@@ -18,6 +18,12 @@ void *ImageLoadCached(const std::wstring &path, int *width = nullptr, int *heigh
 // Draws a handle returned by ImageLoadCached() scaled into `dst`.
 void ImageDrawScaled(HDC dc, void *image, const RECT &dst) noexcept;
 
+// Animated images (GIF): frame count (1 for static images), current-frame delay
+// in milliseconds, and switching the cached image's active frame.
+int  ImageAnimationFrameCount(void *image) noexcept;
+int  ImageAnimationFrameDelayMs(void *image) noexcept;
+void ImageAnimationSelectFrame(void *image, int frame) noexcept;
+
 // Encodes a CF_DIB clipboard block (BITMAPINFOHEADER + pixel data) to a PNG
 // file. Returns false on failure.
 bool ImageWriteDibAsPng(const void *dib, size_t dibSize, const std::wstring &path) noexcept;

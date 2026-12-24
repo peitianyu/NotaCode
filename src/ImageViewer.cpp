@@ -19,6 +19,7 @@
 #include <uxtheme.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "config.h"
@@ -61,6 +62,13 @@ struct GdiplusCodecInfo {
 	const BYTE *sigMask;
 };
 
+struct GdiplusPropertyItemCompat {
+	ULONG id;
+	ULONG length;
+	WORD type;
+	void *value;
+};
+
 struct GdiplusApi {
 	HMODULE mod = nullptr;
 	GpToken token = 0;
@@ -80,6 +88,12 @@ struct GdiplusApi {
 	GpStatus (WINAPI *setInterpolationMode)(void *, INT) = nullptr;
 	GpStatus (WINAPI *setPixelOffsetMode)(void *, INT) = nullptr;
 	GpStatus (WINAPI *drawImageRectI)(void *, void *, INT, INT, INT, INT) = nullptr;
+	GpStatus (WINAPI *getFrameDimensionsCount)(void *, UINT *) = nullptr;
+	GpStatus (WINAPI *getFrameDimensionsList)(void *, GUID *, UINT) = nullptr;
+	GpStatus (WINAPI *getFrameCount)(void *, const GUID *, UINT *) = nullptr;
+	GpStatus (WINAPI *selectActiveFrame)(void *, const GUID *, UINT) = nullptr;
+	GpStatus (WINAPI *getPropertyItemSize)(void *, ULONG, UINT *) = nullptr;
+	GpStatus (WINAPI *getPropertyItem)(void *, ULONG, UINT, void *) = nullptr;
 	GpStatus (WINAPI *getImageEncodersSize)(UINT *, UINT *) = nullptr;
 	GpStatus (WINAPI *getImageEncoders)(UINT, UINT, void *) = nullptr;
 	GpStatus (WINAPI *saveImageToFile)(void *, const WCHAR *, const void *, const void *) = nullptr;
@@ -103,6 +117,12 @@ struct GdiplusApi {
 		setInterpolationMode = reinterpret_cast<decltype(setInterpolationMode)>(GetProcAddress(mod, "GdipSetInterpolationMode"));
 		setPixelOffsetMode = reinterpret_cast<decltype(setPixelOffsetMode)>(GetProcAddress(mod, "GdipSetPixelOffsetMode"));
 		drawImageRectI = reinterpret_cast<decltype(drawImageRectI)>(GetProcAddress(mod, "GdipDrawImageRectI"));
+		getFrameDimensionsCount = reinterpret_cast<decltype(getFrameDimensionsCount)>(GetProcAddress(mod, "GdipImageGetFrameDimensionsCount"));
+		getFrameDimensionsList = reinterpret_cast<decltype(getFrameDimensionsList)>(GetProcAddress(mod, "GdipImageGetFrameDimensionsList"));
+		getFrameCount = reinterpret_cast<decltype(getFrameCount)>(GetProcAddress(mod, "GdipImageGetFrameCount"));
+		selectActiveFrame = reinterpret_cast<decltype(selectActiveFrame)>(GetProcAddress(mod, "GdipImageSelectActiveFrame"));
+		getPropertyItemSize = reinterpret_cast<decltype(getPropertyItemSize)>(GetProcAddress(mod, "GdipGetPropertyItemSize"));
+		getPropertyItem = reinterpret_cast<decltype(getPropertyItem)>(GetProcAddress(mod, "GdipGetPropertyItem"));
 		getImageEncodersSize = reinterpret_cast<decltype(getImageEncodersSize)>(GetProcAddress(mod, "GdipGetImageEncodersSize"));
 		getImageEncoders = reinterpret_cast<decltype(getImageEncoders)>(GetProcAddress(mod, "GdipGetImageEncoders"));
 		saveImageToFile = reinterpret_cast<decltype(saveImageToFile)>(GetProcAddress(mod, "GdipSaveImageToFile"));
@@ -141,11 +161,17 @@ constexpr int kPixelFormat32bppARGB = 0x0026200A;	// PixelFormat32bppARGB (gdipl
 // decoded-image cache
 //----------------------------------------------------------------------
 
+const GUID kFrameDimensionTime = { 0x6aedbd6d, 0x3fb5, 0x418a, { 0x83, 0xa6, 0x7f, 0x45, 0x22, 0x9d, 0xc8, 0x72 } };
+
 struct CachedImage {
 	std::wstring path;
 	void *bitmap = nullptr;
 	int width = 0;
 	int height = 0;
+	bool animated = false;
+	int frameCount = 0;
+	int activeFrame = 0;
+	std::vector<UINT> frameDelays;	// 100ths of a second per frame (GIF PropertyTagFrameDelay)
 };
 
 std::vector<CachedImage> g_cache;
@@ -190,6 +216,7 @@ bool SaveBitmapAsPng(void *bitmap, const std::wstring &path) noexcept {
 //----------------------------------------------------------------------
 
 const WCHAR *const kViewerClass = L"NP4ImageViewer";
+#define IDT_VIEWER_ANIM 1
 
 struct ViewerState {
 	HWND hwnd = nullptr;
@@ -210,6 +237,8 @@ struct ViewerState {
 	RECT rcClose = { 0, 0, 0, 0 };
 	RECT rcArea = { 0, 0, 0, 0 };
 	bool closeHot = false;
+	int animFrame = 0;
+	int animCount = 0;
 };
 
 ViewerState g_viewer;
@@ -437,6 +466,19 @@ void ViewerUpdateCursor() noexcept {
 	}
 }
 
+void ViewerStartAnimation() noexcept {
+	if (g_viewer.hwnd == nullptr) return;
+	g_viewer.animCount = g_viewer.image != nullptr ? ImageAnimationFrameCount(g_viewer.image) : 0;
+	g_viewer.animFrame = 0;
+	if (g_viewer.image != nullptr && g_viewer.animCount > 1) {
+		ImageAnimationSelectFrame(g_viewer.image, 0);
+		SetTimer(g_viewer.hwnd, IDT_VIEWER_ANIM,
+			static_cast<UINT>(ImageAnimationFrameDelayMs(g_viewer.image)), nullptr);
+	} else {
+		KillTimer(g_viewer.hwnd, IDT_VIEWER_ANIM);
+	}
+}
+
 LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	switch (umsg) {
 	case WM_CREATE: {
@@ -551,10 +593,25 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPara
 			return 0;
 		}
 		break;
+	case WM_TIMER:
+		if (wParam == IDT_VIEWER_ANIM) {
+			if (g_viewer.image != nullptr && g_viewer.animCount > 1) {
+				g_viewer.animFrame = (g_viewer.animFrame + 1) % g_viewer.animCount;
+				ImageAnimationSelectFrame(g_viewer.image, g_viewer.animFrame);
+				InvalidateRect(hwnd, nullptr, FALSE);
+				SetTimer(hwnd, IDT_VIEWER_ANIM,
+					static_cast<UINT>(ImageAnimationFrameDelayMs(g_viewer.image)), nullptr);
+			} else {
+				KillTimer(hwnd, IDT_VIEWER_ANIM);
+			}
+			return 0;
+		}
+		break;
 	case WM_CLOSE:
 		DestroyWindow(hwnd);
 		return 0;
 	case WM_DESTROY:
+		KillTimer(hwnd, IDT_VIEWER_ANIM);
 		if (g_viewer.titleFont != nullptr) {
 			DeleteObject(g_viewer.titleFont);
 			g_viewer.titleFont = nullptr;
@@ -597,6 +654,43 @@ void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcep
 			entry.bitmap = bitmap;
 			entry.width = static_cast<int>(w);
 			entry.height = static_cast<int>(h);
+			// animated GIF: time frame dimension + per-frame delay property
+			if (g_gdip.getFrameDimensionsCount && g_gdip.getFrameDimensionsList
+				&& g_gdip.getFrameCount && g_gdip.selectActiveFrame) {
+				UINT dimCount = 0;
+				if (g_gdip.getFrameDimensionsCount(bitmap, &dimCount) == 0 && dimCount > 0) {
+					std::vector<GUID> dims(dimCount);
+					if (g_gdip.getFrameDimensionsList(bitmap, dims.data(), dimCount) == 0) {
+						for (UINT i = 0; i < dimCount; ++i) {
+							if (memcmp(&dims[i], &kFrameDimensionTime, sizeof(GUID)) != 0) continue;
+							UINT frames = 0;
+							if (g_gdip.getFrameCount(bitmap, &dims[i], &frames) == 0 && frames > 1) {
+								entry.animated = true;
+								entry.frameCount = static_cast<int>(frames);
+								entry.frameDelays.assign(frames, 10);
+								if (g_gdip.getPropertyItemSize && g_gdip.getPropertyItem) {
+									UINT propSize = 0;
+									if (g_gdip.getPropertyItemSize(bitmap, 0x5100, &propSize) == 0 && propSize > 0) {
+										std::vector<BYTE> buf(propSize);
+										if (g_gdip.getPropertyItem(bitmap, 0x5100, propSize, buf.data()) == 0) {
+											const GdiplusPropertyItemCompat *item = reinterpret_cast<const GdiplusPropertyItemCompat *>(buf.data());
+											if (item->value != nullptr && item->length >= sizeof(ULONG)) {
+												const ULONG *vals = static_cast<const ULONG *>(item->value);
+												const size_t n = item->length / sizeof(ULONG);
+												for (size_t k = 0; k < frames && k < n; ++k) {
+													entry.frameDelays[k] = vals[k];
+												}
+											}
+										}
+									}
+								}
+								g_gdip.selectActiveFrame(bitmap, &kFrameDimensionTime, 0);
+							}
+							break;
+						}
+					}
+				}
+			}
 		}
 	}
 	g_cache.push_back(entry);
@@ -604,6 +698,46 @@ void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcep
 	if (width != nullptr) *width = stored.width;
 	if (height != nullptr) *height = stored.height;
 	return stored.bitmap;
+}
+
+int ImageAnimationFrameCount(void *image) noexcept {
+	if (image == nullptr) return 0;
+	for (const CachedImage &c : g_cache) {
+		if (c.bitmap == image) {
+			return c.animated ? c.frameCount : 1;
+		}
+	}
+	return 0;
+}
+
+int ImageAnimationFrameDelayMs(void *image) noexcept {
+	if (image == nullptr) return 100;
+	for (const CachedImage &c : g_cache) {
+		if (c.bitmap != image) continue;
+		if (!c.animated || c.frameCount <= 1) return 100;
+		UINT delay = 10;
+		if (c.activeFrame >= 0 && c.activeFrame < static_cast<int>(c.frameDelays.size())) {
+			delay = c.frameDelays[static_cast<size_t>(c.activeFrame)];
+		}
+		if (delay <= 1) return 100;
+		const int ms = static_cast<int>(delay) * 10;
+		return std::clamp(ms, 20, 1000);
+	}
+	return 100;
+}
+
+void ImageAnimationSelectFrame(void *image, int frame) noexcept {
+	if (image == nullptr || !g_gdip.ready || g_gdip.selectActiveFrame == nullptr) return;
+	for (CachedImage &c : g_cache) {
+		if (c.bitmap != image) continue;
+		if (!c.animated || c.frameCount <= 1) return;
+		if (frame < 0) frame = 0;
+		frame %= c.frameCount;
+		if (g_gdip.selectActiveFrame(image, &kFrameDimensionTime, static_cast<UINT>(frame)) == 0) {
+			c.activeFrame = frame;
+		}
+		return;
+	}
 }
 
 void ImageDrawScaled(HDC dc, void *image, const RECT &dst) noexcept {
@@ -701,6 +835,7 @@ void ImageViewerShow(HWND owner, const std::wstring &path, const std::wstring &t
 		SetWindowTextW(g_viewer.hwnd, caption.c_str());
 		ViewerUpdateRects();
 		ViewerClampPan();
+		ViewerStartAnimation();
 		InvalidateRect(g_viewer.hwnd, nullptr, FALSE);
 		if (!IsWindowVisible(g_viewer.hwnd)) ShowWindow(g_viewer.hwnd, SW_SHOW);
 		SetForegroundWindow(g_viewer.hwnd);
@@ -762,6 +897,7 @@ void ImageViewerShow(HWND owner, const std::wstring &path, const std::wstring &t
 		g_viewer = ViewerState();
 		return;
 	}
+	ViewerStartAnimation();
 	ShowWindow(hwnd, SW_SHOW);
 	UpdateWindow(hwnd);
 	SetForegroundWindow(hwnd);
