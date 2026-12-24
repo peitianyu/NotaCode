@@ -38,6 +38,7 @@
 #define AGENT_CLASS_NAME	L"NP4AgentPanel"
 #define IDC_AGENT_EDIT		0x7B00
 #define IDT_AGENT_POLL		1
+#define IDT_AGENT_RESIZE	2
 #define WM_AGENT_WAKE		(WM_APP + 0x51)
 
 #ifdef _MSC_VER
@@ -334,7 +335,13 @@ static HBRUSH g_brEdit = nullptr;
 static bool g_brEditDark = false;
 
 static bool g_needLayout = true;
+static bool g_resizePending = false;
+static int g_lastBusyDots = -1;
 static int g_lastContentW = -1;
+static HDC g_paintDC = nullptr;
+static HBITMAP g_paintBmp = nullptr;
+static int g_paintW = 0;
+static int g_paintH = 0;
 static int g_viewH = 0;
 static int g_editH = 40;
 static bool g_editHasText = false;
@@ -1272,8 +1279,8 @@ static void HandleEvent(hax_event &ev) noexcept {
 	}
 }
 
-static void DrainEvents() noexcept {
-	if (!g_inited || g_hax.poll == nullptr) return;
+static bool DrainEvents() noexcept {
+	if (!g_inited || g_hax.poll == nullptr) return false;
 	hax_event ev;
 	bool changed = false;
 	while (g_hax.poll(&ev)) {
@@ -1285,8 +1292,10 @@ static void DrainEvents() noexcept {
 		UpdateSessionPath();
 		RefreshModelLabel();
 		g_needLayout = true;
-		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		// While the agent is running, WM_TIMER (80 ms) coalesces repaints.
+		if (!g_busy && g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
 	}
+	return changed;
 }
 
 //----------------------------------------------------------------------
@@ -2961,112 +2970,115 @@ static void RebuildLayout() noexcept {
 			e.imageBoxes.clear();
 			continue;
 		}
-		e.top = y;
-		if (e.dirty) {
+		const bool rebuild = e.dirty;
+		if (rebuild) {
 			BuildVis(e, contentW);
 			e.dirty = false;
+			// Lines and image boxes are stored relative to the entry top so that
+			// unchanged entries only need their top updated when scrolling/streaming.
+			if (e.kind == K_User) {
+				int textW = 0;
+				const HGDIOBJ oldFont = SelectObject(g_layoutDC, g_fonts.ui);
+				for (const VisLine &vl : e.vis) {
+					SIZE sz;
+					GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), static_cast<int>(vl.text.size()), &sz);
+					if (sz.cx > textW) textW = sz.cx;
+				}
+				SelectObject(g_layoutDC, oldFont);
+				// inline thumbnails (pasted images); they may be wider than the 88% text cap
+				struct Thumb { int w, h; };
+				std::vector<Thumb> thumbs;
+				int maxImgW = 0;
+				int imagesH = 0;
+				const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
+				const int imgMaxH = NcScale(200);
+				for (const std::wstring &imgPath : e.images) {
+					Thumb t = { 0, 0 };
+					ThumbSize(imgPath, imgMaxW, imgMaxH, t.w, t.h);
+					if (!thumbs.empty()) imagesH += NcScale(6);
+					thumbs.push_back(t);
+					if (t.w > maxImgW) maxImgW = t.w;
+					imagesH += t.h;
+				}
+				int lineCount = static_cast<int>(e.vis.size());
+				if (lineCount == 0 && thumbs.empty()) lineCount = 1;
+				const int textH = lineCount * g_fonts.hUI;
+				const int gap = (textH > 0 && !thumbs.empty()) ? NcScale(6) : 0;
+				const int bubbleW = clamp(std::max(textW, maxImgW) + NcScale(24), NcScale(40), contentW);
+				const int bubbleH = textH + gap + imagesH + NcScale(16);
+				e.bubble.left = w - margin - bubbleW;
+				e.bubble.top = 0;
+				e.bubble.right = w - margin;
+				e.bubble.bottom = bubbleH;
+				for (size_t i = 0; i < e.vis.size(); ++i) {
+					VisLine &vl = e.vis[i];
+					vl.x = e.bubble.left + NcScale(12);
+					vl.y = NcScale(8) + static_cast<int>(i) * g_fonts.hUI;
+					vl.w = bubbleW - NcScale(24);
+					vl.h = g_fonts.hUI;
+				}
+				e.imageBoxes.clear();
+				int iy = NcScale(8) + textH + gap;
+				for (size_t i = 0; i < thumbs.size(); ++i) {
+					VisImage box;
+					box.index = static_cast<int>(i);
+					box.x = e.bubble.left + NcScale(12);
+					box.y = iy;
+					box.w = thumbs[i].w;
+					box.h = thumbs[i].h;
+					e.imageBoxes.push_back(box);
+					iy += thumbs[i].h + NcScale(6);
+				}
+				e.height = bubbleH;
+			} else if (e.kind == K_Tool) {
+				const int headH = NcScale(30);
+				int cur = headH;
+				// tool-result images (screenshots read by the agent) stay visible
+				// even when the card is collapsed: they are the card's result
+				e.imageBoxes.clear();
+				const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
+				const int imgMaxH = NcScale(240);
+				for (size_t i = 0; i < e.images.size(); ++i) {
+					int tw = 0, th = 0;
+					ThumbSize(e.images[i], imgMaxW, imgMaxH, tw, th);
+					VisImage box;
+					box.index = static_cast<int>(i);
+					box.x = margin + NcScale(10);
+					box.y = cur;
+					box.w = tw;
+					box.h = th;
+					e.imageBoxes.push_back(box);
+					cur += th + NcScale(8);
+				}
+				for (VisLine &vl : e.vis) {
+					int lh = g_fonts.hUI;
+					FontForStyle(g_fonts, vl.style, &lh);
+					if (vl.style == ST_CODE_PAD) lh = NcScale(4);
+					vl.x = margin + NcScale(10);
+					vl.y = cur;
+					vl.w = contentW - NcScale(20);
+					vl.h = lh;
+					cur += lh;
+				}
+				e.height = cur + ((e.expanded || !e.images.empty()) ? NcScale(8) : 0);
+			} else {
+				int cur = 0;
+				for (VisLine &vl : e.vis) {
+					int lh = g_fonts.hUI;
+					FontForStyle(g_fonts, vl.style, &lh);
+					if (vl.style == ST_CODE_PAD) lh = NcScale(5);
+					if (vl.style == ST_TABLE_RULE) lh = NcScale(9);
+					vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? NcScale(8) : 0);
+					vl.y = cur;
+					vl.w = contentW - NcScale(8);
+					vl.h = lh;
+					cur += lh;
+				}
+				e.height = cur;
+				if (e.height <= 0) e.height = NcScale(6);
+			}
 		}
-		if (e.kind == K_User) {
-			int textW = 0;
-			const HGDIOBJ oldFont = SelectObject(g_layoutDC, g_fonts.ui);
-			for (const VisLine &vl : e.vis) {
-				SIZE sz;
-				GetTextExtentPoint32W(g_layoutDC, vl.text.c_str(), static_cast<int>(vl.text.size()), &sz);
-				if (sz.cx > textW) textW = sz.cx;
-			}
-			SelectObject(g_layoutDC, oldFont);
-			// inline thumbnails (pasted images); they may be wider than the 88% text cap
-			struct Thumb { int w, h; };
-			std::vector<Thumb> thumbs;
-			int maxImgW = 0;
-			int imagesH = 0;
-			const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
-			const int imgMaxH = NcScale(200);
-			for (const std::wstring &imgPath : e.images) {
-				Thumb t = { 0, 0 };
-				ThumbSize(imgPath, imgMaxW, imgMaxH, t.w, t.h);
-				if (!thumbs.empty()) imagesH += NcScale(6);
-				thumbs.push_back(t);
-				if (t.w > maxImgW) maxImgW = t.w;
-				imagesH += t.h;
-			}
-			int lineCount = static_cast<int>(e.vis.size());
-			if (lineCount == 0 && thumbs.empty()) lineCount = 1;
-			const int textH = lineCount * g_fonts.hUI;
-			const int gap = (textH > 0 && !thumbs.empty()) ? NcScale(6) : 0;
-			const int bubbleW = clamp(std::max(textW, maxImgW) + NcScale(24), NcScale(40), contentW);
-			const int bubbleH = textH + gap + imagesH + NcScale(16);
-			e.bubble.left = w - margin - bubbleW;
-			e.bubble.top = y;
-			e.bubble.right = w - margin;
-			e.bubble.bottom = y + bubbleH;
-			for (size_t i = 0; i < e.vis.size(); ++i) {
-				VisLine &vl = e.vis[i];
-				vl.x = e.bubble.left + NcScale(12);
-				vl.y = y + NcScale(8) + static_cast<int>(i) * g_fonts.hUI;
-				vl.w = bubbleW - NcScale(24);
-				vl.h = g_fonts.hUI;
-			}
-			e.imageBoxes.clear();
-			int iy = y + NcScale(8) + textH + gap;
-			for (size_t i = 0; i < thumbs.size(); ++i) {
-				VisImage box;
-				box.index = static_cast<int>(i);
-				box.x = e.bubble.left + NcScale(12);
-				box.y = iy;
-				box.w = thumbs[i].w;
-				box.h = thumbs[i].h;
-				e.imageBoxes.push_back(box);
-				iy += thumbs[i].h + NcScale(6);
-			}
-			e.height = bubbleH;
-		} else if (e.kind == K_Tool) {
-			const int headH = NcScale(30);
-			int cur = y + headH;
-			// tool-result images (screenshots read by the agent) stay visible
-			// even when the card is collapsed: they are the card's result
-			e.imageBoxes.clear();
-			const int imgMaxW = std::max(contentW - NcScale(24), NcScale(64));
-			const int imgMaxH = NcScale(240);
-			for (size_t i = 0; i < e.images.size(); ++i) {
-				int tw = 0, th = 0;
-				ThumbSize(e.images[i], imgMaxW, imgMaxH, tw, th);
-				VisImage box;
-				box.index = static_cast<int>(i);
-				box.x = margin + NcScale(10);
-				box.y = cur;
-				box.w = tw;
-				box.h = th;
-				e.imageBoxes.push_back(box);
-				cur += th + NcScale(8);
-			}
-			for (VisLine &vl : e.vis) {
-				int lh = g_fonts.hUI;
-				FontForStyle(g_fonts, vl.style, &lh);
-				if (vl.style == ST_CODE_PAD) lh = NcScale(4);
-				vl.x = margin + NcScale(10);
-				vl.y = cur;
-				vl.w = contentW - NcScale(20);
-				vl.h = lh;
-				cur += lh;
-			}
-			e.height = (cur - y) + ((e.expanded || !e.images.empty()) ? NcScale(8) : 0);
-		} else {
-			int cur = y;
-			for (VisLine &vl : e.vis) {
-				int lh = g_fonts.hUI;
-				FontForStyle(g_fonts, vl.style, &lh);
-				if (vl.style == ST_CODE_PAD) lh = NcScale(5);
-				if (vl.style == ST_TABLE_RULE) lh = NcScale(9);
-				vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? NcScale(8) : 0);
-				vl.y = cur;
-				vl.w = contentW - NcScale(8);
-				vl.h = lh;
-				cur += lh;
-			}
-			e.height = cur - y;
-			if (e.height <= 0) e.height = NcScale(6);
-		}
+		e.top = y;
 		y += e.height + NcScale(8);
 	}
 
@@ -3360,8 +3372,9 @@ static bool HitTestText(int x, int yClient, SelPos &out) noexcept {
 			for (int li = 0; li < static_cast<int>(e.vis.size()); ++li) {
 				const VisLine &vl = e.vis[static_cast<size_t>(li)];
 				const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
-				if (cy >= vl.y && cy < vl.y + lh) { bestLine = li; bestDist = 0; break; }
-				const int dist = cy < vl.y ? vl.y - cy : cy - (vl.y + lh);
+				const int ly = e.top + vl.y;
+			if (cy >= ly && cy < ly + lh) { bestLine = li; bestDist = 0; break; }
+				const int dist = cy < ly ? ly - cy : cy - (ly + lh);
 				if (dist < bestDist) { bestDist = dist; bestLine = li; }
 			}
 			const VisLine &vl = e.vis[static_cast<size_t>(bestLine)];
@@ -3447,7 +3460,8 @@ static bool HitTestLinkAt(int x, int yClient, std::wstring &url) noexcept {
 		if (cy < e.top || cy >= e.top + e.height) continue;
 		for (const VisLine &vl : e.vis) {
 			const int lh = vl.h > 0 ? vl.h : g_fonts.hUI;
-			if (cy < vl.y || cy >= vl.y + lh) continue;
+			const int ly = e.top + vl.y;
+			if (cy < ly || cy >= ly + lh) continue;
 			int rx = vl.x;
 			for (const VisRun &run : vl.runs) {
 				rx += run.dx;
@@ -3475,7 +3489,8 @@ static bool HitTestImage(int x, int yClient, std::wstring &path) noexcept {
 	for (int ei = static_cast<int>(g_entries.size()) - 1; ei >= 0; --ei) {
 		const Entry &e = g_entries[static_cast<size_t>(ei)];
 		for (const VisImage &box : e.imageBoxes) {
-			if (x >= box.x && x < box.x + box.w && cy >= box.y && cy < box.y + box.h
+			const int by = e.top + box.y;
+			if (x >= box.x && x < box.x + box.w && cy >= by && cy < by + box.h
 				&& box.index >= 0 && box.index < static_cast<int>(e.images.size())) {
 				path = e.images[static_cast<size_t>(box.index)];
 				return true;
@@ -3557,9 +3572,26 @@ static void DrawRichLine(HDC dc, const VisLine &vl, const Palette &pal, const RE
 	}
 }
 
+static HDC EnsurePaintBuffer(HDC hdc, int w, int h) noexcept {
+	if (w <= 0 || h <= 0) return nullptr;
+	if (g_paintDC == nullptr) {
+		g_paintDC = CreateCompatibleDC(hdc);
+		if (g_paintDC == nullptr) return nullptr;
+	}
+	if (g_paintBmp == nullptr || g_paintW != w || g_paintH != h) {
+		HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+		if (bmp == nullptr) return nullptr;
+		if (g_paintBmp != nullptr) DeleteObject(g_paintBmp);
+		g_paintBmp = bmp;
+		g_paintW = w;
+		g_paintH = h;
+	}
+	return g_paintDC;
+}
+
 static void PaintAgent(HDC hdc) noexcept {
 	EnsureFonts();
-	if (g_needLayout) {
+	if (g_needLayout && !g_resizePending) {
 		RebuildLayout();
 		g_needLayout = false;
 	}
@@ -3569,9 +3601,9 @@ static void PaintAgent(HDC hdc) noexcept {
 	const int h = rc.bottom;
 	const Palette pal = GetPalette();
 
-	HDC mem = CreateCompatibleDC(hdc);
-	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-	const HGDIOBJ oldBitmap = SelectObject(mem, bmp);
+	HDC mem = EnsurePaintBuffer(hdc, w, h);
+	if (mem == nullptr) return;
+	const HGDIOBJ oldBitmap = SelectObject(mem, g_paintBmp);
 
 	const HBRUSH brBg = CreateSolidBrush(pal.bg);
 	FillRect(mem, &rc, brBg);
@@ -3669,19 +3701,20 @@ static void PaintAgent(HDC hdc) noexcept {
 		const int bottom = top + e.height;
 		if (bottom < headerH - 2 || top > compTop + 2) continue;
 
+		const int entryOy = oy + e.top;
 		if (e.kind == K_User) {
 			RECT br = e.bubble;
-			OffsetRect(&br, 0, oy);
+			OffsetRect(&br, 0, entryOy);
 			FillRoundRect(mem, br, NcScale(10), pal.bubbleBg, pal.bubbleBg, false);
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
-				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, entryOy, selColor);
 				DrawLineText(mem, FontForStyle(g_fonts, ST_BODY), pal.bubbleText, view,
-					vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
+					vl.x, entryOy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 			for (const VisImage &box : e.imageBoxes) {
 				if (box.index < 0 || box.index >= static_cast<int>(e.images.size())) continue;
-				RECT ir = { box.x, oy + box.y, box.x + box.w, oy + box.y + box.h };
+				RECT ir = { box.x, entryOy + box.y, box.x + box.w, entryOy + box.y + box.h };
 				DrawThumbnail(mem, e.images[static_cast<size_t>(box.index)], ir, pal, true);
 			}
 		} else if (e.kind == K_Tool) {
@@ -3708,26 +3741,26 @@ static void PaintAgent(HDC hdc) noexcept {
 			// inline screenshots / images returned by the tool
 			for (const VisImage &box : e.imageBoxes) {
 				if (box.index < 0 || box.index >= static_cast<int>(e.images.size())) continue;
-				RECT ir = { box.x, oy + box.y, box.x + box.w, oy + box.y + box.h };
+				RECT ir = { box.x, entryOy + box.y, box.x + box.w, entryOy + box.y + box.h };
 				DrawThumbnail(mem, e.images[static_cast<size_t>(box.index)], ir, pal, true);
 			}
 			// expanded details
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_CODE_PAD) continue;
-				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, entryOy, selColor);
 				COLORREF col = pal.text;
 				if (vl.style == ST_TOOLOUT || vl.style == ST_DIFF_META) col = pal.muted;
 				else if (vl.style == ST_DIFF_ADD) col = pal.success;
 				else if (vl.style == ST_DIFF_DEL) col = pal.error;
 				else if (vl.style == ST_DIFF_HUNK) col = pal.accent;
-				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
+				DrawLineText(mem, FontForStyle(g_fonts, vl.style), col, view, vl.x, entryOy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		} else {
 			for (size_t li = 0; li < e.vis.size(); ++li) {
 				const VisLine &vl = e.vis[li];
 				if (vl.style == ST_TABLE_RULE) {
-					const int ry = oy + vl.y + vl.h / 2;
+					const int ry = entryOy + vl.y + vl.h / 2;
 					RECT lr = { NcScale(14), ry, w - NcScale(14), ry + 1 };
 					const HBRUSH brRule = CreateSolidBrush(pal.border);
 					FillRect(mem, &lr, brRule);
@@ -3735,29 +3768,29 @@ static void PaintAgent(HDC hdc) noexcept {
 					continue;
 				}
 				if (vl.tableBg != 0) {
-					RECT br = { vl.x, oy + vl.y, vl.x + vl.w, oy + vl.y + vl.h };
+					RECT br = { vl.x, entryOy + vl.y, vl.x + vl.w, entryOy + vl.y + vl.h };
 					const HBRUSH brRowBg = CreateSolidBrush(vl.tableBg == 1 ? pal.tableHeaderBg : pal.tableAltBg);
 					FillRect(mem, &br, brRowBg);
 					DeleteObject(brRowBg);
 				}
 				if (vl.style == ST_CODE || vl.style == ST_CODE_PAD) {
-					RECT cr = { NcScale(10), oy + vl.y, w - NcScale(10), oy + vl.y + vl.h };
+					RECT cr = { NcScale(10), entryOy + vl.y, w - NcScale(10), entryOy + vl.y + vl.h };
 					const HBRUSH brCode = CreateSolidBrush(pal.codeBg);
 					FillRect(mem, &cr, brCode);
 					DeleteObject(brCode);
 				}
 				if (vl.text.empty()) continue;
 				if (!vl.runs.empty()) {
-					DrawRichLine(mem, vl, pal, view, oy, ei, static_cast<int>(li), selColor);
+					DrawRichLine(mem, vl, pal, view, entryOy, ei, static_cast<int>(li), selColor);
 					continue;
 				}
-				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, oy, selColor);
+				DrawSelectionForLine(mem, ei, static_cast<int>(li), vl, entryOy, selColor);
 				HFONT font = FontForStyle(g_fonts, vl.style);
 				COLORREF color = pal.text;
 				if (vl.style == ST_MUTED) color = pal.muted;
 				else if (vl.style == ST_ERROR) color = pal.error;
 				else if (vl.style == ST_CODE || vl.style == ST_TOOLOUT) color = pal.codeText;
-				DrawLineText(mem, font, color, view, vl.x, oy + vl.y, vl.text, DT_END_ELLIPSIS);
+				DrawLineText(mem, font, color, view, vl.x, entryOy + vl.y, vl.text, DT_END_ELLIPSIS);
 			}
 		}
 	}
@@ -3825,8 +3858,8 @@ static void PaintAgent(HDC hdc) noexcept {
 
 	BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
 	SelectObject(mem, oldBitmap);
-	DeleteObject(bmp);
-	DeleteDC(mem);
+
+
 }
 
 //----------------------------------------------------------------------
@@ -4005,6 +4038,13 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		AdjustEditHeight();
 		PositionEdit();
 		g_needLayout = true;
+		const int contentW = clamp(static_cast<int>(rc.right) - 2 * NcScale(14), 80, 4000);
+		if (g_lastContentW >= 0 && contentW != g_lastContentW) {
+			// splitter drags produce a WM_SIZE per pixel: defer the expensive
+			// full width re-layout until resizing pauses
+			g_resizePending = true;
+			SetTimer(hwnd, IDT_AGENT_RESIZE, 90, nullptr);
+		}
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	}
@@ -4075,20 +4115,41 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 	case WM_COMMAND:
 		if (LOWORD(wParam) == IDC_AGENT_EDIT && HIWORD(wParam) == EN_CHANGE) {
 			const int oldH = g_editH;
+			const bool hadText = g_editHasText;
 			AdjustEditHeight();
 			if (oldH != g_editH) {
 				PositionEdit();
+				g_needLayout = true;
+				InvalidateRect(hwnd, nullptr, FALSE);
+			} else {
+				SyncEditPlaceholder();
+				if (hadText != g_editHasText) {
+					RECT rc;
+					GetClientRect(hwnd, &rc);
+					RECT footer = { 0, ComposerTop(rc.bottom), rc.right, rc.bottom };
+					InvalidateRect(hwnd, &footer, FALSE);
+				}
 			}
-			SyncEditPlaceholder();
-			InvalidateRect(hwnd, nullptr, FALSE);
 			return 0;
 		}
 		break;
 
 	case WM_TIMER:
-		if (wParam == IDT_AGENT_POLL) {
-			DrainEvents();
+		if (wParam == IDT_AGENT_RESIZE) {
+			KillTimer(hwnd, IDT_AGENT_RESIZE);
+			g_resizePending = false;
+			g_needLayout = true;
 			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		if (wParam == IDT_AGENT_POLL) {
+			const bool changed = DrainEvents();
+			InterlockedExchange(&g_wakePending[g_activeConv], 0);
+			const int dots = static_cast<int>((GetTickCount() / 350) % 4);
+			if (changed || (g_busy && dots != g_lastBusyDots)) {
+				g_lastBusyDots = dots;
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
 			return 0;
 		}
 		break;
@@ -4103,14 +4164,19 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 	case WM_AGENT_WAKE:
 	{
 		const int wakeSlot = static_cast<int>(wParam);
-		if (wakeSlot >= 0 && wakeSlot < AGENT_MAX_CONVERSATIONS) {
-			InterlockedExchange(&g_wakePending[wakeSlot], 0);
-		}
-		// Background conversations keep their events queued in their own DLL
-		// instance until the user switches back to them.
 		if (wakeSlot == g_activeConv) {
+			if (g_busy) {
+				// Leave the pending flag set: the 80 ms poll timer drains the queue,
+				// so streaming text does not force a full layout+paint per event batch.
+				SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
+				return 0;
+			}
+			InterlockedExchange(&g_wakePending[wakeSlot], 0);
 			DrainEvents();
-			if (g_busy && g_hwnd != nullptr) SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
+		} else if (wakeSlot >= 0 && wakeSlot < AGENT_MAX_CONVERSATIONS) {
+			// Background conversations keep their events queued in their own DLL
+			// instance until the user switches back to them.
+			InterlockedExchange(&g_wakePending[wakeSlot], 0);
 		}
 		return 0;
 	}
@@ -4307,6 +4373,7 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 
 	case WM_DESTROY:
 		KillTimer(hwnd, IDT_AGENT_POLL);
+		KillTimer(hwnd, IDT_AGENT_RESIZE);
 		return 0;
 
 	default:
@@ -4482,6 +4549,7 @@ void AgentPanelDestroy() noexcept {
 	ImageViewerClose();
 	if (g_hwnd != nullptr) {
 		KillTimer(g_hwnd, IDT_AGENT_POLL);
+		KillTimer(g_hwnd, IDT_AGENT_RESIZE);
 	}
 	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
 		ShutdownConversationBackend(i);
@@ -4497,6 +4565,16 @@ void AgentPanelDestroy() noexcept {
 	if (g_layoutDC != nullptr) {
 		DeleteDC(g_layoutDC);
 		g_layoutDC = nullptr;
+	}
+	if (g_paintBmp != nullptr) {
+		DeleteObject(g_paintBmp);
+		g_paintBmp = nullptr;
+		g_paintW = 0;
+		g_paintH = 0;
+	}
+	if (g_paintDC != nullptr) {
+		DeleteDC(g_paintDC);
+		g_paintDC = nullptr;
 	}
 	if (g_hwnd != nullptr) {
 		HWND h = g_hwnd;
