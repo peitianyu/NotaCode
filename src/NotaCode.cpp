@@ -1678,6 +1678,47 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
+static void UpdateStatusPath() noexcept {
+	if (hwndStatus == nullptr) return;
+	static WCHAR szLastFull[MAX_PATH] = L"";
+	static int lastWidth = -1;
+	WCHAR tchPath[MAX_PATH];
+	if (StrNotEmpty(szCurFile)) {
+		lstrcpyn(tchPath, szCurFile, COUNTOF(tchPath));
+		PathRemoveFileSpec(tchPath);
+	} else {
+		LPCWSTR lpszFolder = WorkspaceGetFolder();
+		lstrcpyn(tchPath, (lpszFolder != nullptr) ? lpszFolder : L"", COUNTOF(tchPath));
+	}
+	if (lstrcmp(szLastFull, tchPath) != 0) {
+		lstrcpy(szLastFull, tchPath);
+		lastWidth = -1;
+	}
+	RECT rcItem;
+	if (SendMessage(hwndStatus, SB_GETRECT, StatusItem_Empty, AsInteger<LPARAM>(&rcItem)) == 0) {
+		return;
+	}
+	const int avail = static_cast<int>(rcItem.right - rcItem.left) - 8;
+	if (avail == lastWidth) return;
+	lastWidth = avail;
+	WCHAR tchDisplay[MAX_PATH];
+	lstrcpyn(tchDisplay, tchPath, COUNTOF(tchDisplay));
+	if (avail > 0) {
+		HDC hdc = GetDC(hwndStatus);
+		if (hdc != nullptr) {
+			HFONT font = GetWindowFont(hwndStatus);
+			HGDIOBJ oldFont = SelectFont(hdc, font);
+			PathCompactPathW(hdc, tchDisplay, static_cast<UINT>(avail));
+			SelectFont(hdc, oldFont);
+			ReleaseDC(hwndStatus, hdc);
+		}
+	} else {
+		tchDisplay[0] = L'\0';
+	}
+	StatusSetText(hwndStatus, StatusItem_Empty, tchDisplay);
+	SendMessage(hwndStatus, SB_SETTIPTEXT, StatusItem_Empty, AsInteger<LPARAM>(szLastFull));
+}
+
 void UpdateWindowTitle() noexcept {
 	static WCHAR szCachedFile[MAX_PATH] = L"";
 	static WCHAR szCachedDisplayName[MAX_PATH] = L"";
@@ -1704,7 +1745,18 @@ void UpdateWindowTitle() noexcept {
 		szTitle[0] = L'\0';
 	}
 
-	if (StrNotEmpty(szTitleExcerpt)) {
+	LPCWSTR lpszWorkspace = WorkspaceGetFolder();
+	if (lpszWorkspace != nullptr && lpszWorkspace[0] != L'\0') {
+		// in a workspace the top-level title shows just the project name
+		WCHAR szProject[MAX_PATH];
+		lstrcpyn(szProject, lpszWorkspace, COUNTOF(szProject));
+		LPCWSTR lpszProjectName = PathFindFileName(szProject);
+		if (lpszProjectName == nullptr || lpszProjectName[0] == L'\0'
+				|| lstrcmp(lpszProjectName, szProject) == 0) {
+			lpszProjectName = szProject;	// drive root like "C:\"
+		}
+		lstrcat(szTitle, lpszProjectName);
+	} else if (StrNotEmpty(szTitleExcerpt)) {
 		WCHAR szExcerptQuote[256];
 		WCHAR szExcerptFmt[32];
 		FormatString(szExcerptQuote, szExcerptFmt, IDS_TITLEEXCERPT, szTitleExcerpt);
@@ -1721,14 +1773,6 @@ void UpdateWindowTitle() noexcept {
 				}
 			}
 			lstrcat(szTitle, szCachedDisplayName);
-			if (iPathNameFormat == TitlePathNameFormat_NameFirst) {
-				WCHAR tchPath[MAX_PATH];
-				lstrcpyn(tchPath, szCurFile, COUNTOF(tchPath));
-				PathRemoveFileSpec(tchPath);
-				lstrcat(szTitle, L" [");
-				lstrcat(szTitle, tchPath);
-				lstrcat(szTitle, L"]");
-			}
 		} else {
 			lstrcat(szTitle, szCurFile);
 		}
@@ -1766,6 +1810,7 @@ void UpdateWindowTitle() noexcept {
 	lstrcat(szTitle, L" - ");
 	lstrcat(szTitle, szAppName);
 
+	UpdateStatusPath();
 	SetWindowText(hwndMain, szTitle);
 	TabsRefresh();
 }
@@ -7291,6 +7336,7 @@ void UpdateStatusbar() noexcept {
 		SendMessage(hwnd, WM_SETREDRAW, TRUE, 0);
 		InvalidateRect(hwnd, nullptr, TRUE);
 	}
+	UpdateStatusPath();
 }
 
 //=============================================================================
