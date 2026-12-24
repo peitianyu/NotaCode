@@ -374,8 +374,8 @@ void ShellJumpListUpdate() noexcept {
 		pocFolders->Release();
 	}
 
-	// keep the automatic "Recent" files category (NotaCode calls SHAddToRecentDocs)
-	pcdl->AppendKnownCategory(LocalKDC_Recent);
+	// the taskbar jump list intentionally omits the automatic "Recent" files category
+
 
 	// tasks: a new window
 	IObjectCollection *pocTasks = nullptr;

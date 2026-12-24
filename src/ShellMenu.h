@@ -24,6 +24,6 @@ void ShellFoldersAdd(LPCWSTR lpszFolder) noexcept;		// add at the front (folder 
 void ShellFoldersRemove(LPCWSTR lpszFolder) noexcept;	// remove one entry (user hid it from recent list)
 int  ShellFoldersCount() noexcept;
 LPCWSTR ShellFoldersGet(int index) noexcept;
-// Rebuild the taskbar jump list: recent folders category + recent files
-// (AppendKnownCategory(KDC_RECENT)) + the "New Window" task.
+// Rebuild the taskbar jump list: recent folders category only (no recent files) + "New Window".
+
 void ShellJumpListUpdate() noexcept;
