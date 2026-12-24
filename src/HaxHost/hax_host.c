@@ -664,6 +664,57 @@ int hax__has_previous_session(void)
     return has;
 }
 
+#define HAX_RESTORE_MAX_ITEMS 400u
+#define HAX_RESTORE_MAX_BYTES (1024u * 1024u)
+
+static size_t item_restore_bytes(const struct item *it)
+{
+    size_t n = sizeof(*it);
+    if (it->text) n += strlen(it->text);
+    if (it->call_id) n += strlen(it->call_id);
+    if (it->tool_name) n += strlen(it->tool_name);
+    if (it->tool_arguments_json) n += strlen(it->tool_arguments_json);
+    if (it->output) n += strlen(it->output);
+    if (it->reasoning_json) n += strlen(it->reasoning_json);
+    if (it->reasoning_text) n += strlen(it->reasoning_text);
+    if (it->reasoning_field) n += strlen(it->reasoning_field);
+    if (it->provider) n += strlen(it->provider);
+    if (it->model) n += strlen(it->model);
+    for (size_t i = 0; i < it->n_images; i++) {
+        if (it->images[i].mime) n += strlen(it->images[i].mime);
+        if (it->images[i].data_b64) n += strlen(it->images[i].data_b64);
+    }
+    return n;
+}
+
+/* Returns the index of the first kept item, or 0 when the whole session fits.
+ * The kept tail starts at a user message so tool call/result pairs stay intact. */
+static size_t limit_restore_tail(const struct item *items, size_t n)
+{
+    if (n <= 1) return 0;
+    size_t start = n;
+    size_t bytes = 0;
+    size_t count = 0;
+    while (start > 0) {
+        if (count > 0 && (count >= HAX_RESTORE_MAX_ITEMS || bytes >= HAX_RESTORE_MAX_BYTES)) break;
+        const struct item *it = &items[start - 1];
+        const size_t sz = item_restore_bytes(it);
+        if (count > 0 && bytes + sz > HAX_RESTORE_MAX_BYTES) break;
+        --start;
+        bytes += sz;
+        ++count;
+    }
+    if (start == 0) return 0;
+    for (size_t i = start; i < n; ++i) {
+        if (items[i].kind == ITEM_USER_MESSAGE) return i;
+    }
+    /* The budget landed inside the final turn: extend back to its user message. */
+    for (size_t i = start; i > 0; --i) {
+        if (items[i - 1].kind == ITEM_USER_MESSAGE) return i - 1;
+    }
+    return 0;
+}
+
 static int resume_session_path(const char *path)
 {
     if (!g.inited) return -1;
@@ -678,16 +729,63 @@ static int resume_session_path(const char *path)
         snprintf(g.last_error, sizeof g.last_error, "会话文件读不出来");
         return -1;
     }
+
+    const size_t original_items = loaded.n_items;
+    const size_t cut = limit_restore_tail(loaded.items, loaded.n_items);
+    struct session_log *fork_log = NULL;
+    char *fork_path = NULL;
+    if (cut > 0 && cut < loaded.n_items) {
+        const size_t kept = loaded.n_items - cut;
+        struct session_header selection = {
+            .provider = loaded.meta.provider,
+            .model = loaded.meta.model,
+            .effort = loaded.meta.effort,
+            .preset = loaded.meta.preset,
+        };
+        if (session_fork_file(path, loaded.items + cut, kept, &selection, &fork_path) == 0
+                && fork_path != NULL) {
+            fork_log = session_log_resume(fork_path, loaded.meta.provider, loaded.meta.model,
+                                          loaded.meta.effort, loaded.meta.preset, kept);
+            if (fork_log != NULL) {
+                for (size_t i = 0; i < cut; ++i) item_free(&loaded.items[i]);
+                memmove(loaded.items, loaded.items + cut, kept * sizeof(*loaded.items));
+                loaded.n_items = kept;
+            } else {
+                remove(fork_path);
+                free(fork_path);
+                fork_path = NULL;
+            }
+        } else if (fork_path != NULL) {
+            remove(fork_path);
+            free(fork_path);
+            fork_path = NULL;
+        }
+        if (fork_log == NULL) {
+            /* Could not fork a bounded session; keep the original history intact. */
+            loaded.n_items = original_items;
+        }
+    }
+
     agent_session_adopt(&g.session, &loaded); /* 接管 items 数组（会重置旧会话）*/
     if (g.slog) session_log_close(g.slog);
-    g.slog = session_log_resume(path, loaded.meta.provider, loaded.meta.model, loaded.meta.effort,
-                                loaded.meta.preset, g.session.n_items);
+    if (fork_log != NULL) {
+        g.slog = fork_log;
+        free(fork_path);
+    } else {
+        g.slog = session_log_resume(path, loaded.meta.provider, loaded.meta.model, loaded.meta.effort,
+                                    loaded.meta.preset, g.session.n_items);
+    }
     /* 之后的新记录按当前 provider/model 写；没发消息前不改动文件。 */
     session_log_set_meta(g.slog, agent_provider_log_name(g.provider), g.session.model,
                          g.session.model_label, g.session.effort, config_str("preset"));
 
     char summary[256];
-    snprintf(summary, sizeof summary, "已恢复历史会话（%zu 条记录），可以接着聊。", g.session.n_items);
+    if (fork_log != NULL && original_items > g.session.n_items) {
+        snprintf(summary, sizeof summary, "已恢复最近 %zu 条历史记录（较长会话已截取最近部分），可以接着聊。",
+                 g.session.n_items);
+    } else {
+        snprintf(summary, sizeof summary, "已恢复历史会话（%zu 条记录），可以接着聊。", g.session.n_items);
+    }
     replay_history(g.session.items, g.session.n_items);
     hax__emit(HAX_EV_NOTE, 0, 0, 0, 0, summary, -1, NULL, 0);
 
