@@ -1349,6 +1349,8 @@ static void FoldTurnRange(int userIndex, int endIndex) noexcept {
 		e.hidden = true;
 		e.dirty = true;
 		if (e.kind == K_Reasoning) e.collapsed = true;
+		if (!e.vis.empty()) std::vector<VisLine>().swap(e.vis);
+		if (!e.imageBoxes.empty()) std::vector<VisImage>().swap(e.imageBoxes);
 	}
 	g_needLayout = true;
 }
@@ -2967,7 +2969,8 @@ static void RebuildLayout() noexcept {
 		if (e.hidden) {
 			e.top = y;
 			e.height = 0;
-			e.imageBoxes.clear();
+			if (!e.imageBoxes.empty()) std::vector<VisImage>().swap(e.imageBoxes);
+			if (!e.vis.empty()) std::vector<VisLine>().swap(e.vis);
 			continue;
 		}
 		const bool rebuild = e.dirty;

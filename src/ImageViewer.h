@@ -15,6 +15,11 @@
 // not a supported image. `width`/`height` receive the pixel dimensions.
 void *ImageLoadCached(const std::wstring &path, int *width = nullptr, int *height = nullptr) noexcept;
 
+// Decodes an in-memory encoded image (PNG/JPEG/etc.) into a GDI+ bitmap.
+// The returned handle is independent of the file cache; free it with ImageDispose.
+void *ImageLoadFromMemory(const void *data, size_t len) noexcept;
+void ImageDispose(void *image) noexcept;
+
 // Draws a handle returned by ImageLoadCached() scaled into `dst`.
 void ImageDrawScaled(HDC dc, void *image, const RECT &dst) noexcept;
 
@@ -36,6 +41,9 @@ void ImageCacheForget(const std::wstring &path) noexcept;
 
 // Releases every cached bitmap (close the viewer first).
 void ImageCacheClear() noexcept;
+
+// Evicts least-recently-used cached images when the cache exceeds its budget.
+void ImageCacheTrim() noexcept;
 
 // Opens (or retargets) the popup viewer showing `path`; `title` is the
 // caption (usually the file name). The popup is owned by `owner`.

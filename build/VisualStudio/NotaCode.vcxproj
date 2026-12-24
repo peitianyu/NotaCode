@@ -157,7 +157,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\..\3rd\scintilla\include;..\..\3rd\scintilla\lexlib;..\..\3rd\scintilla\src;..\..\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\3rd\scintilla\include;..\..\3rd\scintilla\lexlib;..\..\3rd\scintilla\src;..\..\src;$(WindowsSdkDir)Include\$(WindowsTargetPlatformVersion)\cppwinrt;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_WINDOWS;NOMINMAX;WIN32_LEAN_AND_MEAN;STRICT_TYPED_ITEMIDS;BOOST_REGEX_STANDALONE;NO_CXX11_REGEX;UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS;_SCL_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
       <LanguageStandard>stdcpplatest</LanguageStandard>
@@ -600,6 +600,7 @@
     <ClCompile Include="..\..\src\AgentPanel.cpp" />
     <ClCompile Include="..\..\src\ImageViewer.cpp" />
     <ClCompile Include="..\..\src\ImagePreview.cpp" />
+    <ClCompile Include="..\..\src\PdfRender.cpp" />
     <ClCompile Include="..\..\src\GitView.cpp" />
     <ClCompile Include="..\..\src\MarkdownPreview.cpp" />
     <ClCompile Include="..\..\src\RemoteControl.cpp" />
@@ -782,6 +783,7 @@
     <ClInclude Include="..\..\src\AgentPanel.h" />
     <ClInclude Include="..\..\src\ImageViewer.h" />
     <ClInclude Include="..\..\src\ImagePreview.h" />
+    <ClInclude Include="..\..\src\PdfRender.h" />
     <ClInclude Include="..\..\src\GitView.h" />
     <ClInclude Include="..\..\src\MarkdownPreview.h" />
     <ClInclude Include="..\..\src\RemoteControl.h" />

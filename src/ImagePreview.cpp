@@ -20,11 +20,13 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 #include "config.h"
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "ImageViewer.h"
+#include "PdfRender.h"
 #include "ImagePreview.h"
 
 extern HWND hwndEdit;
@@ -33,6 +35,7 @@ namespace {
 
 const WCHAR *const kPreviewClass = L"NP4ImagePreview";
 #define IDT_PREVIEW_ANIM 1
+#define WM_PDF_RENDER_DONE (WM_APP + 0x31)
 
 HWND g_hwnd = nullptr;
 HWND g_hwndParent = nullptr;
@@ -42,6 +45,15 @@ int g_imgW = 0;
 int g_imgH = 0;
 int g_animCount = 0;
 int g_animFrame = 0;
+bool g_isPdf = false;
+bool g_pdfLoading = false;
+int g_pdfPage = 0;		// 0-based current page
+int g_pdfPageCount = 0;
+int g_pdfRequestId = 0;
+void *g_pdfBitmap = nullptr;
+std::wstring g_pdfError;
+RECT g_rcPdfPrev = { 0, 0, 0, 0 };
+RECT g_rcPdfNext = { 0, 0, 0, 0 };
 double g_zoom = 1.0;		// 1.0 = fit the editor area (large images shrink, small ones stay 100%)
 double g_panX = 0.0;
 double g_panY = 0.0;
@@ -133,12 +145,114 @@ RECT ImageRect(HWND hwnd) noexcept {
 	return r;
 }
 
+bool IsPdfPath(const std::wstring &path) noexcept {
+	LPCWSTR ext = PathFindExtensionW(path.c_str());
+	return ext != nullptr && _wcsicmp(ext, L".pdf") == 0;
+}
+
+void ReleasePdfBitmap() noexcept {
+	if (g_pdfBitmap != nullptr) {
+		ImageDispose(g_pdfBitmap);
+		g_pdfBitmap = nullptr;
+	}
+}
+
+void CancelPdfRender() noexcept {
+	g_pdfRequestId += 1;
+	g_pdfLoading = false;
+}
+
+struct PdfRenderOutcome {
+	int requestId = 0;
+	int page = 0;
+	int pageCount = 0;
+	int width = 0;
+	int height = 0;
+	std::vector<BYTE> png;
+	std::wstring error;
+};
+
+struct PdfRenderTask {
+	HWND hwnd = nullptr;
+	int requestId = 0;
+	std::wstring path;
+	int page = 0;
+	int targetWidth = 1600;
+};
+
+DWORD WINAPI PdfRenderThreadProc(LPVOID param) noexcept {
+	PdfRenderTask *task = static_cast<PdfRenderTask *>(param);
+	PdfRenderOutcome *out = new PdfRenderOutcome();
+	out->requestId = task->requestId;
+	out->page = task->page;
+	PdfRenderPagePng(task->path, task->page, task->targetWidth,
+		out->pageCount, out->png, out->width, out->height, out->error);
+	HWND hwnd = task->hwnd;
+	delete task;
+	if (!PostMessageW(hwnd, WM_PDF_RENDER_DONE, 0, reinterpret_cast<LPARAM>(out))) {
+		delete out;
+	}
+	return 0;
+}
+
+void PdfStartRender(HWND hwnd, int page) noexcept {
+	if (hwnd == nullptr || g_path.empty()) return;
+	g_pdfLoading = true;
+	g_pdfError.clear();
+	const int requestId = ++g_pdfRequestId;
+	int w = 0, h = 0;
+	AreaSize(hwnd, w, h);
+	int target = w > 0 ? w * 2 : 1600;
+	target = std::clamp(target, 900, 2400);
+	PdfRenderTask *task = new PdfRenderTask();
+	task->hwnd = hwnd;
+	task->requestId = requestId;
+	task->path = g_path;
+	task->page = page;
+	task->targetWidth = target;
+	HANDLE thread = CreateThread(nullptr, 0, PdfRenderThreadProc, task, 0, nullptr);
+	if (thread != nullptr) {
+		CloseHandle(thread);
+	} else {
+		delete task;
+		g_pdfLoading = false;
+		g_pdfError = UiText(L"Could not start PDF render thread.", L"无法启动 PDF 渲染线程。");
+	}
+}
+
+void PdfGoToPage(HWND hwnd, int page) noexcept {
+	if (!g_isPdf || g_pdfPageCount <= 0) return;
+	page = std::clamp(page, 0, g_pdfPageCount - 1);
+	if (page == g_pdfPage && (g_pdfLoading || g_pdfBitmap != nullptr)) return;
+	g_pdfPage = page;
+	g_zoom = 1.0;
+	g_panX = 0.0;
+	g_panY = 0.0;
+	g_imgW = 0;
+	g_imgH = 0;
+	ReleasePdfBitmap();
+	PdfStartRender(hwnd, page);
+	InvalidateRect(hwnd, nullptr, FALSE);
+}
+
 void LoadImage() noexcept {
 	g_imgW = 0;
 	g_imgH = 0;
 	g_animCount = 0;
 	g_animFrame = 0;
+	CancelPdfRender();
+	ReleasePdfBitmap();
+	g_isPdf = false;
+	g_pdfPage = 0;
+	g_pdfPageCount = 0;
+	g_pdfError.clear();
+	g_rcPdfPrev = { 0, 0, 0, 0 };
+	g_rcPdfNext = { 0, 0, 0, 0 };
 	if (g_path.empty()) return;
+	if (IsPdfPath(g_path)) {
+		g_isPdf = true;
+		return;
+	}
 	int w = 0, h = 0;
 	void *image = ImageLoadCached(g_path, &w, &h);
 	if (image != nullptr && w > 0 && h > 0) {
@@ -184,27 +298,59 @@ void PaintPreview(HWND hwnd, HDC hdc) noexcept {
 	FillRect(mem, &rc, brBg);
 	DeleteObject(brBg);
 
-	void *image = g_path.empty() ? nullptr : ImageLoadCached(g_path, nullptr, nullptr);
-	if (image != nullptr && g_imgW > 0 && g_imgH > 0) {
-		const RECT dst = ImageRect(hwnd);
-		ImageDrawScaled(mem, image, dst);
-	} else {
-		RECT r = rc;
-		const HGDIOBJ oldFont = SelectObject(mem, g_font);
-		SetBkMode(mem, TRANSPARENT);
-		SetTextColor(mem, textCol);
-		std::wstring msg = UiText(L"Unable to display this image.", L"无法显示该图片。");
-		if (!g_path.empty()) {
-			msg += L"\n";
-			msg += g_path;
+	if (g_isPdf) {
+		if (g_pdfBitmap != nullptr && g_imgW > 0 && g_imgH > 0) {
+			const RECT dst = ImageRect(hwnd);
+			ImageDrawScaled(mem, g_pdfBitmap, dst);
+		} else {
+			RECT r = rc;
+			const HGDIOBJ oldFont = SelectObject(mem, g_font);
+			SetBkMode(mem, TRANSPARENT);
+			SetTextColor(mem, hintCol);
+			std::wstring msg;
+			if (g_pdfLoading) {
+				msg = UiText(L"Rendering PDF page…", L"正在渲染 PDF 页面…");
+			} else if (!g_pdfError.empty()) {
+				msg = UiText(L"Unable to display this PDF.", L"无法显示该 PDF。");
+				msg += L"\n";
+				msg += g_pdfError;
+			} else {
+				msg = UiText(L"Unable to display this PDF.", L"无法显示该 PDF。");
+			}
+			DrawTextW(mem, msg.c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
+			SelectObject(mem, oldFont);
 		}
-		DrawTextW(mem, msg.c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
-		SelectObject(mem, oldFont);
+	} else {
+		void *image = g_path.empty() ? nullptr : ImageLoadCached(g_path, nullptr, nullptr);
+		if (image != nullptr && g_imgW > 0 && g_imgH > 0) {
+			const RECT dst = ImageRect(hwnd);
+			ImageDrawScaled(mem, image, dst);
+		} else {
+			RECT r = rc;
+			const HGDIOBJ oldFont = SelectObject(mem, g_font);
+			SetBkMode(mem, TRANSPARENT);
+			SetTextColor(mem, textCol);
+			std::wstring msg = UiText(L"Unable to display this image.", L"无法显示该图片。");
+			if (!g_path.empty()) {
+				msg += L"\n";
+				msg += g_path;
+			}
+			DrawTextW(mem, msg.c_str(), -1, &r, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
+			SelectObject(mem, oldFont);
+		}
 	}
 
+	g_rcPdfPrev = { 0, 0, 0, 0 };
+	g_rcPdfNext = { 0, 0, 0, 0 };
 	if (!g_path.empty()) {
 		WCHAR info[160];
-		if (g_imgW > 0 && g_imgH > 0) {
+		if (g_isPdf) {
+			if (g_pdfPageCount > 0) {
+				swprintf_s(info, COUNTOF(info), L"PDF  ·  %d / %d", g_pdfPage + 1, g_pdfPageCount);
+			} else {
+				swprintf_s(info, COUNTOF(info), L"PDF");
+			}
+		} else if (g_imgW > 0 && g_imgH > 0) {
 			const int pct = static_cast<int>(std::lround(CurScale(hwnd) * 100.0));
 			swprintf_s(info, COUNTOF(info), L"%s  ·  %d × %d  ·  %d%%", g_type.c_str(), g_imgW, g_imgH, pct);
 		} else {
@@ -232,7 +378,45 @@ void PaintPreview(HWND hwnd, HDC hdc) noexcept {
 		SetTextColor(mem, textCol);
 		DrawTextW(mem, info, -1, &chip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-		if (w >= NcScale(640)) {
+		if (g_isPdf) {
+			if (g_pdfPageCount > 1) {
+				const std::wstring prevLabel = UiText(L"‹ Prev", L"‹ 上一页");
+				const std::wstring nextLabel = UiText(L"Next ›", L"下一页 ›");
+				int bx = margin;
+				auto drawButton = [&](const std::wstring &label, bool enabled) {
+					const HGDIOBJ oldSmall = SelectObject(mem, g_font);
+					SIZE sz = { 0, 0 };
+					GetTextExtentPoint32W(mem, label.c_str(), static_cast<int>(label.size()), &sz);
+					SelectObject(mem, oldSmall);
+					const int bw = sz.cx + padX * 2;
+					RECT br = { bx, h - chipH - margin, bx + bw, h - margin };
+					const HBRUSH brBtn = CreateSolidBrush(chipBg);
+					FillRect(mem, &br, brBtn);
+					DeleteObject(brBtn);
+					const HPEN penB = CreatePen(PS_SOLID, 1, chipBorder);
+					const HGDIOBJ oldP = SelectObject(mem, penB);
+					const HGDIOBJ oldB = SelectObject(mem, GetStockObject(NULL_BRUSH));
+					Rectangle(mem, br.left, br.top, br.right, br.bottom);
+					SelectObject(mem, oldB);
+					SelectObject(mem, oldP);
+					DeleteObject(penB);
+					SetTextColor(mem, enabled ? textCol : hintCol);
+					DrawTextW(mem, label.c_str(), -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+					bx += bw + NcScale(6);
+					return br;
+				};
+				if (g_pdfPage > 0) {
+					g_rcPdfPrev = drawButton(prevLabel, true);
+				} else {
+					drawButton(prevLabel, false);
+				}
+				if (g_pdfPage + 1 < g_pdfPageCount) {
+					g_rcPdfNext = drawButton(nextLabel, true);
+				} else {
+					drawButton(nextLabel, false);
+				}
+			}
+		} else if (w >= NcScale(640)) {
 			const std::wstring hint = UiText(
 				L"Wheel: zoom · Drag: pan · Double-click: 100% · 0: fit",
 				L"滚轮缩放 · 拖动平移 · 双击 100% · 0 适应窗口");
@@ -286,6 +470,17 @@ void SetFitZoom(HWND hwnd) noexcept {
 }
 
 void UpdateCursor(HWND hwnd) noexcept {
+	if (g_isPdf && g_pdfPageCount > 1) {
+		POINT pt;
+		if (GetCursorPos(&pt)) {
+			ScreenToClient(hwnd, &pt);
+			if ((g_pdfPage > 0 && PtInRect(&g_rcPdfPrev, pt))
+				|| (g_pdfPage + 1 < g_pdfPageCount && PtInRect(&g_rcPdfNext, pt))) {
+				SetCursor(LoadCursorW(nullptr, IDC_HAND));
+				return;
+			}
+		}
+	}
 	if (g_dragging || CanPan(hwnd)) {
 		SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
 	} else {
@@ -297,6 +492,35 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 	switch (umsg) {
 	case WM_ERASEBKGND:
 		return 1;
+	case WM_PDF_RENDER_DONE: {
+		PdfRenderOutcome *out = reinterpret_cast<PdfRenderOutcome *>(lParam);
+		if (out == nullptr) return 0;
+		const bool current = g_isPdf && out->requestId == g_pdfRequestId;
+		if (current) {
+			g_pdfLoading = false;
+			if (!out->error.empty()) {
+				g_pdfError = out->error;
+			} else {
+				if (out->pageCount > 0) g_pdfPageCount = out->pageCount;
+				if (out->page == g_pdfPage) {
+					void *bmp = ImageLoadFromMemory(out->png.data(), out->png.size());
+					if (bmp != nullptr) {
+						ReleasePdfBitmap();
+						g_pdfBitmap = bmp;
+						g_imgW = std::max(1, out->width);
+						g_imgH = std::max(1, out->height);
+						g_pdfError.clear();
+						ClampPan(hwnd);
+					} else {
+						g_pdfError = UiText(L"Could not decode the rendered PDF page.", L"无法解码渲染出的 PDF 页面。");
+					}
+				}
+			}
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		delete out;
+		return 0;
+	}
 	case WM_PAINT: {
 		PAINTSTRUCT ps;
 		HDC hdc = BeginPaint(hwnd, &ps);
@@ -342,6 +566,17 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		break;
 	case WM_LBUTTONDOWN: {
 		SetFocus(hwnd);
+		if (g_isPdf && g_pdfPageCount > 1) {
+			const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			if (g_pdfPage > 0 && PtInRect(&g_rcPdfPrev, pt)) {
+				PdfGoToPage(hwnd, g_pdfPage - 1);
+				return 0;
+			}
+			if (g_pdfPage + 1 < g_pdfPageCount && PtInRect(&g_rcPdfNext, pt)) {
+				PdfGoToPage(hwnd, g_pdfPage + 1);
+				return 0;
+			}
+		}
 		if (CanPan(hwnd)) {
 			const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
 			g_dragging = true;
@@ -387,6 +622,24 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		return 0;
 	}
 	case WM_KEYDOWN: {
+		if (g_isPdf) {
+			if (wParam == VK_NEXT || wParam == VK_RIGHT) {
+				PdfGoToPage(hwnd, g_pdfPage + 1);
+				return 0;
+			}
+			if (wParam == VK_PRIOR || wParam == VK_LEFT) {
+				PdfGoToPage(hwnd, g_pdfPage - 1);
+				return 0;
+			}
+			if (wParam == VK_HOME) {
+				PdfGoToPage(hwnd, 0);
+				return 0;
+			}
+			if (wParam == VK_END) {
+				PdfGoToPage(hwnd, g_pdfPageCount - 1);
+				return 0;
+			}
+		}
 		if (g_imgW <= 0 || g_imgH <= 0) break;
 		const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		if (wParam == '0') {
@@ -459,6 +712,12 @@ void ImagePreviewDestroy() noexcept {
 	if (g_hwnd != nullptr) KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
 	g_animCount = 0;
 	g_animFrame = 0;
+	CancelPdfRender();
+	ReleasePdfBitmap();
+	g_isPdf = false;
+	g_pdfPage = 0;
+	g_pdfPageCount = 0;
+	g_pdfError.clear();
 	if (g_font != nullptr) {
 		DeleteObject(g_font);
 		g_font = nullptr;
@@ -483,7 +742,7 @@ bool ImagePreviewIsImageFile(LPCWSTR path) noexcept {
 	if (ext == nullptr || *ext == L'\0') return false;
 	static const WCHAR *const kExtensions[] = {
 		L".png", L".jpg", L".jpeg", L".jpe", L".jfif", L".gif", L".bmp", L".dib",
-		L".tif", L".tiff", L".ico", L".webp",
+		L".tif", L".tiff", L".ico", L".webp", L".pdf",
 	};
 	for (const WCHAR *candidate : kExtensions) {
 		if (_wcsicmp(ext, candidate) == 0) return true;
@@ -503,12 +762,19 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 			g_visible = false;
 			g_dragging = false;
 			KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
+			CancelPdfRender();
+			ReleasePdfBitmap();
+			g_isPdf = false;
+			g_pdfPage = 0;
+			g_pdfPageCount = 0;
+			g_pdfError.clear();
 			g_path.clear();
 			g_type.clear();
 			g_imgW = 0;
 			g_imgH = 0;
 			g_animCount = 0;
 			g_animFrame = 0;
+			ImageCacheTrim();
 			ShowWindow(g_hwnd, SW_HIDE);
 			if (GetFocus() == g_hwnd && hwndEdit != nullptr) {
 				SetFocus(hwndEdit);
@@ -532,7 +798,12 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 	g_visible = true;
 	PositionOverEdit();
 	ShowWindow(g_hwnd, SW_SHOWNA);
-	UpdateAnimationTimer(g_hwnd);
+	if (g_isPdf) {
+		ImageCacheTrim();
+		PdfStartRender(g_hwnd, g_pdfPage);
+	} else {
+		UpdateAnimationTimer(g_hwnd);
+	}
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 	if (GetFocus() == hwndEdit) {
 		SetFocus(g_hwnd);
@@ -542,6 +813,21 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 void ImagePreviewReload() noexcept {
 	if (g_hwnd == nullptr || g_path.empty()) return;
 	KillTimer(g_hwnd, IDT_PREVIEW_ANIM);
+	if (IsPdfPath(g_path)) {
+		const int page = g_pdfPage;
+		g_imgW = 0;
+		g_imgH = 0;
+		ReleasePdfBitmap();
+		if (!g_isPdf) {
+			LoadImage();
+			g_isPdf = true;
+			g_pdfPage = page;
+		}
+		g_pdfPage = page;
+		PdfStartRender(g_hwnd, g_pdfPage);
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
 	ImageCacheForget(g_path);
 	LoadImage();
 	UpdateAnimationTimer(g_hwnd);
@@ -569,6 +855,14 @@ void ImagePreviewFocus() noexcept {
 
 bool ImagePreviewDescribe(LPWSTR buf, int cch) noexcept {
 	if (!g_visible || g_path.empty() || buf == nullptr || cch <= 0) return false;
+	if (g_isPdf) {
+		if (g_pdfPageCount > 0) {
+			swprintf_s(buf, static_cast<size_t>(cch), L"PDF · %d/%d", g_pdfPage + 1, g_pdfPageCount);
+		} else {
+			lstrcpynW(buf, L"PDF", cch);
+		}
+		return true;
+	}
 	if (g_imgW > 0 && g_imgH > 0) {
 		swprintf_s(buf, static_cast<size_t>(cch), L"%s · %d × %d", g_type.c_str(), g_imgW, g_imgH);
 	} else {

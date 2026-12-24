@@ -78,6 +78,7 @@ struct GdiplusApi {
 	GpStatus (WINAPI *startup)(GpToken *, const GdiplusStartupInputCompat *, void *) = nullptr;
 	void (WINAPI *shutdown)(GpToken) = nullptr;
 	GpStatus (WINAPI *createBitmapFromFile)(const WCHAR *, void **) = nullptr;
+	GpStatus (WINAPI *createBitmapFromStream)(IStream *, void **) = nullptr;
 	GpStatus (WINAPI *createBitmapFromScan0)(INT, INT, INT, INT, BYTE *, void **) = nullptr;
 	GpStatus (WINAPI *createBitmapFromHBITMAP)(HBITMAP, HPALETTE, void **) = nullptr;
 	GpStatus (WINAPI *disposeImage)(void *) = nullptr;
@@ -107,6 +108,7 @@ struct GdiplusApi {
 		startup = reinterpret_cast<decltype(startup)>(GetProcAddress(mod, "GdiplusStartup"));
 		shutdown = reinterpret_cast<decltype(shutdown)>(GetProcAddress(mod, "GdiplusShutdown"));
 		createBitmapFromFile = reinterpret_cast<decltype(createBitmapFromFile)>(GetProcAddress(mod, "GdipCreateBitmapFromFile"));
+		createBitmapFromStream = reinterpret_cast<decltype(createBitmapFromStream)>(GetProcAddress(mod, "GdipCreateBitmapFromStream"));
 		createBitmapFromScan0 = reinterpret_cast<decltype(createBitmapFromScan0)>(GetProcAddress(mod, "GdipCreateBitmapFromScan0"));
 		createBitmapFromHBITMAP = reinterpret_cast<decltype(createBitmapFromHBITMAP)>(GetProcAddress(mod, "GdipCreateBitmapFromHBITMAP"));
 		disposeImage = reinterpret_cast<decltype(disposeImage)>(GetProcAddress(mod, "GdipDisposeImage"));
@@ -172,9 +174,22 @@ struct CachedImage {
 	int frameCount = 0;
 	int activeFrame = 0;
 	std::vector<UINT> frameDelays;	// 100ths of a second per frame (GIF PropertyTagFrameDelay)
+	unsigned long long bytes = 0;
+	unsigned long long lastUse = 0;
 };
 
 std::vector<CachedImage> g_cache;
+unsigned long long g_cacheTotalBytes = 0;
+unsigned long long g_cacheClock = 0;
+
+unsigned long long CachedImageBytes(const CachedImage &c) noexcept {
+	unsigned long long b = static_cast<unsigned long long>(std::max(c.width, 0))
+		* static_cast<unsigned long long>(std::max(c.height, 0)) * 4ULL;
+	if (c.animated && c.frameCount > 1) {
+		b *= static_cast<unsigned long long>(std::min(c.frameCount, 64));
+	}
+	return b;
+}
 
 void ForgetCachedImage(const std::wstring &path) noexcept {
 	for (size_t i = 0; i < g_cache.size(); ++i) {
@@ -182,6 +197,7 @@ void ForgetCachedImage(const std::wstring &path) noexcept {
 			if (g_cache[i].bitmap != nullptr && g_gdip.disposeImage != nullptr) {
 				g_gdip.disposeImage(g_cache[i].bitmap);
 			}
+			g_cacheTotalBytes -= std::min(g_cacheTotalBytes, g_cache[i].bytes);
 			g_cache.erase(g_cache.begin() + static_cast<ptrdiff_t>(i));
 			return;
 		}
@@ -242,6 +258,32 @@ struct ViewerState {
 };
 
 ViewerState g_viewer;
+
+void TrimImageCache(void *protectBitmap) noexcept {
+	static const unsigned long long kMaxCacheBytes = 32ULL * 1024ULL * 1024ULL;
+	static const size_t kMaxCacheEntries = 24;
+	while (g_cacheTotalBytes > kMaxCacheBytes || g_cache.size() > kMaxCacheEntries) {
+		size_t victim = g_cache.size();
+		unsigned long long oldest = ~0ULL;
+		for (size_t i = 0; i < g_cache.size(); ++i) {
+			const CachedImage &c = g_cache[i];
+			if (c.bitmap != nullptr && (c.bitmap == protectBitmap || c.bitmap == g_viewer.image)) {
+				continue;
+			}
+			if (c.lastUse < oldest) {
+				oldest = c.lastUse;
+				victim = i;
+			}
+		}
+		if (victim == g_cache.size()) break;
+		CachedImage &c = g_cache[victim];
+		if (c.bitmap != nullptr && g_gdip.disposeImage != nullptr) {
+			g_gdip.disposeImage(c.bitmap);
+		}
+		g_cacheTotalBytes -= std::min(g_cacheTotalBytes, c.bytes);
+		g_cache.erase(g_cache.begin() + static_cast<ptrdiff_t>(victim));
+	}
+}
 
 struct ViewerColors {
 	COLORREF bg, header, border, text, muted, closeHotBg;
@@ -636,8 +678,9 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPara
 
 void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcept {
 	if (path.empty()) return nullptr;
-	for (const CachedImage &c : g_cache) {
+	for (CachedImage &c : g_cache) {
 		if (c.path == path) {
+			c.lastUse = ++g_cacheClock;
 			if (width != nullptr) *width = c.width;
 			if (height != nullptr) *height = c.height;
 			return c.bitmap;
@@ -693,11 +736,20 @@ void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcep
 			}
 		}
 	}
+	entry.bytes = CachedImageBytes(entry);
+	entry.lastUse = ++g_cacheClock;
 	g_cache.push_back(entry);
+	g_cacheTotalBytes += entry.bytes;
+	void *newBitmap = entry.bitmap;
+	TrimImageCache(newBitmap);
 	const CachedImage &stored = g_cache.back();
 	if (width != nullptr) *width = stored.width;
 	if (height != nullptr) *height = stored.height;
 	return stored.bitmap;
+}
+
+void ImageCacheTrim() noexcept {
+	TrimImageCache(nullptr);
 }
 
 int ImageAnimationFrameCount(void *image) noexcept {
@@ -737,6 +789,26 @@ void ImageAnimationSelectFrame(void *image, int frame) noexcept {
 			c.activeFrame = frame;
 		}
 		return;
+	}
+}
+
+void *ImageLoadFromMemory(const void *data, size_t len) noexcept {
+	if (data == nullptr || len == 0 || !g_gdip.Ensure() || g_gdip.createBitmapFromStream == nullptr) {
+		return nullptr;
+	}
+	IStream *stream = SHCreateMemStream(static_cast<const BYTE *>(data), static_cast<UINT>(len));
+	if (stream == nullptr) return nullptr;
+	void *bitmap = nullptr;
+	if (g_gdip.createBitmapFromStream(stream, &bitmap) != 0) {
+		bitmap = nullptr;
+	}
+	stream->Release();
+	return bitmap;
+}
+
+void ImageDispose(void *image) noexcept {
+	if (image != nullptr && g_gdip.disposeImage != nullptr) {
+		g_gdip.disposeImage(image);
 	}
 }
 
@@ -814,6 +886,8 @@ void ImageCacheClear() noexcept {
 		}
 	}
 	g_cache.clear();
+	g_cacheTotalBytes = 0;
+	g_cacheClock = 0;
 }
 
 void ImageViewerShow(HWND owner, const std::wstring &path, const std::wstring &title) noexcept {
