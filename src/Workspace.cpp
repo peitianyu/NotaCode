@@ -29,6 +29,7 @@
 #include "AgentPanel.h"
 #include "Terminal.h"
 #include "RecentView.h"
+#include "Tabs.h"
 
 extern HWND hwndMain;
 extern HWND hwndStatus;
@@ -69,12 +70,20 @@ void WorkspaceRefreshUI() noexcept {
 }
 
 void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {
+	const std::wstring oldFolder = szWorkspaceFolder;
+	const bool bInitialized = NotaCodeIsInitialized();
+	if (bInitialized && !oldFolder.empty()) {
+		TabsSaveWorkspaceState(oldFolder.c_str());
+	}
 	WorkspaceLoad(lpszFolder);
 	WorkspaceRefreshUI();
 	if (szWorkspaceFolder[0] != L'\0') {
 		// remember it for the taskbar jump list ("最近常用") + the in-app list
 		ShellFoldersAdd(szWorkspaceFolder);
 		RecentItemsRecord(szWorkspaceFolder, true);	// also refreshes the jump list
+	}
+	if (bInitialized && _wcsicmp(oldFolder.c_str(), szWorkspaceFolder) != 0) {
+		TabsRestoreWorkspaceState(szWorkspaceFolder, true);
 	}
 }
 

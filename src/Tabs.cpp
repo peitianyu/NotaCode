@@ -14,6 +14,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <uxtheme.h>
+#include <algorithm>
 #include <vector>
 #include "SciCall.h"
 #include "config.h"
@@ -27,6 +28,7 @@
 #include "ImagePreview.h"
 #include "MarkdownPreview.h"
 #include "RecentView.h"
+#include "Workspace.h"
 
 #define TABBAR_CLASS_NAME	L"NP4TabBar"
 
@@ -51,9 +53,13 @@ static WNDPROC g_paneOldProc[2] = { nullptr, nullptr };
 static int g_paneTab[2] = { -1, -1 };
 static int g_activePane = 0;
 static bool g_split = false;
+static bool g_restoringWorkspace = false;
+static bool g_sessionAutoSave = false;
+static std::wstring g_lastAutoSaveKey;
 
 static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static void TabShowContextMenu(HWND hwnd, int index) noexcept;
+static void TabsAutoSaveWorkspace() noexcept;
 
 static bool TabsIsBlankTab(const TabDocState *st) noexcept {
 	return st->file[0] == L'\0' && st->excerpt[0] == L'\0' && !st->modified;
@@ -496,6 +502,7 @@ void TabsRefresh() noexcept {
 		if (hwndMain != nullptr) SendWMSize(hwndMain);
 	}
 	InvalidateRect(hwndTabBar, nullptr, TRUE);
+	TabsAutoSaveWorkspace();
 }
 
 void TabsBeforeNewDocument() noexcept {
@@ -900,4 +907,248 @@ void TabsLayoutEditors(int x, int y, int cx, int cy,
 	if (activeY != nullptr) *activeY = ay;
 	if (activeCX != nullptr) *activeCX = acx;
 	if (activeCY != nullptr) *activeCY = acy;
+}
+
+//----------------------------------------------------------------------
+// per-workspace open-file session
+//----------------------------------------------------------------------
+
+static const int kMaxWorkspaceTabs = 64;
+static const int kMaxWorkspaceSessions = 12;	// match the recent projects list size
+
+static std::wstring WorkspaceSessionSection(LPCWSTR workspace) noexcept {
+	std::wstring norm = (workspace != nullptr) ? workspace : L"";
+	while (norm.size() > 3 && (norm.back() == L'\\' || norm.back() == L'/')) norm.pop_back();
+	for (WCHAR &c : norm) {
+		if (c >= L'A' && c <= L'Z') c = static_cast<WCHAR>(c - L'A' + L'a');
+		if (c == L'/') c = L'\\';
+	}
+	unsigned long long hash = 1469598103934665603ULL;
+	const unsigned char *bytes = reinterpret_cast<const unsigned char *>(norm.data());
+	for (size_t i = 0; i < norm.size() * sizeof(WCHAR); ++i) {
+		hash ^= bytes[i];
+		hash *= 1099511628211ULL;
+	}
+	WCHAR key[32];
+	swprintf_s(key, COUNTOF(key), L"ws_%08x%08x",
+		static_cast<unsigned>(hash >> 32), static_cast<unsigned>(hash & 0xffffffffULL));
+	return key;
+}
+
+static unsigned long long TabsWorkspaceSessionUsed(const std::wstring &section, const std::wstring &cfg) noexcept {
+	WCHAR buf[32];
+	buf[0] = L'\0';
+	GetPrivateProfileStringW(section.c_str(), L"used", L"", buf, COUNTOF(buf), cfg.c_str());
+	unsigned long long v = 0;
+	for (const WCHAR *p = buf; *p != L'\0'; ++p) {
+		if (*p >= L'0' && *p <= L'9') {
+			v = v * 10ULL + static_cast<unsigned long long>(*p - L'0');
+		}
+	}
+	return v;
+}
+
+static void TabsPruneWorkspaceSessions(const std::wstring &keepSection, const std::wstring &cfg) noexcept {
+	struct SessionEntry {
+		std::wstring section;
+		unsigned long long used;
+	};
+	std::vector<SessionEntry> others;
+	std::vector<WCHAR> names(262144, L'\0');
+	const DWORD len = GetPrivateProfileSectionNamesW(names.data(), static_cast<DWORD>(names.size()), cfg.c_str());
+	if (len == 0) return;
+	const WCHAR *p = names.data();
+	while (*p != L'\0') {
+		std::wstring name = p;
+		p += lstrlenW(p) + 1;
+		if (_wcsicmp(name.c_str(), keepSection.c_str()) == 0) continue;
+		others.push_back({ name, TabsWorkspaceSessionUsed(name, cfg) });
+	}
+	if (static_cast<int>(others.size()) <= kMaxWorkspaceSessions - 1) return;
+	std::sort(others.begin(), others.end(), [](const SessionEntry &a, const SessionEntry &b) {
+		return a.used > b.used;
+	});
+	for (size_t i = kMaxWorkspaceSessions - 1; i < others.size(); ++i) {
+		WritePrivateProfileStringW(others[i].section.c_str(), nullptr, nullptr, cfg.c_str());
+	}
+}
+
+static void TabsSaveWorkspaceStateInternal(LPCWSTR workspace) noexcept {
+	if (!TabsIsEnabled() || workspace == nullptr || *workspace == L'\0') return;
+	TabsSyncActive();
+	const std::wstring cfg = NotaLocalDataPath(L"workspace_sessions.ini", false);
+	if (cfg.empty()) return;
+	const std::wstring section = WorkspaceSessionSection(workspace);
+	WCHAR key[32];
+	for (int i = 0; i < kMaxWorkspaceTabs; ++i) {
+		swprintf_s(key, COUNTOF(key), L"file%d", i);
+		WritePrivateProfileStringW(section.c_str(), key, nullptr, cfg.c_str());
+	}
+	int count = 0;
+	int active = -1;
+	for (int i = 0; i < static_cast<int>(g_tabs.size()) && count < kMaxWorkspaceTabs; ++i) {
+		const TabDocState &t = g_tabs[static_cast<size_t>(i)];
+		if (t.file[0] == L'\0') continue;
+		const DWORD attr = GetFileAttributesW(t.file);
+		if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		if (i == g_active) active = count;
+		swprintf_s(key, COUNTOF(key), L"file%d", count);
+		WritePrivateProfileStringW(section.c_str(), key, t.file, cfg.c_str());
+		++count;
+	}
+	if (count > 0 && active < 0) active = 0;
+	WCHAR val[32];
+	swprintf_s(val, COUNTOF(val), L"%d", count);
+	WritePrivateProfileStringW(section.c_str(), L"count", val, cfg.c_str());
+	if (count > 0) {
+		swprintf_s(key, COUNTOF(key), L"%d", active);
+		WritePrivateProfileStringW(section.c_str(), L"active", key, cfg.c_str());
+	} else {
+		WritePrivateProfileStringW(section.c_str(), L"active", nullptr, cfg.c_str());
+	}
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	const unsigned long long used = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32)
+		| static_cast<unsigned long long>(ft.dwLowDateTime);
+	WCHAR usedStr[32];
+	swprintf_s(usedStr, COUNTOF(usedStr), L"%llu", used);
+	WritePrivateProfileStringW(section.c_str(), L"used", usedStr, cfg.c_str());
+	TabsPruneWorkspaceSessions(section, cfg);
+}
+
+void TabsSaveWorkspaceState(LPCWSTR workspace) noexcept {
+	TabsSaveWorkspaceStateInternal(workspace);
+}
+
+void TabsForgetWorkspaceState(LPCWSTR workspace) noexcept {
+	if (workspace == nullptr || *workspace == L'\0') return;
+	const std::wstring cfg = NotaLocalDataPath(L"workspace_sessions.ini", false);
+	if (cfg.empty()) return;
+	const std::wstring section = WorkspaceSessionSection(workspace);
+	WritePrivateProfileStringW(section.c_str(), nullptr, nullptr, cfg.c_str());
+}
+
+static void TabsAutoSaveWorkspace() noexcept {
+	if (!g_sessionAutoSave || g_restoringWorkspace) return;
+	LPCWSTR workspace = WorkspaceGetFolder();
+	if (workspace == nullptr || *workspace == L'\0') return;
+	TabsSyncActive();
+	std::wstring key = workspace;
+	key += L'|';
+	key += std::to_wstring(g_active);
+	for (const TabDocState &t : g_tabs) {
+		if (t.file[0] == L'\0') continue;
+		key += L'|';
+		key += t.file;
+	}
+	if (key == g_lastAutoSaveKey) return;
+	g_lastAutoSaveKey = key;
+	TabsSaveWorkspaceStateInternal(workspace);
+}
+
+static bool TabsReadWorkspaceState(LPCWSTR workspace, std::vector<std::wstring> &files, std::wstring &activePath) noexcept {
+	files.clear();
+	activePath.clear();
+	if (workspace == nullptr || *workspace == L'\0') return false;
+	const std::wstring cfg = NotaLocalDataPath(L"workspace_sessions.ini", false);
+	if (cfg.empty()) return false;
+	const std::wstring section = WorkspaceSessionSection(workspace);
+	int count = GetPrivateProfileIntW(section.c_str(), L"count", 0, cfg.c_str());
+	if (count <= 0) return false;
+	if (count > kMaxWorkspaceTabs) count = kMaxWorkspaceTabs;
+	const int active = GetPrivateProfileIntW(section.c_str(), L"active", 0, cfg.c_str());
+	for (int i = 0; i < count; ++i) {
+		WCHAR key[32];
+		swprintf_s(key, COUNTOF(key), L"file%d", i);
+		WCHAR buf[MAX_PATH + 40];
+		buf[0] = L'\0';
+		GetPrivateProfileStringW(section.c_str(), key, L"", buf, COUNTOF(buf), cfg.c_str());
+		if (buf[0] == L'\0') continue;
+		const DWORD attr = GetFileAttributesW(buf);
+		if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		if (i == active) activePath = buf;
+		files.push_back(buf);
+	}
+	if (!files.empty() && activePath.empty()) activePath = files.front();
+	return !files.empty();
+}
+
+bool TabsRestoreWorkspaceState(LPCWSTR workspace, bool replaceExisting) noexcept {
+	if (!TabsIsEnabled() || workspace == nullptr || *workspace == L'\0') return false;
+	std::vector<std::wstring> files;
+	std::wstring activePath;
+	const bool hasSaved = TabsReadWorkspaceState(workspace, files, activePath);
+	if (!replaceExisting && !hasSaved) return false;
+
+	g_restoringWorkspace = true;
+	bool aborted = false;
+	if (replaceExisting) {
+		for (int guard = 0; guard < 2048; ++guard) {
+			TabsSyncActive();
+			if (g_tabs.size() == 1 && TabsIsBlankTab(&g_tabs[0])) break;
+			const int target = static_cast<int>(g_tabs.size()) - 1;
+			if (!TabsCloseAt(target)) {
+				aborted = true;
+				break;
+			}
+		}
+	}
+	int opened = 0;
+	if (!aborted) {
+		bool keepCurrent = false;
+		std::wstring keepPath;
+		if (!replaceExisting) {
+			TabsSyncActive();
+			if (g_active >= 0 && g_active < static_cast<int>(g_tabs.size())
+					&& g_tabs[static_cast<size_t>(g_active)].file[0] != L'\0') {
+				keepCurrent = true;
+				keepPath = g_tabs[static_cast<size_t>(g_active)].file;
+			}
+		}
+		for (const std::wstring &path : files) {
+			bool alreadyOpen = false;
+			if (!replaceExisting) {
+				for (const TabDocState &t : g_tabs) {
+					if (t.file[0] != L'\0' && _wcsicmp(t.file, path.c_str()) == 0) {
+						alreadyOpen = true;
+						break;
+					}
+				}
+			}
+			if (alreadyOpen) continue;
+			if (FileLoad(FileLoadFlag_Default, path.c_str())) {
+				++opened;
+			}
+		}
+		if (hasSaved && (replaceExisting || opened > 0)) {
+			const std::wstring &targetPath = (keepCurrent && !keepPath.empty()) ? keepPath : activePath;
+			if (!targetPath.empty()) {
+				TabsSyncActive();
+				for (int i = 0; i < static_cast<int>(g_tabs.size()); ++i) {
+					if (g_tabs[static_cast<size_t>(i)].file[0] != L'\0'
+							&& _wcsicmp(g_tabs[static_cast<size_t>(i)].file, targetPath.c_str()) == 0) {
+						if (i != g_active) TabsSwitchTo(i);
+						break;
+					}
+				}
+			}
+		}
+		if (replaceExisting || opened > 0) {
+			TabsRefresh();
+			TabsEnsureActiveVisible();
+			if (hwndEdit != nullptr) SetFocus(hwndEdit);
+		}
+	}
+	g_restoringWorkspace = false;
+	g_lastAutoSaveKey.clear();
+	if (!aborted && g_sessionAutoSave) {
+		TabsAutoSaveWorkspace();
+	}
+	return !aborted && opened > 0;
+}
+
+void TabsWorkspaceSessionEnableAutoSave() noexcept {
+	g_sessionAutoSave = true;
+	g_lastAutoSaveKey.clear();
+	TabsAutoSaveWorkspace();
 }

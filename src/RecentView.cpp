@@ -24,6 +24,7 @@
 #include "Terminal.h"
 #include "ShellMenu.h"
 #include "RecentView.h"
+#include "Tabs.h"
 #include "FileTree.h"
 
 extern HWND hwndEdit;
@@ -636,6 +637,7 @@ void RecentItemsRemovePath(LPCWSTR path) noexcept {
 			g_recent.erase(g_recent.begin() + static_cast<ptrdiff_t>(i));
 			SaveRecent();
 			ShellFoldersRemove(path);
+			TabsForgetWorkspaceState(path);
 			WelcomeViewRefresh();
 			return;
 		}
@@ -648,6 +650,7 @@ void RecentItemsRemove(int index) noexcept {
 	g_recent.erase(g_recent.begin() + index);
 	SaveRecent();
 	ShellFoldersRemove(path.c_str());
+	TabsForgetWorkspaceState(path.c_str());
 	ShellJumpListUpdate();
 	WelcomeViewRefresh();
 }

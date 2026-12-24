@@ -55,6 +55,12 @@ void TabsPrev() noexcept;
 bool TabsSaveAllOnExit() noexcept;
 int  TabsCount() noexcept;
 
+// Per-workspace open-file session persistence.
+void TabsSaveWorkspaceState(LPCWSTR workspace) noexcept;
+bool TabsRestoreWorkspaceState(LPCWSTR workspace, bool replaceExisting) noexcept;
+void TabsForgetWorkspaceState(LPCWSTR workspace) noexcept;
+void TabsWorkspaceSessionEnableAutoSave() noexcept;
+
 // Enumerate open documents (active tab first), for the search popup.
 struct TabOpenDoc {
 	HANDLE doc;

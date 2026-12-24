@@ -1056,6 +1056,8 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 		UpdateToolbar();
 		UpdateStatusbar();
 	}
+	TabsRestoreWorkspaceState(WorkspaceGetFolder(), false);
+	TabsWorkspaceSessionEnableAutoSave();
 	if (notepadAction > NotepadReplacementAction_Default) {
 		PostMessage(hwnd, WM_COMMAND, MAKEWPARAM(IDM_FILE_PRINT, 1), notepadAction);
 	}
@@ -1147,6 +1149,9 @@ static inline bool IsFileStartsWithDotLog() noexcept {
 #endif
 
 static void SaveAllSettings(bool destroy) noexcept {
+	if (destroy) {
+		TabsSaveWorkspaceState(WorkspaceGetFolder());
+	}
 	SaveSettings(false);
 	mruFile.MergeSave(bSaveRecentFiles, destroy);
 	mruFind.MergeSave(bSaveFindReplace, destroy);
@@ -1717,6 +1722,10 @@ static void UpdateStatusPath() noexcept {
 	}
 	StatusSetText(hwndStatus, StatusItem_Empty, tchDisplay);
 	SendMessage(hwndStatus, SB_SETTIPTEXT, StatusItem_Empty, AsInteger<LPARAM>(szLastFull));
+}
+
+bool NotaCodeIsInitialized() noexcept {
+	return bInitDone;
 }
 
 void UpdateWindowTitle() noexcept {

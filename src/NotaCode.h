@@ -255,6 +255,7 @@ void FindIniFile() noexcept;
 bool CreateIniFile(LPCWSTR lpszIniFile) noexcept;
 
 void UpdateWindowTitle() noexcept;
+bool NotaCodeIsInitialized() noexcept;
 void UpdateStatusbar() noexcept;
 void UpdateStatusBarCache(int item) noexcept;
 void UpdateToolbar() noexcept;
