@@ -309,6 +309,10 @@ struct Conversation {
 };
 static Conversation g_convs[AGENT_MAX_CONVERSATIONS];
 static int g_activeConv = 0;
+// One pending WM_AGENT_WAKE per conversation: the handler drains every queued
+// event anyway, so posting a wake for each single event floods the message
+// queue (restoring a big history used to post ~10 000 of them on startup).
+static volatile LONG g_wakePending[AGENT_MAX_CONVERSATIONS] = {};
 
 #define g_hax			(g_convs[g_activeConv].hax)
 #define g_inited		(g_convs[g_activeConv].inited)
@@ -905,7 +909,11 @@ static void RefreshModelLabel() noexcept {
 
 static void HaxNotify(void *user) noexcept {
 	AgentNotifyCtx *ctx = static_cast<AgentNotifyCtx *>(user);
-	if (ctx != nullptr && ctx->hwnd != nullptr) {
+	if (ctx == nullptr || ctx->hwnd == nullptr) {
+		return;
+	}
+	const int slot = (ctx->slot >= 0 && ctx->slot < AGENT_MAX_CONVERSATIONS) ? ctx->slot : 0;
+	if (InterlockedExchange(&g_wakePending[slot], 1) == 0) {
 		PostMessageW(ctx->hwnd, WM_AGENT_WAKE, static_cast<WPARAM>(ctx->slot), 0);
 	}
 }
@@ -4093,13 +4101,19 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 	}
 
 	case WM_AGENT_WAKE:
+	{
+		const int wakeSlot = static_cast<int>(wParam);
+		if (wakeSlot >= 0 && wakeSlot < AGENT_MAX_CONVERSATIONS) {
+			InterlockedExchange(&g_wakePending[wakeSlot], 0);
+		}
 		// Background conversations keep their events queued in their own DLL
 		// instance until the user switches back to them.
-		if (static_cast<int>(wParam) == g_activeConv) {
+		if (wakeSlot == g_activeConv) {
 			DrainEvents();
 			if (g_busy && g_hwnd != nullptr) SetTimer(hwnd, IDT_AGENT_POLL, 80, nullptr);
 		}
 		return 0;
+	}
 
 	case WM_VSCROLL: {
 		SCROLLINFO si;
