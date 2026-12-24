@@ -362,6 +362,9 @@ void HandleConnection(SOCKET s) noexcept {
 	} else if (path == "/api/select" && method == "POST") {
 		const int rc = SendAgentRequest(6, body, nullptr);
 		SendJson(s, 200, "OK", rc == 0, rc == 0 ? std::string() : "select failed");
+	} else if (path == "/api/open" && method == "POST") {
+		const int rc = SendAgentRequest(7, body, nullptr);
+		SendJson(s, 200, "OK", rc == 0, rc == 0 ? std::string() : "open failed");
 	} else {
 		SendJson(s, 404, "Not Found", false, "not found");
 	}
@@ -675,7 +678,11 @@ const char8_t kPage[] = u8R"HTML(<!doctype html>
 body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#121214;color:#e6e6ea;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 header{background:#1d1d20;border-bottom:1px solid #303036;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:2px;flex:none}
 header .ws{font-size:14px;font-weight:600;color:#e6e6ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header select{width:100%;background:#26262b;color:#e6e6ea;border:1px solid #3a3a42;border-radius:6px;padding:4px 6px;font-size:12px;margin-top:2px}
+header .convs{display:flex;flex-wrap:wrap;gap:4px}
+header .convs button{flex:0 1 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#26262b;color:#c8c8d0;border:1px solid #3a3a42;border-radius:6px;padding:6px 10px;font-size:12px;font-weight:400;text-align:left}
+header .convs button.on{background:#2b6cb0;border-color:#2b6cb0;color:#fff}
+
+header select{max-width:100%;margin-top:4px;background:#1c1c20;color:#b8b8c0;border:1px solid #2e2e34;border-radius:6px;padding:5px 8px;font-size:12px}
 header .meta{color:#9a9aa2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #log{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
 .msg{max-width:92%;padding:8px 10px;border-radius:10px;font-size:14px;line-height:1.45;word-break:break-word;white-space:pre-wrap}
@@ -709,7 +716,8 @@ button:disabled{opacity:.45}
 <body>
 <header>
 <div class="ws" id="ws">连接中…</div>
-<select id="conv" title="聊天窗口"></select>
+<div class="convs" id="conv" title="聊天窗口"></div>
+<select id="hist" title="打开历史会话"></select>
 <div class="meta" id="meta"></div>
 </header>
 <div id="log"></div>
@@ -725,26 +733,42 @@ button:disabled{opacity:.45}
 const qs=new URLSearchParams(location.search);
 let token=qs.get('token')||localStorage.getItem('nc_token')||'';
 if(qs.get('token'))localStorage.setItem('nc_token',token);
-let lastState=null,cachedEntries=[],lastSig=-1,lastCount=-1,pendingFull=false;
+let lastState=null,cachedEntries=[],lastSig=-1,lastCount=-1,pendingFull=false,lastLogHtml='',logConv=null,switchNote='';
 const expandedReasons=new Set();
 const logEl=document.getElementById('log'),wsEl=document.getElementById('ws'),metaEl=document.getElementById('meta'),convEl=document.getElementById('conv');
-let convSig='';
-function renderConversations(st){const list=st.conversations||[];const sig=JSON.stringify(list.map(c=>[c.id,c.title,c.busy?1:0]));if(sig!==convSig){convSig=sig;convEl.innerHTML='';for(const c of list){const opt=document.createElement('option');opt.value=String(c.id);opt.textContent='#'+(c.id+1)+' '+(c.title||'新会话')+(c.busy?' · 运行中':'');convEl.appendChild(opt);}convEl.style.display=list.length?'block':'none';}convEl.value=String(st.activeConv!=null?st.activeConv:0);}
-convEl.onchange=async()=>{try{const r=await api('/api/select',{method:'POST',body:convEl.value});if(r&&r.ok===false){alert('切换聊天窗口失败');}else{convSig='';lastSig=-1;lastCount=-1;cachedEntries=[];setTimeout(poll,120);}}catch(e){}};
+let convSig='',convPending=null,convPendingAt=0;let stateSeq=0,stateApplied=0,stateEpoch=0;function staleState(){stateEpoch++;stateApplied=stateSeq;}
+function renderConversations(st){const list=st.conversations||[];const active=String(st.activeConv!=null?st.activeConv:0);const sig=list.map(c=>c.id).join(',');if(sig!==convSig){convSig=sig;convEl.innerHTML='';for(const c of list){const b=document.createElement('button');b.type='button';b.value=String(c.id);b.onclick=()=>pickConversation(b.value);convEl.appendChild(b);}convEl.style.display=list.length?'flex':'none';}if(convPending!==null&&(convPending===active||Date.now()-convPendingAt>6000))convPending=null;const cur=(convPending!==null)?convPending:active;for(let i=0;i<list.length;i++){const c=list[i],b=convEl.children[i];if(!b)continue;const text='#'+(c.id+1)+' '+(c.title||'新会话')+(c.busy?' · 运行中':'');if(b.textContent!==text)b.textContent=text;b.classList.toggle('on',String(c.id)===cur);}}
+async function pickConversation(target){target=String(target);convPending=target;convPendingAt=Date.now();if(lastState)renderConversations(lastState);try{const r=await api('/api/select',{method:'POST',body:target});if(!r||r.ok===false){convPending=null;alert('切换聊天窗口失败');}else{lastSig=-1;lastCount=-1;cachedEntries=[];expandedReasons.clear();}staleState();if(lastState)renderConversations(lastState);setTimeout(poll,120);}catch(e){convPending=null;if(lastState)renderConversations(lastState);}}
+const histEl=document.getElementById('hist');let histSig='';
+function renderHistory(st){const list=st.history||[];const sig=list.map(h=>h.path).join('\n');if(sig!==histSig){histSig=sig;histEl.innerHTML='';if(list.length){const ph=document.createElement('option');ph.value='';ph.textContent='历史会话 ('+list.length+')…';histEl.appendChild(ph);for(const h of list){const op=document.createElement('option');op.value=h.path;op.textContent=(h.date?h.date+' ':'')+(h.title||'历史会话');histEl.appendChild(op);}}histEl.style.display=list.length?'':'none';}}
+async function openHistory(path){try{const r=await api('/api/open',{method:'POST',body:path});if(!r||r.ok===false){alert('打开历史会话失败');}else{lastSig=-1;lastCount=-1;cachedEntries=[];expandedReasons.clear();}staleState();setTimeout(poll,120);}catch(e){}}
+histEl.onchange=()=>{const v=histEl.value;histEl.value='';if(v)openHistory(v);};
 const inputEl=document.getElementById('input'),sendBtn=document.getElementById('send'),stopBtn=document.getElementById('stop'),newBtn=document.getElementById('new');
 function esc(s){return(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function md(s){s=esc(s||'');s=s.replace(/```[^\n]*\n([\s\S]*?)```/g,(m,code)=>'<pre>'+code+'</pre>');s=s.replace(/`([^`\n]+)`/g,'<code>$1</code>');s=s.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');return s;}
 function needToken(){token=prompt('请输入电脑端显示的密钥：')||'';if(token)localStorage.setItem('nc_token',token);}
 async function api(path,opts){opts=opts||{};opts.headers=Object.assign({'X-Token':token},opts.headers||{});const r=await fetch(path,opts);if(r.status===401){needToken();throw new Error('unauthorized');}return await r.json();}
-function requestFull(){if(pendingFull)return;pendingFull=true;fetch('/api/state?imgs=1',{headers:{'X-Token':token}}).then(r=>r.ok?r.json():null).then(st=>{if(st){lastState=st;cachedEntries=st.entries||[];lastSig=st.imgSig;lastCount=cachedEntries.length;render();}}).catch(()=>{}).finally(()=>{pendingFull=false;});}
+function requestFull(ep){if(pendingFull)return;pendingFull=true;fetch('/api/state?imgs=1',{headers:{'X-Token':token}}).then(r=>r.ok?r.json():null).then(st=>{if(st&&ep===stateEpoch){lastState=st;cachedEntries=st.entries||[];lastSig=st.imgSig;lastCount=cachedEntries.length;render();}}).catch(()=>{}).finally(()=>{pendingFull=false;});}
 function eachImageHTML(imgs){if(!imgs||!imgs.length)return'';let h='<div class="imgs">';for(const src of imgs){if(src)h+='<img src="'+esc(src)+'">';}h+='</div>';return h;}
 function render(){if(!lastState)return;const st=lastState;
 wsEl.textContent='工作区：'+(st.workspaceName||'(未打开)')+(st.workspace?'  ·  '+st.workspace:'');
 document.title=(st.workspaceName||'NotaCode')+' · NotaCode Agent';
-renderConversations(st);
+renderConversations(st);renderHistory(st);
 const parts=[];if(st.provider||st.model)parts.push((st.provider||'')+' · '+(st.model||''));parts.push(st.busy?(st.status||'运行中…'):'空闲');
 metaEl.textContent=parts.join('  |  ');
-const entries=st.entries||[];let html='';
+let html='';try{html=entriesHtml(st);}catch(err){html='<div class="msg error">消息渲染失败：'+esc(String((err&&err.message)||err))+'</div>';}
+if(logConv!==null&&logConv!==st.activeConv){const mc=(st.conversations||[]).find(x=>x.id===st.activeConv);switchNote='<div class="msg note">已切换到 #'+((Number(st.activeConv)||0)+1)+(mc&&mc.title?' '+esc(mc.title):'')+'</div>';}
+logConv=st.activeConv;
+const stick=logEl.scrollTop+logEl.clientHeight>=logEl.scrollHeight-60;
+const body=switchNote+(html||'<div class="msg note">暂无消息</div>');if(body!==lastLogHtml){lastLogHtml=body;logEl.innerHTML=body;
+logEl.querySelectorAll('details.reason').forEach(d=>{const i=d.dataset.i;d.open=expandedReasons.has(i);d.addEventListener('toggle',()=>{if(d.open)expandedReasons.add(i);else expandedReasons.delete(i);});});}
+if(stick)logEl.scrollTop=logEl.scrollHeight;
+sendBtn.textContent=st.busy?'补充输入':'发送';
+stopBtn.classList.toggle('hidden',!st.busy);
+stopBtn.disabled=!st.busy;
+inputEl.placeholder=st.busy?'运行中输入并发送 = 补充输入':'输入消息…';
+sendBtn.disabled=!st.canSend;}
+function entriesHtml(st){const entries=st.entries||[];let html='';
 for(let i=0;i<entries.length;i++){const e=entries[i];let imgs=e.images;
 if(!imgs&&cachedEntries[i]&&cachedEntries[i].kind===e.kind&&cachedEntries[i].images)imgs=cachedEntries[i].images;
 if(e.kind==='reasoning'){html+='<details class="reason" data-i="'+i+'"><summary>思考过程</summary><div class="reasonbody">'+esc(e.text)+'</div></details>';}
@@ -756,23 +780,15 @@ if(e.output)html+='<div class="out">'+esc(e.output)+'</div>';
 html+=eachImageHTML(imgs)+'</div>';}
 else if(e.kind==='error'){html+='<div class="msg error">'+esc(e.text)+'</div>';}
 else{html+='<div class="msg '+(e.kind==='done'?'done':'note')+'">'+esc(e.text)+'</div>';}}
-const stick=logEl.scrollTop+logEl.clientHeight>=logEl.scrollHeight-60;
-logEl.innerHTML=html||'<div class="msg note">暂无消息</div>';
-logEl.querySelectorAll('details.reason').forEach(d=>{const i=d.dataset.i;d.open=expandedReasons.has(i);d.addEventListener('toggle',()=>{if(d.open)expandedReasons.add(i);else expandedReasons.delete(i);});});
-if(stick)logEl.scrollTop=logEl.scrollHeight;
-sendBtn.textContent=st.busy?'补充输入':'发送';
-stopBtn.classList.toggle('hidden',!st.busy);
-stopBtn.disabled=!st.busy;
-inputEl.placeholder=st.busy?'运行中输入并发送 = 补充输入':'输入消息…';
-sendBtn.disabled=!st.canSend;}
-async function poll(){try{const st=await api('/api/state');lastState=st;const count=(st.entries||[]).length;
-if(st.imgSig!==lastSig||count!==lastCount||!cachedEntries.length){requestFull();}
-render();}catch(e){}}
+return html;}
+async function poll(){const seq=++stateSeq,ep=stateEpoch;try{const st=await api('/api/state');if(ep!==stateEpoch||seq<=stateApplied)return;stateApplied=seq;lastState=st;const count=(st.entries||[]).length;
+if(st.imgSig!==lastSig||count!==lastCount||!cachedEntries.length){requestFull(ep);}
+render();}catch(e){if(ep===stateEpoch)metaEl.textContent='连接中断，正在重试…';}}
 sendBtn.onclick=async()=>{const text=inputEl.value.trim();if(!text)return;inputEl.value='';autoGrow();
 try{const r=await api('/api/send',{method:'POST',body:text});if(r&&r.ok===false){alert('发送失败：'+(r.error||''));}setTimeout(poll,150);}catch(e){}};
 inputEl.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&!ev.shiftKey&&!ev.isComposing){ev.preventDefault();sendBtn.click();}});
 stopBtn.onclick=async()=>{try{await api('/api/cancel',{method:'POST'});setTimeout(poll,150);}catch(e){}};
-newBtn.onclick=async()=>{if(!confirm('开始新会话？'))return;try{await api('/api/new',{method:'POST'});lastSig=-1;lastCount=-1;cachedEntries=[];setTimeout(poll,200);}catch(e){}};
+newBtn.onclick=async()=>{if(!confirm('开始新会话？'))return;try{await api('/api/new',{method:'POST'});lastSig=-1;lastCount=-1;cachedEntries=[];expandedReasons.clear();staleState();setTimeout(poll,200);}catch(e){}};
 function autoGrow(){inputEl.style.height='auto';inputEl.style.height=Math.min(inputEl.scrollHeight,120)+'px';}
 inputEl.addEventListener('input',autoGrow);
 if(!token)needToken();

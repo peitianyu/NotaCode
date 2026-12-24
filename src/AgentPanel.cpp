@@ -934,10 +934,23 @@ static void BindNotify() noexcept {
 	}
 }
 
+// The remote page lists the folder's history sessions. hax__session_info()
+// rescans the sessions folder and parses every session file on each call, so
+// keep the rendered JSON and rebuild it only when the live session changes.
+static std::string g_remoteHistoryJson;
+static std::vector<std::string> g_remoteHistoryPaths;
+static std::wstring g_remoteHistoryWs;
+static bool g_remoteHistoryValid = false;
+
+static void InvalidateRemoteHistory() noexcept {
+	g_remoteHistoryValid = false;
+}
+
 static void UpdateSessionPath() noexcept {
 	if (!g_inited || g_hax.session_path == nullptr) return;
 	const char *p = g_hax.session_path();
 	if (p != nullptr && *p != '\0') {
+		if (g_convs[g_activeConv].sessionPath != p) InvalidateRemoteHistory();
 		g_convs[g_activeConv].sessionPath = p;
 	}
 }
@@ -1033,6 +1046,7 @@ static void ShutdownConversationBackend(int slot) noexcept {
 }
 
 static void ResetAllConversations() noexcept {
+	InvalidateRemoteHistory();
 	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; i++) {
 		ShutdownConversationBackend(i);
 	}
@@ -1710,6 +1724,64 @@ static std::wstring RemoteConversationTitle(int slot) noexcept {
 	return U(L"New conversation", L"新会话");
 }
 
+// What the desktop header shows so the user can tell which chat is on screen.
+// With a single live conversation the title is enough; with parallel chats the
+// slot number keeps them apart.
+static std::wstring HeaderConversationLabel() noexcept {
+	int live = 0;
+	for (int i = 0; i < AGENT_MAX_CONVERSATIONS; ++i) {
+		if (g_convs[i].used) ++live;
+	}
+	std::wstring label = RemoteConversationTitle(g_activeConv);
+	if (live > 1) label = L"#" + std::to_wstring(g_activeConv + 1) + L"  " + label;
+	if (g_busy) label += U(L"  · running", L"  · 运行中");
+	return label;
+}
+
+static bool OpenHistorySessionPath(const char *path) noexcept;
+static int FindLiveConversationByPath(const char *path) noexcept;
+
+static void AppendRemoteHistory(std::string &out, const std::wstring &ws) noexcept {
+	if (!g_remoteHistoryValid || g_remoteHistoryWs != ws) {
+		std::string json;
+		json += ",\"history\":[";
+		g_remoteHistoryPaths.clear();
+		bool firstHist = true;
+		const int count = (g_hax.session_count && g_hax.session_info) ? g_hax.session_count() : 0;
+		for (int i = 0; i < count && i < 8; ++i) {
+			char title[512] = { 0 };
+			char path[1024] = { 0 };
+			long long mtime = 0;
+			if (g_hax.session_info(i, title, static_cast<int>(sizeof(title)), path,
+				static_cast<int>(sizeof(path)), &mtime) != 0) {
+				continue;
+			}
+			if (FindLiveConversationByPath(path) >= 0) continue;
+			if (!firstHist) json += ",";
+			firstHist = false;
+			g_remoteHistoryPaths.push_back(path);
+			json += "{\"path\":";
+			AppendJsonString(json, path);
+			json += ",\"title\":";
+			AppendJsonString(json, title);
+			WCHAR date[32] = L"";
+			const time_t tt = static_cast<time_t>(mtime);
+			struct tm lt;
+			if (localtime_s(&lt, &tt) == 0) {
+				swprintf_s(date, COUNTOF(date), L"%02d-%02d %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+			}
+			json += ",\"date\":";
+			AppendJsonString(json, WideToUtf8(date));
+			json += "}";
+		}
+		json += "]";
+		g_remoteHistoryJson = json;
+		g_remoteHistoryWs = ws;
+		g_remoteHistoryValid = true;
+	}
+	out += g_remoteHistoryJson;
+}
+
 static void RemoteBuildStateJson(std::string &out, bool includeImages) noexcept {
 	out.clear();
 	std::wstring ws;
@@ -1754,6 +1826,7 @@ static void RemoteBuildStateJson(std::string &out, bool includeImages) noexcept 
 		out += "}";
 	}
 	out += "]";
+	AppendRemoteHistory(out, ws);
 	out += ",\"canSend\":";
 	out += g_inited ? "true" : "false";
 	size_t imgSig = 0;
@@ -1872,6 +1945,26 @@ static void AgentRemoteHandle(AgentRemoteRequest &req) noexcept {
 		req.result = 0;
 		break;
 	}
+	case 7: {
+		// only paths the page was just offered as history may be opened
+		const std::string path(req.input);
+		bool listed = false;
+		if (g_remoteHistoryValid) {
+			for (const std::string &histPath : g_remoteHistoryPaths) {
+				if (histPath == path) {
+					listed = true;
+					break;
+				}
+			}
+		}
+		if (!listed) break;
+		if (g_hwndMain != nullptr) AgentPanelShow(g_hwndMain);
+		if (OpenHistorySessionPath(path.c_str())) {
+			InvalidateRemoteHistory();
+			req.result = 0;
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -1963,6 +2056,7 @@ static void LoadHistorySession(const char *path) noexcept {
 	}
 	ClearEntries();
 	g_convs[g_activeConv].sessionPath = path;
+	InvalidateRemoteHistory();
 	g_autoRestored = true;
 	if (g_hax.has_previous_session) g_canResume = g_hax.has_previous_session() != 0;
 	g_status = U(L"restored history session", L"已恢复历史会话");
@@ -1970,6 +2064,31 @@ static void LoadHistorySession(const char *path) noexcept {
 	FoldAllTurns();
 	g_needLayout = true;
 	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+// Opens a disk history session the way the conversation menu does: into the
+// active conversation when idle, or into a fresh slot when the active agent is
+// still running in the background.
+static bool OpenHistorySessionPath(const char *path) noexcept {
+	if (!g_inited || path == nullptr || *path == '\0') return false;
+	if (g_busy) {
+		const int slot = AllocFreshConversationSlot();
+		if (slot < 0) {
+			AddNoteText(U(L"Too many parallel agents are running. Wait for one to finish first.",
+				L"并行运行中的 Agent 已达上限，请等待其中一个完成。"), false);
+			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+			return false;
+		}
+		ActivateConversation(slot, true);
+		EnsureInit();
+		if (!g_inited) {
+			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+			return false;
+		}
+		g_autoRestored = true;
+	}
+	LoadHistorySession(path);
+	return true;
 }
 
 static std::wstring EscapeMenuText(const std::wstring &s, size_t maxLen = 64) noexcept {
@@ -2075,24 +2194,7 @@ static void ShowHistoryMenu() noexcept {
 		ActivateConversation(t.conv, true);
 		return;
 	}
-	if (!g_inited) return;
-	if (g_busy) {
-		const int slot = AllocFreshConversationSlot();
-		if (slot < 0) {
-			AddNoteText(U(L"Too many parallel agents are running. Wait for one to finish first.",
-				L"并行运行中的 Agent 已达上限，请等待其中一个完成。"), false);
-			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
-			return;
-		}
-		ActivateConversation(slot, true);
-		EnsureInit();
-		if (!g_inited) {
-			if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
-			return;
-		}
-		g_autoRestored = true;
-	}
-	LoadHistorySession(t.path.c_str());
+	OpenHistorySessionPath(t.path.c_str());
 }
 
 //----------------------------------------------------------------------
@@ -3648,8 +3750,16 @@ static void PaintAgent(HDC hdc) noexcept {
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.title);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.text);
-			RECT tr = { pad, NcScale(6), w - btn * 2 - pad, NcScale(26) };
+			RECT tr = { pad, NcScale(6), g_rcMore.left - NcScale(6), NcScale(26) };
 			DrawTextW(mem, L"CHAT", -1, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			// current conversation title after "CHAT" so parallel chats are told apart
+			SIZE chatSize = { 0, 0 };
+			GetTextExtentPoint32W(mem, L"CHAT", 4, &chatSize);
+			SelectObject(mem, g_fonts.smallFont);
+			SetTextColor(mem, pal.muted);
+			const std::wstring convLabel = HeaderConversationLabel();
+			RECT cr = { pad + chatSize.cx + NcScale(8), NcScale(8), g_rcMore.left - NcScale(6), NcScale(26) };
+			DrawTextW(mem, convLabel.c_str(), -1, &cr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
 		// model / status line
