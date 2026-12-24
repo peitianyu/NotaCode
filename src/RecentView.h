@@ -18,6 +18,10 @@
 
 void RecentItemsInit() noexcept;
 // Record `path` (folder or file) as most recent, tagged with the current env.
+// Hide one recent item from the welcome view and the taskbar jump list.
+void RecentItemsRemove(int index) noexcept;
+// Hide one recent item by path (used for jump-list removal); caller updates jump list.
+void RecentItemsRemovePath(LPCWSTR path) noexcept;
 void RecentItemsRecord(LPCWSTR path, bool isDir) noexcept;
 // Update the current workspace's entry with the current terminal environment.
 void RecentItemsRecordCurrentEnv() noexcept;

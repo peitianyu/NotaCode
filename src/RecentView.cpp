@@ -63,8 +63,8 @@ void SaveRecent() noexcept {
 	const std::wstring cfg = ConfigPath();
 	if (cfg.empty()) return;
 	// wipe existing entries first
-	const int oldCount = GetPrivateProfileIntW(L"recent", L"count", 0, cfg.c_str());
-	for (int i = 0; i < oldCount && i < 32; i++) {
+	// clear all keys, including stale leftovers beyond count
+	for (int i = 0; i < 32; i++) {
 		WCHAR key[32];
 		swprintf_s(key, COUNTOF(key), L"item%d", i);
 		WritePrivateProfileStringW(L"recent", key, nullptr, cfg.c_str());
@@ -128,6 +128,9 @@ HWND g_hwndParent = nullptr;
 bool g_visible = false;
 bool g_dismissed = false;
 HANDLE g_lastDoc = nullptr;
+int g_hoverRow = -1;
+bool g_hoverClose = false;
+bool g_trackingMouse = false;
 
 struct Fonts {
 	UINT dpi = 0;
@@ -222,6 +225,8 @@ struct Layout {
 	RECT rcNewFile = {};
 	bool hasWorkspace = false;
 	RECT rcRows[kShowRecent] = {};
+	RECT rcClose[kShowRecent] = {};
+	RECT rcEmpty = {};
 	int count = 0;
 };
 
@@ -247,7 +252,15 @@ Layout ComputeLayout(int w, int h) noexcept {
 	l.count = count;
 	for (int i = 0; i < count; i++) {
 		l.rcRows[i] = { x, y, x + listW, y + RowHeight() };
+		const int closeSize = NcScale(24);
+		l.rcClose[i] = { l.rcRows[i].right - NcScale(10) - closeSize,
+			l.rcRows[i].top + (RowHeight() - closeSize) / 2,
+			l.rcRows[i].right - NcScale(10),
+			l.rcRows[i].top + (RowHeight() + closeSize) / 2 };
 		y += RowHeight() + RowGap();
+	}
+	if (count == 0) {
+		l.rcEmpty = { x, y, x + listW, y + NcScale(40) };
 	}
 	return l;
 }
@@ -294,8 +307,8 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, pal.muted);
 		RECT sr = l.rcSub;
-		const std::wstring sub = U(L"Click to open directly  ·  newest 6 items  ·  tag shows the terminal environment",
-			L"点击直接打开 · 显示最近 6 个 · 右侧标签为当时的终端环境");
+		const std::wstring sub = U(L"Click to open  ·  × removes from list  ·  newest 6 items  ·  tag shows the terminal environment",
+			L"点击打开 · 点 × 从列表移除 · 显示最近 6 个 · 右侧标签为当时的终端环境");
 		DrawTextW(mem, sub.c_str(), -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 		SelectObject(mem, oldFont);
 	}
@@ -357,8 +370,10 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			SelectObject(mem, oldFont);
 			x += bw + NcScale(10);
 		}
-		// env badge on the right
-		int rightText = row.right - pad;
+		// env badge on the right (leave room for the remove button)
+		RECT closeRc = l.rcClose[i];
+		const bool closeHover = (i == g_hoverRow && g_hoverClose);
+		int rightText = closeRc.left - NcScale(6);
 		{
 			const std::wstring env = info.env ? info.env : L"";
 			if (!env.empty()) {
@@ -367,8 +382,8 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 				GetTextExtentPoint32W(mem, env.c_str(), static_cast<int>(env.size()), &sz);
 				const int bw = sz.cx + NcScale(14);
 				const int bh = g_fonts.hSmall + NcScale(6);
-				RECT er = { row.right - pad - bw, row.top + (row.bottom - row.top - bh) / 2,
-					row.right - pad, row.top + (row.bottom - row.top + bh) / 2 };
+				RECT er = { rightText - bw, row.top + (row.bottom - row.top - bh) / 2,
+					rightText, row.top + (row.bottom - row.top + bh) / 2 };
 				FillRectColor(mem, er, pal.badgeBg);
 				SetBkMode(mem, TRANSPARENT);
 				SetTextColor(mem, pal.badgeText);
@@ -376,6 +391,17 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 				SelectObject(mem, oldFont);
 				rightText = er.left - NcScale(10);
 			}
+		}
+		// close button: remove this entry from the recent list
+		{
+			if (closeHover) {
+				FillRectColor(mem, closeRc, pal.hover);
+			}
+			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.bold);
+			SetBkMode(mem, TRANSPARENT);
+			SetTextColor(mem, closeHover ? pal.text : pal.muted);
+			DrawTextW(mem, L"×", -1, &closeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			SelectObject(mem, oldFont);
 		}
 		// name + path
 		const std::wstring full = info.path ? info.path : L"";
@@ -400,7 +426,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 		}
 	}
 	if (RecentItemsCount() == 0) {
-		RECT r = { NcScale(20), h / 2, w - NcScale(20), h / 2 + NcScale(30) };
+		RECT r = l.rcEmpty;
 		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.ui);
 		SetBkMode(mem, TRANSPARENT);
 		SetTextColor(mem, pal.muted);
@@ -480,13 +506,51 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		}
 		const int hit = HitTestRow(l, pt);
 		if (hit >= 0) {
-			OpenItem(hit);
+			if (PtInRect(&l.rcClose[hit], pt)) {
+				g_hoverRow = -1;
+				g_hoverClose = false;
+				RecentItemsRemove(hit);
+			} else {
+				OpenItem(hit);
+			}
 		} else {
 			// Ignore blank-area clicks so the welcome view stays visible instead of
 			// dropping into an empty untitled edit buffer.
 		}
 		return 0;
 	}
+	case WM_MOUSEMOVE: {
+		if (!g_trackingMouse) {
+			TRACKMOUSEEVENT tme = {};
+			tme.cbSize = sizeof(tme);
+			tme.dwFlags = TME_LEAVE;
+			tme.hwndTrack = hwnd;
+			if (TrackMouseEvent(&tme)) g_trackingMouse = true;
+		}
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		EnsureFonts();
+		const Layout l = ComputeLayout(rc.right, rc.bottom);
+		const int row = HitTestRow(l, pt);
+		const bool overClose = row >= 0 && PtInRect(&l.rcClose[row], pt);
+		if (row != g_hoverRow || overClose != g_hoverClose) {
+			g_hoverRow = row;
+			g_hoverClose = overClose;
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		const bool clickable = row >= 0 || (l.hasWorkspace && PtInRect(&l.rcNewFile, pt));
+		SetCursor(LoadCursorW(nullptr, clickable ? IDC_HAND : IDC_ARROW));
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		g_trackingMouse = false;
+		if (g_hoverRow != -1 || g_hoverClose) {
+			g_hoverRow = -1;
+			g_hoverClose = false;
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		return 0;
 	case WM_SETCURSOR:
 		if (LOWORD(lParam) == HTCLIENT) {
 			POINT pt;
@@ -511,6 +575,9 @@ LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		DestroyFonts();
 		g_hwnd = nullptr;
 		g_visible = false;
+		g_hoverRow = -1;
+		g_hoverClose = false;
+		g_trackingMouse = false;
 		return 0;
 	default:
 		break;
@@ -531,8 +598,10 @@ std::wstring RecentCurrentEnvLabel() noexcept {
 }
 
 void RecentItemsInit() noexcept {
+	const std::wstring cfg = ConfigPath();
+	const bool hasStore = !cfg.empty() && GetFileAttributesW(cfg.c_str()) != INVALID_FILE_ATTRIBUTES;
 	LoadRecent();
-	if (g_recent.empty()) {
+	if (g_recent.empty() && !hasStore) {
 		// seed from the current workspace and the recent folders list
 		const std::wstring env = RecentCurrentEnvLabel();
 		auto seed = [&](const std::wstring &path) {
@@ -556,6 +625,30 @@ void RecentItemsInit() noexcept {
 		}
 		if (!g_recent.empty()) SaveRecent();
 	}
+	WelcomeViewRefresh();
+}
+
+void RecentItemsRemovePath(LPCWSTR path) noexcept {
+	if (path == nullptr || *path == L'\0') return;
+	const std::wstring norm = NormalizeRecentPath(path);
+	for (size_t i = 0; i < g_recent.size(); i++) {
+		if (_wcsicmp(g_recent[i].path.c_str(), norm.c_str()) == 0) {
+			g_recent.erase(g_recent.begin() + static_cast<ptrdiff_t>(i));
+			SaveRecent();
+			ShellFoldersRemove(path);
+			WelcomeViewRefresh();
+			return;
+		}
+	}
+}
+
+void RecentItemsRemove(int index) noexcept {
+	if (index < 0 || index >= static_cast<int>(g_recent.size())) return;
+	const std::wstring path = g_recent[static_cast<size_t>(index)].path;
+	g_recent.erase(g_recent.begin() + index);
+	SaveRecent();
+	ShellFoldersRemove(path.c_str());
+	ShellJumpListUpdate();
 	WelcomeViewRefresh();
 }
 

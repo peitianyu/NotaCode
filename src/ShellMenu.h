@@ -21,6 +21,7 @@ bool ShellMenuIsInstalled() noexcept;
 void ShellFoldersReset() noexcept;						// empty the list (while loading settings)
 void ShellFoldersAppend(LPCWSTR lpszFolder) noexcept;	// add at the end (loading settings)
 void ShellFoldersAdd(LPCWSTR lpszFolder) noexcept;		// add at the front (folder opened)
+void ShellFoldersRemove(LPCWSTR lpszFolder) noexcept;	// remove one entry (user hid it from recent list)
 int  ShellFoldersCount() noexcept;
 LPCWSTR ShellFoldersGet(int index) noexcept;
 // Rebuild the taskbar jump list: recent folders category + recent files

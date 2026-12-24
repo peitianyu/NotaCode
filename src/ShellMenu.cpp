@@ -223,6 +223,22 @@ void ShellFoldersAdd(LPCWSTR lpszFolder) noexcept {
 	}
 }
 
+void ShellFoldersRemove(LPCWSTR lpszFolder) noexcept {
+	if (lpszFolder == nullptr || *lpszFolder == L'\0') {
+		return;
+	}
+	std::wstring folder(lpszFolder);
+	while (folder.size() > 3 && folder.back() == L'\\') {
+		folder.resize(folder.size() - 1);
+	}
+	for (size_t i = 0; i < s_folders.size(); i++) {
+		if (_wcsicmp(s_folders[i].c_str(), folder.c_str()) == 0) {
+			s_folders.erase(s_folders.begin() + i);
+			break;
+		}
+	}
+}
+
 int ShellFoldersCount() noexcept {
 	return static_cast<int>(s_folders.size());
 }
@@ -249,6 +265,49 @@ static void ShellJumpListSetTitle(IShellLinkW *psl, LPCWSTR lpszTitle) noexcept 
 	pps->Release();
 }
 
+// The shell reports destinations the user removed from the jump list (right-click
+// -> Remove from this list). Forget the matching recent entry so it does not come back.
+static void ShellJumpListHandleRemoved(IObjectArray *pRemoved) noexcept {
+	if (pRemoved == nullptr) return;
+	UINT count = 0;
+	if (FAILED(pRemoved->GetCount(&count))) return;
+	for (UINT i = 0; i < count; i++) {
+		IUnknown *punk = nullptr;
+		if (FAILED(pRemoved->GetAt(i, IID_IUnknown, reinterpret_cast<void **>(&punk))) || punk == nullptr) continue;
+		bool handled = false;
+		IShellLinkW *psl = nullptr;
+		if (SUCCEEDED(punk->QueryInterface(IID_PPV_ARGS(&psl)))) {
+			WCHAR args[1024] = L"";
+			psl->GetArguments(args, COUNTOF(args));
+			LPCWSTR q1 = wcschr(args, L'"');
+			if (q1 != nullptr) {
+				LPCWSTR q2 = wcschr(q1 + 1, L'"');
+				if (q2 != nullptr) {
+					std::wstring path(q1 + 1, q2 - q1 - 1);
+					RecentItemsRemovePath(path.c_str());
+					handled = true;
+				}
+			} else if (args[0] != L'\0') {
+				RecentItemsRemovePath(args);
+				handled = true;
+			}
+			psl->Release();
+		}
+		if (!handled) {
+			IShellItem *psi = nullptr;
+			if (SUCCEEDED(punk->QueryInterface(IID_PPV_ARGS(&psi)))) {
+				PWSTR name = nullptr;
+				if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name != nullptr) {
+					RecentItemsRemovePath(name);
+					CoTaskMemFree(name);
+				}
+				psi->Release();
+			}
+		}
+		punk->Release();
+	}
+}
+
 void ShellJumpListUpdate() noexcept {
 	if (g_wchAppUserModelID[0] == L'\0') {
 		return;	// no AppUserModelID -> the shell keeps no jump list for this process
@@ -265,6 +324,7 @@ void ShellJumpListUpdate() noexcept {
 		return;
 	}
 	if (pRemoved != nullptr) {
+		ShellJumpListHandleRemoved(pRemoved);
 		pRemoved->Release();
 	}
 
