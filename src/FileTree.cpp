@@ -53,6 +53,9 @@ static HFONT g_treeFont;
 static int g_treeFontPt = 9;
 static void TreeStopWatcher() noexcept;
 static void TreeStartWatcher(LPCWSTR root) noexcept;
+static bool g_treeDragging = false;
+static HTREEITEM g_treeDragDropTarget = nullptr;
+static std::vector<std::wstring> g_treeDragPaths;
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
@@ -129,21 +132,13 @@ static bool TreeIsDir(LPCWSTR pszPath, std::wstring *pResolved = nullptr) noexce
 	return bDir;
 }
 
-static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
-	// drop existing children first (refresh)
-	HTREEITEM hChild = TreeView_GetChild(hwndTree, hItem);
-	while (hChild != nullptr) {
-		HTREEITEM hNext = TreeView_GetNextSibling(hwndTree, hChild);
-		TreeView_DeleteItem(hwndTree, hChild);
-		hChild = hNext;
-	}
-
-	// a symlinked folder is enumerated through its target: Win32 cannot list "link\*"
+static void TreeEnumerateDir(LPCWSTR pszDir, std::vector<TreeEntry> &dirs, std::vector<TreeEntry> &files) {
+	dirs.clear();
+	files.clear();
 	std::wstring realDir;
 	TreeResolvePath(pszDir, realDir);
 	LPCWSTR pszEnum = realDir.c_str();
 
-	std::vector<TreeEntry> dirs, files;
 	WCHAR pattern[MAX_PATH + 8];
 	lstrcpynW(pattern, pszEnum, MAX_PATH);
 	lstrcatW(pattern, L"\\*");
@@ -177,6 +172,24 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 	auto cmp = [](const TreeEntry &a, const TreeEntry &b) { return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0; };
 	std::sort(dirs.begin(), dirs.end(), cmp);
 	std::sort(files.begin(), files.end(), cmp);
+}
+
+static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
+	// drop existing children first (refresh)
+	HTREEITEM hChild = TreeView_GetChild(hwndTree, hItem);
+	while (hChild != nullptr) {
+		HTREEITEM hNext = TreeView_GetNextSibling(hwndTree, hChild);
+		TreeView_DeleteItem(hwndTree, hChild);
+		hChild = hNext;
+	}
+
+	// a symlinked folder is enumerated through its target: Win32 cannot list "link\*"
+	std::wstring realDir;
+	TreeResolvePath(pszDir, realDir);
+	LPCWSTR pszEnum = realDir.c_str();
+
+	std::vector<TreeEntry> dirs, files;
+	TreeEnumerateDir(pszDir, dirs, files);
 
 	auto insertOne = [&](const TreeEntry &e) {
 		std::wstring full(pszEnum);
@@ -528,12 +541,53 @@ static HTREEITEM TreeFindItemByPath(HTREEITEM hParent, LPCWSTR lpszPath) noexcep
 	return nullptr;
 }
 
+static bool TreeDirChildrenMatchDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
+	std::vector<TreeEntry> dirs, files;
+	TreeEnumerateDir(pszDir, dirs, files);
+	std::vector<const TreeEntry *> expected;
+	expected.reserve(dirs.size() + files.size());
+	for (const TreeEntry &e : dirs) expected.push_back(&e);
+	for (const TreeEntry &e : files) expected.push_back(&e);
+	std::wstring realDir;
+	TreeResolvePath(pszDir, realDir);
+	size_t index = 0;
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		if (index >= expected.size()) return false;
+		WCHAR path[MAX_PATH];
+		if (!TreeGetItemPath(h, path, COUNTOF(path))) return false;
+		LPCWSTR base = PathFindFileNameW(path);
+		if (base == nullptr || _wcsicmp(base, expected[index]->name.c_str()) != 0) return false;
+		std::wstring full = realDir + L"\\" + expected[index]->name;
+		if (_wcsicmp(path, full.c_str()) != 0) return false;
+		++index;
+	}
+	return index == expected.size();
+}
+
+static bool TreeVisibleStructureMatchesDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
+	if (!TreeDirChildrenMatchDisk(hItem, pszDir)) return false;
+	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		TVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = TVIF_PARAM | TVIF_STATE;
+		it.stateMask = TVIS_EXPANDED;
+		it.hItem = h;
+		if (!TreeView_GetItem(hwndTree, &it)) continue;
+		if ((it.state & TVIS_EXPANDED) == 0) continue;
+		LPCWSTR path = reinterpret_cast<LPCWSTR>(it.lParam);
+		if (path == nullptr || !TreeIsDir(path)) continue;
+		if (!TreeVisibleStructureMatchesDisk(h, path)) return false;
+	}
+	return true;
+}
+
 static void TreeRefreshFromDisk() noexcept {
 	if (hwndTree == nullptr) return;
 	HTREEITEM root = TreeView_GetRoot(hwndTree);
 	if (root == nullptr) return;
 	WCHAR rootPath[MAX_PATH];
 	if (!TreeGetItemPath(root, rootPath, COUNTOF(rootPath))) return;
+	if (TreeVisibleStructureMatchesDisk(root, rootPath)) return;
 
 	std::vector<std::wstring> expanded;
 	TreeCollectExpanded(root, expanded);
@@ -1085,7 +1139,241 @@ static void TreeApplyFont() noexcept {
 		InvalidateRect(hwndTree, nullptr, TRUE);
 	}
 }
+static bool TreeIsSameOrSubPath(LPCWSTR pszPath, LPCWSTR pszBase) noexcept {
+	if (pszPath == nullptr || pszBase == nullptr || *pszBase == L'\0') return false;
+	const int len = lstrlenW(pszBase);
+	if (_wcsnicmp(pszPath, pszBase, len) != 0) return false;
+	return pszPath[len] == L'\0' || pszPath[len] == L'\\' || pszPath[len] == L'/';
+}
+
+static std::wstring TreeNormalizeDir(const std::wstring &path) noexcept {
+	std::wstring s = path;
+	while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+	if (s.size() == 2 && s[1] == L':') s += L'\\';
+	return s;
+}
+
+static HTREEITEM TreeDropTargetFromPoint(POINT pt) noexcept {
+	if (hwndTree == nullptr) return nullptr;
+	HTREEITEM root = TreeView_GetRoot(hwndTree);
+	TVHITTESTINFO ht;
+	memset(&ht, 0, sizeof(ht));
+	ht.pt = pt;
+	HTREEITEM h = TreeView_HitTest(hwndTree, &ht);
+	if (h == nullptr) return root;
+	std::wstring path;
+	if (!TreeItemPath(h, path)) return root;
+	std::wstring resolved;
+	if (TreeIsDir(path.c_str(), &resolved)) return h;
+	HTREEITEM parent = TreeView_GetParent(hwndTree, h);
+	return (parent != nullptr) ? parent : root;
+}
+
+static bool TreeDropTargetDir(HTREEITEM hItem, std::wstring &dir, std::wstring &itemPath) noexcept {
+	if (hItem == nullptr) return false;
+	std::wstring path;
+	if (!TreeItemPath(hItem, path)) return false;
+	std::wstring resolved;
+	if (!TreeIsDir(path.c_str(), &resolved)) return false;
+	dir = resolved.empty() ? path : resolved;
+	itemPath = path;
+	return true;
+}
+
+static bool TreePerformTransfer(std::vector<std::wstring> sources, LPCWSTR pszDestDir, bool bMove) noexcept {
+	if (sources.empty() || pszDestDir == nullptr || *pszDestDir == L'\0') return false;
+	LPCWSTR rootWs = WorkspaceGetFolder();
+	const std::wstring destNorm = TreeNormalizeDir(pszDestDir);
+	std::vector<std::wstring> filtered;
+	for (const std::wstring &src : sources) {
+		if (src.empty()) continue;
+		if (rootWs != nullptr && *rootWs != L'\0' && _wcsicmp(src.c_str(), rootWs) == 0) continue;
+		const DWORD attr = GetFileAttributesW(src.c_str());
+		if (attr == INVALID_FILE_ATTRIBUTES) continue;
+		if (TreeIsSameOrSubPath(pszDestDir, src.c_str())) continue;
+		const std::wstring srcNorm = TreeNormalizeDir(src);
+		const std::wstring parentNorm = TreeNormalizeDir(DirNameOf(srcNorm));
+		if (_wcsicmp(parentNorm.c_str(), destNorm.c_str()) == 0) continue;
+		bool nestedInSource = false;
+		for (const std::wstring &other : sources) {
+			if (_wcsicmp(other.c_str(), src.c_str()) != 0 && TreeIsSameOrSubPath(src.c_str(), other.c_str())) {
+				nestedInSource = true;
+				break;
+			}
+		}
+		if (nestedInSource) continue;
+		filtered.push_back(src);
+	}
+	if (filtered.empty()) return false;
+
+	bool bOk = false;
+	IFileOperation *pfo = nullptr;
+	if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&pfo))) && pfo != nullptr) {
+		pfo->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_RENAMEONCOLLISION);
+		IShellItem *pDest = nullptr;
+		if (SUCCEEDED(SHCreateItemFromParsingName(pszDestDir, nullptr, IID_PPV_ARGS(&pDest))) && pDest != nullptr) {
+			HRESULT addHr = S_OK;
+			for (const std::wstring &src : filtered) {
+				IShellItem *pSrc = nullptr;
+				if (SUCCEEDED(SHCreateItemFromParsingName(src.c_str(), nullptr, IID_PPV_ARGS(&pSrc))) && pSrc != nullptr) {
+					const HRESULT hr = bMove ? pfo->MoveItem(pSrc, pDest, nullptr, nullptr) : pfo->CopyItem(pSrc, pDest, nullptr, nullptr);
+					pSrc->Release();
+					if (FAILED(hr)) addHr = hr;
+				} else {
+					addHr = E_FAIL;
+				}
+			}
+			HRESULT hr = SUCCEEDED(addHr) ? pfo->PerformOperations() : addHr;
+			if (SUCCEEDED(hr)) {
+				BOOL aborted = FALSE;
+				if (SUCCEEDED(pfo->GetAnyOperationsAborted(&aborted)) && aborted) hr = E_ABORT;
+			}
+			if (SUCCEEDED(hr)) bOk = true;
+			pDest->Release();
+		}
+		pfo->Release();
+	}
+	if (!bOk) {
+		MessageBoxW(g_hwndMain,
+			UiText(L"Drag and drop failed (the target may already exist).",
+				L"\u62d6\u62fd\u5931\u8d25\uff08\u76ee\u6807\u53ef\u80fd\u5df2\u5b58\u5728\uff09\u3002"),
+			UiText(L"Drag and Drop", L"\u62d6\u62fd"), MB_OK | MB_ICONWARNING);
+	}
+	return bOk;
+}
+
+static void TreeRefreshAfterTransfer(LPCWSTR targetItemPath) noexcept {
+	if (hwndTree == nullptr) return;
+	TreeRefreshFromDisk();
+	HTREEITEM root = TreeView_GetRoot(hwndTree);
+	if (root == nullptr) return;
+	HTREEITEM hTarget = nullptr;
+	if (targetItemPath != nullptr && *targetItemPath != L'\0') {
+		WCHAR rootPath[MAX_PATH];
+		if (TreeGetItemPath(root, rootPath, COUNTOF(rootPath)) && _wcsicmp(rootPath, targetItemPath) == 0) {
+			hTarget = root;
+		} else {
+			hTarget = TreeFindItemByPath(root, targetItemPath);
+		}
+	}
+	if (hTarget != nullptr) {
+		TreeRefreshDir(hTarget, true);
+		TreeView_EnsureVisible(hwndTree, hTarget);
+	}
+}
+
+static void TreeCancelInternalDrag() noexcept {
+	if (!g_treeDragging) return;
+	g_treeDragging = false;
+	if (hwndTree != nullptr) {
+		if (GetCapture() == hwndTree) ReleaseCapture();
+		TreeView_SelectDropTarget(hwndTree, nullptr);
+	}
+	g_treeDragDropTarget = nullptr;
+	g_treeDragPaths.clear();
+}
+
+static bool TreeStartInternalDrag(HTREEITEM hItem) noexcept {
+	if (hwndTree == nullptr || hItem == nullptr) return false;
+	HTREEITEM root = TreeView_GetRoot(hwndTree);
+	if (hItem == root) return false;
+	std::wstring path;
+	if (!TreeItemPath(hItem, path)) return false;
+	g_treeDragPaths.clear();
+	LPCWSTR rootWs = WorkspaceGetFolder();
+	if (TreePathSelected(path)) {
+		for (const std::wstring &p : g_treeSel) {
+			if (p.empty()) continue;
+			if (rootWs != nullptr && *rootWs != L'\0' && _wcsicmp(p.c_str(), rootWs) == 0) continue;
+			if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+			g_treeDragPaths.push_back(p);
+		}
+	}
+	if (g_treeDragPaths.empty()) {
+		if (rootWs != nullptr && *rootWs != L'\0' && _wcsicmp(path.c_str(), rootWs) == 0) return false;
+		g_treeDragPaths.push_back(path);
+	}
+	g_treeDragging = true;
+	g_treeDragDropTarget = nullptr;
+	SetCapture(hwndTree);
+	return true;
+}
+
+static void TreeDropExternalFiles(HDROP hDrop) noexcept {
+	if (hDrop == nullptr || hwndTree == nullptr) return;
+	POINT pt;
+	DragQueryPoint(hDrop, &pt);
+	HTREEITEM hTarget = TreeDropTargetFromPoint(pt);
+	std::wstring destDir, targetItemPath;
+	if (!TreeDropTargetDir(hTarget, destDir, targetItemPath)) {
+		LPCWSTR ws = WorkspaceGetFolder();
+		if (ws != nullptr && *ws != L'\0') {
+			destDir = ws;
+			targetItemPath = ws;
+		}
+	}
+	if (!destDir.empty()) {
+		std::vector<std::wstring> sources;
+		const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+		for (UINT i = 0; i < count; ++i) {
+			WCHAR path[1024];
+			if (DragQueryFileW(hDrop, i, path, COUNTOF(path)) > 0) {
+				sources.emplace_back(path);
+			}
+		}
+		bool bMove = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) bMove = false;
+		if (TreePerformTransfer(std::move(sources), destDir.c_str(), bMove)) {
+			TreeRefreshAfterTransfer(targetItemPath.c_str());
+		}
+	}
+	DragFinish(hDrop);
+}
+
 static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_DROPFILES) {
+		TreeDropExternalFiles(reinterpret_cast<HDROP>(wParam));
+		return 0;
+	}
+	if (g_treeDragging) {
+		if (umsg == WM_MOUSEMOVE) {
+			const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			HTREEITEM hTarget = TreeDropTargetFromPoint(pt);
+			if (hTarget != g_treeDragDropTarget) {
+				g_treeDragDropTarget = hTarget;
+				TreeView_SelectDropTarget(hwnd, hTarget);
+			}
+			return 0;
+		}
+		if (umsg == WM_LBUTTONUP) {
+			POINT pt;
+			GetCursorPos(&pt);
+			ScreenToClient(hwnd, &pt);
+			HTREEITEM hTarget = TreeDropTargetFromPoint(pt);
+			std::vector<std::wstring> dragPaths = std::move(g_treeDragPaths);
+			g_treeDragDropTarget = nullptr;
+			g_treeDragging = false;
+			if (GetCapture() == hwnd) ReleaseCapture();
+			TreeView_SelectDropTarget(hwnd, nullptr);
+			std::wstring destDir, targetItemPath;
+			if (hTarget != nullptr && TreeDropTargetDir(hTarget, destDir, targetItemPath)) {
+				const bool bCopy = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+				if (TreePerformTransfer(std::move(dragPaths), destDir.c_str(), !bCopy)) {
+					TreeRefreshAfterTransfer(targetItemPath.c_str());
+				}
+			}
+			g_treeDragPaths.clear();
+			return 0;
+		}
+		if (umsg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+			TreeCancelInternalDrag();
+			return 0;
+		}
+		if (umsg == WM_CANCELMODE || umsg == WM_CAPTURECHANGED) {
+			TreeCancelInternalDrag();
+			if (umsg == WM_CAPTURECHANGED) return 0;
+		}
+	}
 	if (umsg == WM_MOUSEWHEEL && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		if (delta != 0) {
@@ -1214,6 +1502,10 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 						}
 					}
 				}
+			} else if (code == static_cast<int>(TVN_BEGINDRAGW)) {
+				const NMTREEVIEWW *nmtv = reinterpret_cast<const NMTREEVIEWW *>(lParam);
+				TreeStartInternalDrag(nmtv->itemNew.hItem);
+				return 0;
 			} else if (code == static_cast<int>(NM_CLICK)) {
 				TreeHandleLeftClick();
 				return 0;
@@ -1280,6 +1572,7 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 		0, 0, 0, 0, hwndTreeHost, nullptr, GetModuleHandleW(nullptr), nullptr);
 	if (hwndTree != nullptr) {
 		g_treeOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndTree, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreeSubclassProc)));
+		DragAcceptFiles(hwndTree, TRUE);
 		TreeApplyFont();
 	}
 
