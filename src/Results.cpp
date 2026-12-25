@@ -46,13 +46,15 @@ enum {
 
 struct ResultItem {
 	int kind;
-	HANDLE doc;			// document owning the match (may be closed later)
+	HANDLE doc;			// document owning the match (may be closed later); null for on-disk matches
 	intptr_t pos;		// match start, byte offset in the document
 	int lenBytes;		// match length in bytes
 	int line;			// 1-based line number
 	int count;			// group only: number of matches
 	int hlStart;		// match offset inside text, in wide chars
 	int hlLen;			// match length inside text, in wide chars
+	int occ;			// file matches: 0-based occurrence of the query on the line
+	std::wstring file;	// file matches: path to open on jump
 	std::wstring text;	// group: file path; match: line text
 };
 
@@ -153,6 +155,57 @@ static void ResultsEnsureVisible(int index) noexcept {
 
 // ------------------------------------------------------------------ jump
 
+static void ResultsJumpFile(const ResultItem &it) noexcept {
+	if (it.file.empty()) {
+		return;
+	}
+	if (!FileLoad(FileLoadFlag_Default, it.file.c_str())) {
+		return;
+	}
+	Sci_Line line = (it.line > 0) ? static_cast<Sci_Line>(it.line - 1) : 0;
+	const Sci_Line lineCount = SciCall_GetLineCount();
+	if (line >= lineCount) {
+		line = (lineCount > 0) ? (lineCount - 1) : 0;
+	}
+	bool selected = false;
+	if (!g_query.empty()) {
+		const UINT cp = SciCall_GetCodePage();
+		const int codepage = (cp != 0) ? static_cast<int>(cp) : CP_ACP;
+		const int qlen = static_cast<int>(g_query.size());
+		const int nq = WideCharToMultiByte(codepage, 0, g_query.c_str(), qlen, nullptr, 0, nullptr, nullptr);
+		if (nq > 0) {
+			std::string needle(static_cast<size_t>(nq), '\0');
+			WideCharToMultiByte(codepage, 0, g_query.c_str(), qlen, &needle[0], nq, nullptr, nullptr);
+			const Sci_Position lineStart = SciCall_PositionFromLine(line);
+			const Sci_Position lineEnd = SciCall_GetLineEndPosition(line);
+			Sci_Position from = lineStart;
+			const int wanted = (it.occ > 0) ? it.occ : 0;
+			int seen = 0;
+			while (from <= lineEnd && nq > 0) {
+				Sci_TextToFindFull ttf = { { from, lineEnd }, needle.c_str(), static_cast<Sci_PositionU>(needle.size()), { 0, 0 } };
+				const Sci_Position pos = SciCall_FindTextFull(0, &ttf);
+				if (pos < 0) {
+					break;
+				}
+				if (seen >= wanted) {
+					SciCall_SetSel(pos + static_cast<Sci_Position>(needle.size()), pos);
+					SciCall_EnsureVisibleEnforcePolicy(line);
+					selected = true;
+					break;
+				}
+				seen++;
+				from = pos + static_cast<Sci_Position>(needle.size());
+				if (from <= pos) {
+					from = pos + 1;
+				}
+			}
+		}
+	}
+	if (!selected) {
+		SciCall_EnsureVisibleEnforcePolicy(line);
+	}
+}
+
 static void ResultsJump(int index) noexcept {
 	if (index < 0 || index >= static_cast<int>(g_items.size())) {
 		return;
@@ -172,13 +225,15 @@ static void ResultsJump(int index) noexcept {
 				SciCall_SetDocPointer(it.doc);
 			}
 		}
-	}
-	if (it.pos >= 0) {
-		const Sci_Position pos = static_cast<Sci_Position>(it.pos);
-		SciCall_SetSel(pos + it.lenBytes, pos);
-		SciCall_EnsureVisibleEnforcePolicy(SciCall_LineFromPosition(pos));
-	} else if (it.line > 0) {
-		SciCall_EnsureVisibleEnforcePolicy(it.line - 1);
+		if (it.pos >= 0) {
+			const Sci_Position pos = static_cast<Sci_Position>(it.pos);
+			SciCall_SetSel(pos + it.lenBytes, pos);
+			SciCall_EnsureVisibleEnforcePolicy(SciCall_LineFromPosition(pos));
+		} else if (it.line > 0) {
+			SciCall_EnsureVisibleEnforcePolicy(it.line - 1);
+		}
+	} else if (!it.file.empty()) {
+		ResultsJumpFile(it);
 	}
 	if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
 		SetFocus(hwndEdit);
@@ -612,13 +667,26 @@ void ResultsBegin(const WCHAR *query, bool bNewSearch) noexcept {
 	}
 }
 
-void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int colBytes, int lenBytes,
-	const char *lineText, int lineLen, UINT codepage) noexcept {
+static void ResultsAddMatchInternal(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int colBytes,
+	int lenBytes, const char *lineText, int lineLen, UINT codepage, int occ) noexcept {
 	if (g_totalMatches >= kMaxMatches) {
 		return;
 	}
 
-	if (g_lastGroup < 0 || g_items[static_cast<size_t>(g_lastGroup)].doc != doc) {
+	const std::wstring fileStr = (file != nullptr && *file != L'\0') ? file : UiText(L"Untitled", L"未命名");
+	const bool bDiskMatch = (doc == nullptr);
+	bool bNewGroup = (g_lastGroup < 0);
+	if (!bNewGroup) {
+		const ResultItem &last = g_items[static_cast<size_t>(g_lastGroup)];
+		if (last.kind != ResultItem_Group) {
+			bNewGroup = true;
+		} else if (bDiskMatch) {
+			bNewGroup = (last.doc != nullptr || last.text != fileStr);
+		} else {
+			bNewGroup = (last.doc != doc);
+		}
+	}
+	if (bNewGroup) {
 		ResultItem grp;
 		grp.kind = ResultItem_Group;
 		grp.doc = doc;
@@ -628,8 +696,9 @@ void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int 
 		grp.count = 0;
 		grp.hlStart = 0;
 		grp.hlLen = 0;
-		grp.text = (file != nullptr && *file != L'\0') ? file : UiText(L"Untitled", L"未命名");
-		g_items.push_back(grp);
+		grp.occ = 0;
+		grp.text = fileStr;
+		g_items.push_back(std::move(grp));
 		g_lastGroup = static_cast<int>(g_items.size()) - 1;
 		g_fileCount++;
 	}
@@ -644,6 +713,10 @@ void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int 
 	it.count = 0;
 	it.hlStart = 0;
 	it.hlLen = 0;
+	it.occ = (occ >= 0) ? occ : 0;
+	if (bDiskMatch) {
+		it.file = fileStr;
+	}
 
 	const UINT cp = (codepage != 0) ? codepage : CP_ACP;
 	if (lineText != nullptr && lineLen > 0) {
@@ -688,6 +761,16 @@ void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int 
 	if (hwndResults != nullptr) {
 		InvalidateRect(hwndResults, nullptr, FALSE);
 	}
+}
+
+void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int colBytes, int lenBytes,
+	const char *lineText, int lineLen, UINT codepage) noexcept {
+	ResultsAddMatchInternal(doc, file, line, pos, colBytes, lenBytes, lineText, lineLen, codepage, -1);
+}
+
+void ResultsAddFileMatch(const WCHAR *file, int line, int occ, int colBytes, int lenBytes,
+	const char *lineText, int lineLen, UINT codepage) noexcept {
+	ResultsAddMatchInternal(nullptr, file, line, 0, colBytes, lenBytes, lineText, lineLen, codepage, occ);
 }
 
 void ResultsFinish() noexcept {

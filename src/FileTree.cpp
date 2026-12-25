@@ -35,6 +35,7 @@
 #include "Terminal.h"
 #include "GitView.h"
 #include "AgentPanel.h"
+#include "Search.h"
 
 #define FILETREE_CLASS_NAME		L"NP4FileTree"
 #define WM_APP_FILETREE_CHANGED	(WM_APP + 0x81)
@@ -321,6 +322,7 @@ enum {
 	TreeCmd_Refresh,
 	TreeCmd_GitGraph,
 	TreeCmd_AddToChat,
+	TreeCmd_SearchInFolder,
 };
 
 struct TreePromptData {
@@ -1081,6 +1083,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_Reveal, UiText(L"Reveal in File Explorer", L"在资源管理器中显示"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_OpenTerminal, UiText(L"Open in Integrated Terminal", L"在集成终端中打开"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_AddToChat, UiText(L"Add to Chat", L"添加到聊天"));
+	AppendMenuW(hMenu, MF_STRING, TreeCmd_SearchInFolder, UiText(L"Search in Folder", L"在文件夹中搜索"));
 	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyPath, UiText(L"Copy Path", L"复制路径"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_CopyRelPath, UiText(L"Copy Relative Path", L"复制相对路径"));
@@ -1135,6 +1138,9 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		break;
 	case TreeCmd_AddToChat:
 		AgentPanelAddContextPath(bIsLink ? resolvedPath.c_str() : path);
+		break;
+	case TreeCmd_SearchInFolder:
+		SearchShowInFolder(g_hwndMain, dirPath);
 		break;
 	default:
 		break;

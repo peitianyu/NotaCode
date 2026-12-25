@@ -11,6 +11,9 @@
 
 // Shows (or toggles) the search popup.
 void SearchShow(HWND hwndMain) noexcept;
+// Opens the search popup scoped to a folder and searches files inside it
+// recursively (results open the file on disk when selected).
+void SearchShowInFolder(HWND hwndMain, LPCWSTR folderPath) noexcept;
 // Message loop hook: true if the message belongs to the search popup and
 // must not be eaten by the main window accelerator table.
 bool SearchEatsKey(const MSG *msg) noexcept;

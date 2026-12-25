@@ -12,9 +12,9 @@
 //        行 9: [2026-12-16 ...] [STATE_INFO] LOCATE STATE CHANGE ...
 //        行 11: ...
 //
-//  Both the native Find All (Ctrl+F -> Find All) and the search across
-//  open files (Alt+Shift+F) feed this panel. Clicking a match activates
-//  the tab that owns the document and jumps to the match.
+//  The native Find All (Ctrl+F -> Find All), the search across open files
+//  (Alt+Shift+F) and folder search all feed this panel. Clicking a match
+//  activates the owning tab or opens the file from disk and jumps to it.
 //======================================================================
 #pragma once
 
@@ -37,6 +37,12 @@ void ResultsBegin(const WCHAR *query, bool bNewSearch) noexcept;
 // document, colBytes/lenBytes locate the match inside lineText (lineLen
 // bytes, in the given codepage).
 void ResultsAddMatch(HANDLE doc, const WCHAR *file, int line, intptr_t pos, int colBytes, int lenBytes,
+	const char *lineText, int lineLen, UINT codepage) noexcept;
+
+// Append one match from a file on disk (not necessarily open yet). Clicking
+// opens the file and jumps to line/occurrence. occ is the 0-based occurrence
+// of the query on that line.
+void ResultsAddFileMatch(const WCHAR *file, int line, int occ, int colBytes, int lenBytes,
 	const char *lineText, int lineLen, UINT codepage) noexcept;
 
 // All matches appended: refresh scrollbar and repaint.
