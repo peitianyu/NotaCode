@@ -503,6 +503,8 @@ static void SearchHide() noexcept {
 	}
 }
 
+static bool SearchIsWholeWord(const std::string &hay, int codepage, size_t pos, size_t len) noexcept;
+
 static void SearchJumpCurrentDoc(int line, LPCWSTR query, int occ) noexcept {
 	Sci_Line targetLine = (line > 0) ? static_cast<Sci_Line>(line - 1) : 0;
 	const Sci_Line lineCount = SciCall_GetLineCount();
@@ -520,15 +522,26 @@ static void SearchJumpCurrentDoc(int line, LPCWSTR query, int occ) noexcept {
 			WideCharToMultiByte(codepage, 0, query, qlen, &needle[0], nq, nullptr, nullptr);
 			const Sci_Position lineStart = SciCall_PositionFromLine(targetLine);
 			const Sci_Position lineEnd = SciCall_GetLineEndPosition(targetLine);
+			std::string lineText;
+			if (g_wholeWord && lineEnd > lineStart) {
+				lineText.resize(static_cast<size_t>(lineEnd - lineStart));
+				const Sci_TextRangeFull tr = { { lineStart, lineEnd }, &lineText[0] };
+				SciCall_GetTextRangeFull(&tr);
+			}
+			const UINT findFlags = g_matchCase ? SCFIND_MATCHCASE : 0;
 			Sci_Position from = lineStart;
 			const int wanted = (occ > 0) ? occ : 0;
 			int seen = 0;
 			while (from <= lineEnd && nq > 0) {
-				const UINT findFlags = (g_matchCase ? SCFIND_MATCHCASE : 0) | (g_wholeWord ? SCFIND_WHOLEWORD : 0);
 				Sci_TextToFindFull ttf = { { from, lineEnd }, needle.c_str(), static_cast<Sci_PositionU>(needle.size()), { 0, 0 } };
 				const Sci_Position pos = SciCall_FindTextFull(findFlags, &ttf);
 				if (pos < 0) {
 					break;
+				}
+				if (g_wholeWord
+					&& !SearchIsWholeWord(lineText, codepage, static_cast<size_t>(pos - lineStart), needle.size())) {
+					from = pos + 1;
+					continue;
 				}
 				if (seen >= wanted) {
 					SciCall_SetSel(pos + static_cast<Sci_Position>(needle.size()), pos);
@@ -974,21 +987,92 @@ static void SearchPaintWindow(HWND hwnd) noexcept {
 	EndPaint(hwnd, &ps);
 }
 
-static bool SearchIsWordByte(char ch) noexcept {
-	const unsigned char c = static_cast<unsigned char>(ch);
-	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-		|| c == '_' || c >= 0x80;
+// Byte length of the character starting at `at` in document codepage text.
+static size_t SearchCharLenAt(const std::string &hay, int codepage, size_t at) noexcept {
+	if (at >= hay.size()) {
+		return 0;
+	}
+	const unsigned char b = static_cast<unsigned char>(hay[at]);
+	const size_t avail = hay.size() - at;
+	if (codepage == CP_UTF8) {
+		size_t len = 1;
+		if ((b & 0xE0) == 0xC0) {
+			len = 2;
+		} else if ((b & 0xF0) == 0xE0) {
+			len = 3;
+		} else if ((b & 0xF8) == 0xF0) {
+			len = 4;
+		}
+		return (len <= avail) ? len : 1;
+	}
+	if (IsDBCSLeadByteEx(static_cast<UINT>(codepage), b) && avail >= 2) {
+		return 2;
+	}
+	return 1;
 }
 
-// Whole-word check for a match at [pos, pos + len) in the haystack.
-static bool SearchIsWholeWord(const std::string &hay, size_t pos, size_t len) noexcept {
+// Start offset of the character that ends right before `at`.
+static size_t SearchCharStartBefore(const std::string &hay, int codepage, size_t at) noexcept {
+	if (at == 0) {
+		return 0;
+	}
+	if (at > hay.size()) {
+		at = hay.size();
+	}
+	if (codepage == CP_UTF8) {
+		size_t back = 1;
+		while (back < 4 && at > back
+			&& (static_cast<unsigned char>(hay[at - back]) & 0xC0) == 0x80) {
+			back++;
+		}
+		return at - back;
+	}
+	if (at >= 2 && IsDBCSLeadByteEx(static_cast<UINT>(codepage), static_cast<unsigned char>(hay[at - 2]))) {
+		return at - 2;
+	}
+	return at - 1;
+}
+
+// True when the character at `at` is a word character: ASCII letters, digits
+// and underscore, plus any Unicode letter or digit (CJK ideographs, kana,
+// hangul, accented Latin, ...). Punctuation and whitespace are not.
+static bool SearchIsWordCharAt(const std::string &hay, int codepage, size_t at) noexcept {
+	if (at >= hay.size()) {
+		return false;
+	}
+	const size_t len = SearchCharLenAt(hay, codepage, at);
+	WCHAR wch[4] = {};
+	const int count = MultiByteToWideChar(static_cast<UINT>(codepage), 0, hay.data() + at,
+		static_cast<int>(len), wch, COUNTOF(wch));
+	if (count <= 0) {
+		return false;
+	}
+	for (int i = 0; i < count; i++) {
+		if (wch[i] == L'_') {
+			return true;
+		}
+		if (wch[i] >= 0xD800 && wch[i] <= 0xDFFF) {
+			return true;	// surrogate pair, e.g. CJK ext. B ideographs
+		}
+		WORD type = 0;
+		if (GetStringTypeW(CT_CTYPE1, &wch[i], 1, &type) && (type & (C1_ALPHA | C1_DIGIT)) != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Whole-word check for a match at [pos, pos + len); neighbours are compared as
+// whole characters so CJK text splits on punctuation instead of byte values.
+static bool SearchIsWholeWord(const std::string &hay, int codepage, size_t pos, size_t len) noexcept {
 	if (!g_wholeWord) {
 		return true;
 	}
-	if (pos > 0 && SearchIsWordByte(hay[pos - 1])) {
+	if (pos > 0 && SearchIsWordCharAt(hay, codepage, SearchCharStartBefore(hay, codepage, pos))) {
 		return false;
 	}
-	if (pos + len < hay.size() && SearchIsWordByte(hay[pos + len])) {
+	const size_t next = pos + len;
+	if (next < hay.size() && SearchIsWordCharAt(hay, codepage, next)) {
 		return false;
 	}
 	return true;
@@ -1053,7 +1137,7 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 			if (pos == std::string::npos) {
 				break;
 			}
-			if (!SearchIsWholeWord(hayLower, pos, needle.size())) {
+			if (!SearchIsWholeWord(hayLower, CP_UTF8, pos, needle.size())) {
 				from = pos + 1;
 				continue;
 			}
@@ -1078,8 +1162,6 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 				occ = 0;
 				prevMatchLine = curLine;
 			}
-			const int lineBytes = static_cast<int>(le - ls);
-
 			SearchHit hit;
 			hit.doc = nullptr;
 			hit.pos = 0;
@@ -1244,7 +1326,7 @@ static void SearchRun() noexcept {
 			if (pos == std::string::npos) {
 				break;
 			}
-			if (!SearchIsWholeWord(hayLower, pos, needle.size())) {
+			if (!SearchIsWholeWord(hayLower, codepage, pos, needle.size())) {
 				from = pos + 1;
 				continue;
 			}
