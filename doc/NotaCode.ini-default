@@ -1437,6 +1437,8 @@ active=#DCDCDC
 danger=#CD3131
 warn=#BF8803
 ok=#098658
+; 0 disables hover/fade animations (system "show animations" also disables them)
+animations=1
 [UiFonts]
 ui=font:Segoe UI Variable Text; size:15
 small=font:Segoe UI Variable Text; size:13

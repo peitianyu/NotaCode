@@ -589,6 +589,8 @@
     <ClCompile Include="..\..\src\Dialogs.cpp" />
     <ClCompile Include="..\..\src\UiTheme.cpp" />
     <ClCompile Include="..\..\src\UiDraw.cpp" />
+    <ClCompile Include="..\..\src\UiAnim.cpp" />
+    <ClCompile Include="..\..\src\UiDialog.cpp" />
     <ClCompile Include="..\..\src\UiChrome.cpp" />
     <ClCompile Include="..\..\src\CommandPalette.cpp" />
     <ClCompile Include="..\..\src\UiStatusBar.cpp" />
@@ -797,6 +799,8 @@
     <ClInclude Include="..\..\src\NotaUtil.h" />
     <ClInclude Include="..\..\src\UiTheme.h" />
     <ClInclude Include="..\..\src\UiDraw.h" />
+    <ClInclude Include="..\..\src\UiAnim.h" />
+    <ClInclude Include="..\..\src\UiDialog.h" />
     <ClInclude Include="..\..\src\UiChrome.h" />
     <ClInclude Include="..\..\src\CommandPalette.h" />
     <ClInclude Include="..\..\src\UiStatusBar.h" />

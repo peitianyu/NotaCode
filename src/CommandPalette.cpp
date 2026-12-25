@@ -21,6 +21,7 @@
 #include "DarkMode.h"
 #include "UiTheme.h"
 #include "UiDraw.h"
+#include "UiAnim.h"
 #include "NotaCode.h"
 #include "Workspace.h"
 #include "CommandPalette.h"
@@ -68,6 +69,15 @@ static int s_rowH = 0;
 static int s_inputH = 0;
 static int s_paletteW = 0;
 static int s_paletteH = 0;
+
+// appear animation: 130ms ease-out fade + 6px slide-up
+static const UINT_PTR kPaletteAnimTimer = 1;
+static const int kPaletteAnimDurationMs = 130;
+static const int kPaletteAnimSlidePx = 6;
+static bool s_animating = false;
+static bool s_layered = false;
+static DWORD s_animStart = 0;
+static float s_animEase = 1.0f;
 
 //----------------------------------------------------------------------
 // Data: workspace files
@@ -314,11 +324,15 @@ static void UpdateGeometry() noexcept {
 	if (newW > maxW && maxW > NcScale(320)) newW = maxW;
 	const int x = rcOwner.left + ((rcOwner.right - rcOwner.left) - newW) / 2;
 	const int y = rcOwner.top + NcScale(88);
+	const int slide = s_animating
+		? static_cast<int>((1.0f - s_animEase) * NcScale(kPaletteAnimSlidePx) + 0.5f)
+		: 0;
+	const int drawY = y + slide;
 
 	if (newW != s_paletteW || newH != s_paletteH) {
 		s_paletteW = newW;
 		s_paletteH = newH;
-		SetWindowPos(s_hwnd, HWND_TOPMOST, x, y, newW, newH, SWP_NOACTIVATE);
+		SetWindowPos(s_hwnd, HWND_TOPMOST, x, drawY, newW, newH, SWP_NOACTIVATE);
 		const int radius = NcScale(10);
 		HRGN rgn = CreateRoundRectRgn(0, 0, newW + 1, newH + 1, radius * 2, radius * 2);
 		SetWindowRgn(s_hwnd, rgn, TRUE);
@@ -327,8 +341,8 @@ static void UpdateGeometry() noexcept {
 	} else {
 		RECT cur;
 		GetWindowRect(s_hwnd, &cur);
-		if (cur.left != x || cur.top != y) {
-			SetWindowPos(s_hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+		if (cur.left != x || cur.top != drawY) {
+			SetWindowPos(s_hwnd, HWND_TOPMOST, x, drawY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
 		}
 	}
 }
@@ -339,7 +353,59 @@ static void RefreshFonts() noexcept {
 	}
 }
 
+static void StopPaletteAnim() noexcept {
+	if (s_animating && s_hwnd != nullptr) {
+		KillTimer(s_hwnd, kPaletteAnimTimer);
+	}
+	s_animating = false;
+	s_animEase = 1.0f;
+	if (s_hwnd != nullptr && s_layered) {
+		SetLayeredWindowAttributes(s_hwnd, 0, 255, LWA_ALPHA);
+	}
+}
+
+static void TickPaletteAnim() noexcept {
+	if (!s_animating || s_hwnd == nullptr) return;
+	const DWORD elapsed = GetTickCount() - s_animStart;
+	const float t = static_cast<float>(elapsed) / static_cast<float>(kPaletteAnimDurationMs);
+	if (t >= 1.0f) {
+		s_animEase = 1.0f;
+		s_animating = false;
+		KillTimer(s_hwnd, kPaletteAnimTimer);
+		if (s_layered) {
+			SetLayeredWindowAttributes(s_hwnd, 0, 255, LWA_ALPHA);
+		}
+		UpdateGeometry();
+		InvalidateRect(s_hwnd, nullptr, FALSE);
+		return;
+	}
+	const float inv = 1.0f - t;
+	s_animEase = 1.0f - inv * inv * inv;
+	int alpha = static_cast<int>(255.0f * s_animEase + 0.5f);
+	if (alpha < 1) alpha = 1;
+	if (alpha > 255) alpha = 255;
+	if (s_layered) {
+		SetLayeredWindowAttributes(s_hwnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA);
+	}
+	UpdateGeometry();
+}
+
+static void StartPaletteAnim() noexcept {
+	s_animating = true;
+	s_animEase = 0.0f;
+	s_animStart = GetTickCount();
+	LONG_PTR exStyle = GetWindowLongPtrW(s_hwnd, GWL_EXSTYLE);
+	if ((exStyle & WS_EX_LAYERED) == 0) {
+		SetWindowLongPtrW(s_hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+	}
+	s_layered = true;
+	SetLayeredWindowAttributes(s_hwnd, 0, 1, LWA_ALPHA);
+	UpdateGeometry();
+	SetTimer(s_hwnd, kPaletteAnimTimer, 15, nullptr);
+}
+
 void CommandPaletteHide() noexcept {
+	StopPaletteAnim();
 	if (s_hwnd != nullptr && IsWindowVisible(s_hwnd)) {
 		ShowWindow(s_hwnd, SW_HIDE);
 	}
@@ -595,6 +661,13 @@ static LRESULT CALLBACK PaletteWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 	case WM_ERASEBKGND:
 		return 1;
 
+	case WM_TIMER:
+		if (wParam == kPaletteAnimTimer) {
+			TickPaletteAnim();
+			return 0;
+		}
+		break;
+
 	case WM_PAINT:
 		PaintPalette(hwnd);
 		return 0;
@@ -733,6 +806,15 @@ void CommandPaletteShow(HWND hwndMain, HMENU hmenuMain, bool commandsMode) noexc
 	Refilter();
 
 	ShowWindow(s_hwnd, SW_SHOW);
+	if (UiAnim_Enabled()) {
+		StartPaletteAnim();
+	} else {
+		s_animating = false;
+		s_animEase = 1.0f;
+		if (s_layered) {
+			SetLayeredWindowAttributes(s_hwnd, 0, 255, LWA_ALPHA);
+		}
+	}
 	UpdateWindow(s_hwnd);
 	SetForegroundWindow(s_hwnd);
 	SetFocus(s_edit);
@@ -752,6 +834,7 @@ bool CommandPaletteEatsKey(const MSG *msg) noexcept {
 }
 
 void CommandPaletteDestroy() noexcept {
+	StopPaletteAnim();
 	if (s_hwnd != nullptr) {
 		DestroyWindow(s_hwnd);
 		s_hwnd = nullptr;

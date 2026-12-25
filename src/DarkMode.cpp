@@ -26,6 +26,8 @@ https://github.com/zufuliu/notepad4-test/tree/main/darkmode
 #include "Helpers.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
+#include "UiAnim.h"
+#include "UiDialog.h"
 #include "UiStatusBar.h"
 #include "NotaCode.h"
 #include "Dialogs.h"
@@ -220,8 +222,7 @@ constexpr wchar_t kTriangleDown = 0x23F7; // U+23F7 Black Medium Down-Pointing T
 }
 
 [[nodiscard]] bool isAnimationEnabled() noexcept {
-	BOOL isEnabled = FALSE;
-	return SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, &isEnabled, FALSE) && isEnabled;
+	return UiAnim_Enabled();
 }
 
 void paintRoundRect(HDC hdc, const RECT &rect, HPEN hPen, HBRUSH hBrush, int width, int height) noexcept {
@@ -1733,6 +1734,10 @@ void DarkMode_InitDialog(HWND hwnd, DWORD_PTR dwRefData) noexcept {
 	} else if (DarkMode_IsSupported() && (dwRefData == DialogRefData_MessageBox || dwRefData > DialogRefData_DefaultPosition)) {
 		// subclass system dialog to allow toggle dark mode
 		SetWindowSubclass(hwnd, DarkDialogProc, 0, dwRefData);
+	}
+	if (dwRefData != DialogRefData_MessageBox && dwRefData <= DialogRefData_DefaultPosition) {
+		// token-based flat skin for the application's own dialogs (both themes)
+		UiDialog_Init(hwnd);
 	}
 	if (dwRefData >= DialogRefData_DefaultPosition) {
 		return;
