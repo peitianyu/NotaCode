@@ -1,7 +1,7 @@
 // This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
-// QuickOpen.h - quick file open popup for the workspace (P4)
+// QuickOpen.h - legacy Ctrl+Alt+P quick open entry (forwards to CommandPalette)
 //======================================================================
 #pragma once
 

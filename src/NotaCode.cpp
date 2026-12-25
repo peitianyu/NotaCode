@@ -4598,7 +4598,7 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 	}
 
 	case IDM_FILE_QUICKOPEN:
-		QuickOpenShow(hwnd);
+		CommandPaletteShow(hwnd, hmenuMain, false);
 		break;
 
 	case IDM_VIEW_COMMAND_PALETTE:
