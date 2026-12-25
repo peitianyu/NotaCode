@@ -374,6 +374,14 @@
 #define IDC_CSV_QUALIFIER_DOUBLE		110
 #define IDC_CSV_QUALIFIER_SINGLE		111
 #define IDC_CSV_QUALIFIER_NONE			112
+// SSH remote folder dialog
+#define IDD_SSHCONNECT					135
+#define IDC_SSH_HOST					100
+#define IDC_SSH_PORT					101
+#define IDC_SSH_USER					102
+#define IDC_SSH_PASSWORD				103
+#define IDC_SSH_FOLDER					104
+#define IDC_SSH_HINT					105
 
 #define IDS_APPTITLE					10000
 #define IDS_APPTITLE_PASTEBOARD			10001
@@ -762,6 +770,8 @@
 #define IDM_VIEW_BOTTOMPANEL			40543	// Ctrl+`
 #define IDM_VIEW_CHAT					40544	// Ctrl+Alt+A
 #define IDM_FILE_OPENFOLDER				40545
+#define IDM_FILE_SSHFOLDER				40520
+#define IDM_FILE_SSHSETTING				40521	// SSH environments in NotaCode.ini
 
 #define IDM_TERM_NEW					40546	// Ctrl+Shift+`
 #define IDM_TERM_SPLIT_RIGHT			40547	// Ctrl+Shift+5

@@ -32,6 +32,7 @@
 #include "tools/bash_shell.h"
 #include "tools/output_cap.h"
 #include "system/wsl.h"
+#include "system/ssh.h"
 
 static wchar_t *wdup_utf8(const char *utf8)
 {
@@ -168,8 +169,10 @@ char *bash_run_command(const char *command, long timeout_ms, int background, con
     tool_display_fn display = ctx ? ctx->display : NULL;
     void *display_data = ctx ? ctx->display_data : NULL;
 
-    /* WSL 环境：命令交给 wsl.exe 里的 bash 执行；否则退回本机 shell */
+    /* WSL / SSH 环境：命令交给 wsl.exe 或 ssh.exe 里的 bash 执行；否则退回本机 shell */
     char *cmdline_utf8 = wsl_env_bash_cmdline(command);
+    if (!cmdline_utf8)
+        cmdline_utf8 = ssh_env_bash_cmdline(command);
     if (!cmdline_utf8) {
         char *shell = bash_resolve_shell();
         if (!shell || !*shell) {

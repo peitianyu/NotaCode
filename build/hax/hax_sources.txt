@@ -77,10 +77,12 @@
 3rd/hax/src/system/rand.c
 3rd/hax/src/system/tempfiles.c
 3rd/hax/src/system/wsl.c
+3rd/hax/src/system/ssh.c
 3rd/hax/win/hax_win_compat.c
 3rd/hax/win/spawn_win.c
 3rd/hax/win/keepawake_win.c
 3rd/hax/win/wsl_win.c
+3rd/hax/win/ssh_win.c
 
 # ---- text ----
 3rd/hax/src/text/base64.c

@@ -30,6 +30,7 @@
 #include "NotaCode.h"
 #include "Panel.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "FileTree.h"
 #include "Tabs.h"
 #include "Terminal.h"
@@ -96,6 +97,9 @@ static int TreeGetIconIndex(LPCWSTR pszPath, bool bDir) {
 }
 
 static bool TreeHasEntries(LPCWSTR pszDir) {
+	if (RemoteIsPath(pszDir)) {
+		return RemoteHasEntries(pszDir);
+	}
 	WCHAR pattern[MAX_PATH + 8];
 	lstrcpynW(pattern, pszDir, MAX_PATH);
 	lstrcatW(pattern, L"\\*");
@@ -124,6 +128,10 @@ struct TreeEntry {
 // points that Win32 cannot open: follow them so folders expand and files open.
 // Returns true when pszPath is a WSL symlink; out gets the resolved Windows path.
 static bool TreeResolvePath(LPCWSTR pszPath, std::wstring &out) noexcept {
+	if (RemoteIsPath(pszPath)) {
+		out = pszPath;
+		return false;
+	}
 	WCHAR buf[2 * MAX_PATH];
 	if (WslResolveSymlink(pszPath, buf, COUNTOF(buf))) {
 		out = buf;
@@ -146,6 +154,12 @@ static int TreeIconWidth() noexcept {
 static bool TreeIsDir(LPCWSTR pszPath, std::wstring *pResolved = nullptr) noexcept {
 	std::wstring resolved;
 	TreeResolvePath(pszPath, resolved);
+	if (RemoteIsPath(resolved.c_str())) {
+		if (pResolved != nullptr) {
+			*pResolved = resolved;
+		}
+		return RemoteIsDir(resolved.c_str());
+	}
 	const DWORD attr = GetFileAttributesW(resolved.c_str());
 	const bool bDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 	if (pResolved != nullptr) {
@@ -157,6 +171,26 @@ static bool TreeIsDir(LPCWSTR pszPath, std::wstring *pResolved = nullptr) noexce
 static void TreeEnumerateDir(LPCWSTR pszDir, std::vector<TreeEntry> &dirs, std::vector<TreeEntry> &files) {
 	dirs.clear();
 	files.clear();
+	if (RemoteIsPath(pszDir)) {
+		// the listing comes from the ssh session: the remote folder is the file system
+		std::vector<RemoteEntry> remoteDirs, remoteFiles;
+		std::wstring err;
+		if (RemoteListDir(pszDir, remoteDirs, remoteFiles, err)) {
+			for (const RemoteEntry &e : remoteDirs) {
+				TreeEntry t;
+				t.name = e.name;
+				t.bDir = true;
+				dirs.push_back(t);
+			}
+			for (const RemoteEntry &e : remoteFiles) {
+				TreeEntry t;
+				t.name = e.name;
+				t.bDir = false;
+				files.push_back(t);
+			}
+		}
+		return;
+	}
 	std::wstring realDir;
 	TreeResolvePath(pszDir, realDir);
 	LPCWSTR pszEnum = realDir.c_str();
@@ -208,15 +242,13 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 	// a symlinked folder is enumerated through its target: Win32 cannot list "link\*"
 	std::wstring realDir;
 	TreeResolvePath(pszDir, realDir);
-	LPCWSTR pszEnum = realDir.c_str();
 
 	std::vector<TreeEntry> dirs, files;
 	TreeEnumerateDir(pszDir, dirs, files);
 
 	auto insertOne = [&](const TreeEntry &e) {
-		std::wstring full(pszEnum);
-		full += L'\\';
-		full += e.name;
+		// '/' separator for remote folders, '\' for local ones
+		std::wstring full = RemoteJoin(realDir.c_str(), e.name.c_str());
 
 		TVINSERTSTRUCTW tvi;
 		memset(&tvi, 0, sizeof(tvi));
@@ -621,9 +653,9 @@ static bool TreeDirChildrenMatchDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
 		if (index >= expected.size()) return false;
 		WCHAR path[MAX_PATH];
 		if (!TreeGetItemPath(h, path, COUNTOF(path))) return false;
-		LPCWSTR base = PathFindFileNameW(path);
+		LPCWSTR base = RemoteBaseNamePtr(path);
 		if (base == nullptr || _wcsicmp(base, expected[index]->name.c_str()) != 0) return false;
-		std::wstring full = realDir + L"\\" + expected[index]->name;
+		std::wstring full = RemoteJoin(realDir.c_str(), expected[index]->name.c_str());
 		if (_wcsicmp(path, full.c_str()) != 0) return false;
 		++index;
 	}
@@ -727,6 +759,7 @@ static void TreeStopWatcher() noexcept {
 static void TreeStartWatcher(LPCWSTR root) noexcept {
 	TreeStopWatcher();
 	if (root == nullptr || *root == L'\0') return;
+	if (RemoteIsPath(root)) return;		// no change notifications over ssh
 	HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (stopEvent == nullptr) return;
 	TreeWatchCtx *ctx = new TreeWatchCtx();
@@ -765,7 +798,96 @@ static HTREEITEM TreeParentDirItem(HTREEITEM hItem) noexcept {
 	return (hParent != nullptr) ? hParent : TVI_ROOT;
 }
 
+//---------------------------------------------------------------- remote commands
+static void TreeCmdNewFileRemote(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	std::wstring name;
+	if (!TreePromptText(g_hwndMain, UiText(L"New File", L"新建文件"), UiText(L"File name:", L"文件名:"), L"", name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid file name.", L"文件名无效。"), UiText(L"New File", L"新建文件"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	const std::wstring full = RemoteJoin(lpszDir, name.c_str());
+	std::wstring err;
+	if (!RemoteCreateFile(full.c_str(), err)) {
+		MessageBoxW(g_hwndMain, err.c_str(), UiText(L"New File", L"新建文件"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	TreeRefreshDir(hDirItem, true);
+	TreeSelectPath(hDirItem, full.c_str());
+	FileLoad(FileLoadFlag_Default, full.c_str());
+}
+
+static void TreeCmdNewFolderRemote(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	std::wstring name;
+	if (!TreePromptText(g_hwndMain, UiText(L"New Folder", L"新建文件夹"), UiText(L"Folder name:", L"文件夹名:"), L"", name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid folder name.", L"文件夹名无效。"), UiText(L"New Folder", L"新建文件夹"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	const std::wstring full = RemoteJoin(lpszDir, name.c_str());
+	std::wstring err;
+	if (!RemoteMkdir(full.c_str(), err)) {
+		MessageBoxW(g_hwndMain, err.c_str(), UiText(L"New Folder", L"新建文件夹"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	TreeRefreshDir(hDirItem, true);
+	TreeSelectPath(hDirItem, full.c_str());
+}
+
+static void TreeCmdRenameRemote(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
+	std::wstring name = RemoteBaseName(lpszPath);
+	if (!TreePromptText(g_hwndMain, UiText(L"Rename", L"重命名"), UiText(L"New name:", L"新名称:"), name.c_str(), name)) return;
+	if (!TreeIsValidName(name.c_str())) {
+		MessageBoxW(g_hwndMain, UiText(L"Invalid name.", L"名称无效。"), UiText(L"Rename", L"重命名"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	const std::wstring newUri = RemoteJoin(RemoteParent(lpszPath).c_str(), name.c_str());
+	if (_wcsicmp(newUri.c_str(), lpszPath) == 0) return;
+	std::wstring err;
+	if (!RemoteRename(lpszPath, newUri.c_str(), err)) {
+		MessageBoxW(g_hwndMain, err.c_str(), UiText(L"Rename", L"重命名"), MB_OK | MB_ICONWARNING);
+		return;
+	}
+	HTREEITEM hParent = TreeParentDirItem(hItem);
+	TreeRefreshDir(hParent, true);
+	TreeSelectPath(hParent, newUri.c_str());
+}
+
+static void TreeDeletePathsRemote(const std::vector<std::wstring> &paths) noexcept {
+	std::vector<std::wstring> valid;
+	LPCWSTR root = WorkspaceGetFolder();
+	for (const std::wstring &p : paths) {
+		if (p.empty()) continue;
+		if (root != nullptr && *root != L'\0' && _wcsicmp(p.c_str(), root) == 0) continue;
+		if (RemoteFileExists(p.c_str())) valid.push_back(p);
+	}
+	if (valid.empty()) return;
+	WCHAR msg[MAX_PATH + 256];
+	if (valid.size() == 1) {
+		wsprintfW(msg, UiText(L"Delete \"%s\" on the server?", L"确定要在服务器上删除 \"%s\" 吗？"), valid[0].c_str());
+	} else {
+		wsprintfW(msg, UiText(L"Delete %u selected items on the server?",
+			L"确定要在服务器上删除所选 %u 个项目吗？"), static_cast<unsigned>(valid.size()));
+	}
+	if (MessageBoxW(g_hwndMain, msg, UiText(L"Delete", L"删除"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+	std::wstring err;
+	for (const std::wstring &path : valid) {
+		if (RemoteDelete(path.c_str(), true, err)) {
+			TabsFileDeleted(path.c_str());
+		} else {
+			MessageBoxW(g_hwndMain, err.c_str(), UiText(L"Delete", L"删除"), MB_OK | MB_ICONWARNING);
+		}
+	}
+	g_treeSel.clear();
+	g_treeAnchor.clear();
+	TreeRefreshFromDisk();
+}
+
 static void TreeCmdNewFile(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	if (RemoteIsPath(lpszDir)) {
+		TreeCmdNewFileRemote(hDirItem, lpszDir);
+		return;
+	}
 	std::wstring name;
 	if (!TreePromptText(g_hwndMain, UiText(L"New File", L"新建文件"), UiText(L"File name:", L"文件名:"), L"", name)) return;
 	if (!TreeIsValidName(name.c_str())) {
@@ -788,6 +910,10 @@ static void TreeCmdNewFile(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
 }
 
 static void TreeCmdNewFolder(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
+	if (RemoteIsPath(lpszDir)) {
+		TreeCmdNewFolderRemote(hDirItem, lpszDir);
+		return;
+	}
 	std::wstring name;
 	if (!TreePromptText(g_hwndMain, UiText(L"New Folder", L"新建文件夹"), UiText(L"Folder name:", L"文件夹名:"), L"", name)) return;
 	if (!TreeIsValidName(name.c_str())) {
@@ -807,6 +933,10 @@ static void TreeCmdNewFolder(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
 }
 
 static void TreeCmdRename(HTREEITEM hItem, LPCWSTR lpszPath) noexcept {
+	if (RemoteIsPath(lpszPath)) {
+		TreeCmdRenameRemote(hItem, lpszPath);
+		return;
+	}
 	LPCWSTR pszName = PathFindFileNameW(lpszPath);
 	std::wstring name = (pszName != nullptr) ? pszName : L"";
 	if (!TreePromptText(g_hwndMain, UiText(L"Rename", L"重命名"), UiText(L"New name:", L"新名称:"), name.c_str(), name)) return;
@@ -975,6 +1105,10 @@ static void TreeSelectAllVisible() noexcept {
 }
 
 static void TreeDeletePaths(const std::vector<std::wstring> &paths) noexcept {
+	if (RemoteIsPath(WorkspaceGetFolder())) {
+		TreeDeletePathsRemote(paths);
+		return;
+	}
 	std::vector<std::wstring> valid;
 	LPCWSTR root = WorkspaceGetFolder();
 	for (const std::wstring &p : paths) {
@@ -1106,7 +1240,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 
 	// Copy Path follows the terminal environment: WSL -> /mnt/d/..., local -> D:\...
 	WCHAR wslPath[MAX_PATH + 32];
-	const bool bHasWslPath = WslPathFromWinPath(path, wslPath, COUNTOF(wslPath));
+	const bool bHasWslPath = !RemoteIsPath(path) && WslPathFromWinPath(path, wslPath, COUNTOF(wslPath));
 	const bool bWslEnv = TerminalIsWslEnvironment();
 	WCHAR copyPath[MAX_PATH + 32];
 	if (bWslEnv && bHasWslPath) {
@@ -1156,6 +1290,12 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_Refresh, UiText(L"Refresh", L"刷新"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_GitGraph, UiText(L"Git Graph", L"Git 图谱"));
 
+	if (RemoteIsPath(path)) {
+		// these commands only make sense on the local disk
+		EnableMenuItem(hMenu, TreeCmd_Reveal, MF_BYCOMMAND | MF_GRAYED);
+		EnableMenuItem(hMenu, TreeCmd_AddToChat, MF_BYCOMMAND | MF_GRAYED);
+		EnableMenuItem(hMenu, TreeCmd_GitGraph, MF_BYCOMMAND | MF_GRAYED);
+	}
 	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
 		screenX, screenY, 0, hwndTree, nullptr);
 	DestroyMenu(hMenu);
@@ -1280,6 +1420,7 @@ static bool TreeDropTargetDir(HTREEITEM hItem, std::wstring &dir, std::wstring &
 
 static bool TreePerformTransfer(std::vector<std::wstring> sources, LPCWSTR pszDestDir, bool bMove) noexcept {
 	if (sources.empty() || pszDestDir == nullptr || *pszDestDir == L'\0') return false;
+	if (RemoteIsPath(pszDestDir)) return false;	// drag and drop inside a remote folder is not supported
 	LPCWSTR rootWs = WorkspaceGetFolder();
 	const std::wstring destNorm = TreeNormalizeDir(pszDestDir);
 	std::vector<std::wstring> filtered;
@@ -1370,6 +1511,7 @@ static bool TreeStartInternalDrag(HTREEITEM hItem) noexcept {
 	if (hwndTree == nullptr || hItem == nullptr) return false;
 	std::wstring path;
 	if (!TreeItemPath(hItem, path)) return false;
+	if (RemoteIsPath(path.c_str())) return false;
 	g_treeDragPaths.clear();
 	LPCWSTR rootWs = WorkspaceGetFolder();
 	if (TreePathSelected(path)) {

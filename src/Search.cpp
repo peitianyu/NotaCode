@@ -33,6 +33,7 @@
 #include "UiTheme.h"
 #include "UiDraw.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "NotaCode.h"
 #include "Tabs.h"
 #include "Search.h"
@@ -373,7 +374,7 @@ static int SearchRowFromPoint(int y) noexcept {
 }
 
 static std::wstring SearchScopePillText() noexcept {
-	const WCHAR *name = PathFindFileNameW(g_scopeFolder.c_str());
+	const WCHAR *name = RemoteBaseNamePtr(g_scopeFolder.c_str());
 	if (name == nullptr || *name == L'\0') {
 		return g_scopeFolder;
 	}
@@ -1078,6 +1079,173 @@ static bool SearchIsWholeWord(const std::string &hay, int codepage, size_t pos, 
 	return true;
 }
 
+// Search in a remote folder: the grep runs on the server, so the results come
+// from the ssh file system instead of the local disk.
+static std::wstring SearchFromUtf8(const char *p, size_t len) noexcept {
+	if (p == nullptr || len == 0) {
+		return std::wstring();
+	}
+	const int n = MultiByteToWideChar(CP_UTF8, 0, p, static_cast<int>(len), nullptr, 0);
+	std::wstring w(static_cast<size_t>(n), L'\0');
+	if (n > 0) {
+		MultiByteToWideChar(CP_UTF8, 0, p, static_cast<int>(len), w.data(), n);
+	}
+	return w;
+}
+
+static void SearchRunFolderRemote(const WCHAR *query, int qlen, const std::string &needle) noexcept {
+	(void)qlen;
+	g_hits.clear();
+	g_sel = -1;
+	g_scroll = 0;
+	g_hover = -1;
+	g_searchFresh = false;
+
+	RemoteTarget scope;
+	if (!RemoteParseUri(g_scopeFolder.c_str(), scope)) {
+		g_status = UiText(L"No matches", L"没有匹配");
+		SearchUpdateGeometry(false);
+		InvalidateRect(hwndSearch, nullptr, FALSE);
+		return;
+	}
+	std::wstring cmd = L"grep -rIn -I -F";
+	if (!g_matchCase) {
+		cmd += L" -i";
+	}
+	if (g_wholeWord) {
+		cmd += L" -w";
+	}
+	cmd += L" --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=node_modules";
+	cmd += L" --exclude-dir=.vs --exclude-dir=__pycache__";
+	cmd += L" -e " + RemoteQuoteWord(query);
+	cmd += L" -- " + RemoteQuoteWord(scope.path.c_str());
+	cmd += L" 2>/dev/null | head -n 501";
+
+	std::string out;
+	DWORD rc = 0;
+	std::wstring err;
+	bool bLimitHit = false;
+	int filesMatched = 0;
+	if (RemoteRunCommand(g_scopeFolder.c_str(), cmd.c_str(), out, rc, 60000, err)) {
+		std::wstring lastFile;
+		size_t pos = 0;
+		while (pos < out.size()) {
+			size_t nl = out.find('\n', pos);
+			if (nl == std::string::npos) {
+				nl = out.size();
+			}
+			const std::string lineBytes = out.substr(pos, nl - pos);
+			pos = nl + 1;
+			if (lineBytes.empty()) {
+				continue;
+			}
+			if (static_cast<int>(g_hits.size()) >= SEARCH_MAX_RESULTS) {
+				bLimitHit = true;
+				break;
+			}
+			// "<path>:<line>:<text>"
+			const size_t c1 = lineBytes.find(':');
+			if (c1 == std::string::npos) {
+				continue;
+			}
+			const size_t c2 = lineBytes.find(':', c1 + 1);
+			if (c2 == std::string::npos) {
+				continue;
+			}
+			const int wlen = MultiByteToWideChar(CP_UTF8, 0, lineBytes.data(), static_cast<int>(c1), nullptr, 0);
+			std::wstring remotePath(static_cast<size_t>(wlen), L'\0');
+			if (wlen > 0) {
+				MultiByteToWideChar(CP_UTF8, 0, lineBytes.data(), static_cast<int>(c1), remotePath.data(), wlen);
+			}
+			const std::wstring lineNoText = SearchFromUtf8(lineBytes.data() + c1 + 1, c2 - c1 - 1);
+			const int lineNo = _wtoi(lineNoText.c_str());
+			const std::string textBytes = lineBytes.substr(c2 + 1);
+
+			RemoteTarget fileTarget = scope;
+			fileTarget.path = remotePath;
+			SearchHit hit;
+			memset(&hit, 0, sizeof(hit));
+			hit.bFile = true;
+			hit.file = RemoteMakeUri(fileTarget);
+			hit.line = (lineNo > 0) ? lineNo : 1;
+			hit.matchLen = static_cast<int>(needle.size());
+			hit.lenBytes = static_cast<int>(needle.size());
+			hit.occ = 0;
+			if (remotePath == lastFile) {
+				// same file as the previous hit
+			} else {
+				lastFile = remotePath;
+				filesMatched++;
+			}
+			std::wstring display = remotePath;
+			if (remotePath.size() > scope.path.size() && remotePath.compare(0, scope.path.size(), scope.path) == 0) {
+				size_t cut = scope.path.size();
+				if (remotePath[cut] == L'/') {
+					cut++;
+				}
+				display = remotePath.substr(cut);
+			}
+			hit.displayPath = display;
+			const int tw = MultiByteToWideChar(CP_UTF8, 0, textBytes.data(), static_cast<int>(textBytes.size()), nullptr, 0);
+			std::wstring wide(static_cast<size_t>(tw), L'\0');
+			if (tw > 0) {
+				MultiByteToWideChar(CP_UTF8, 0, textBytes.data(), static_cast<int>(textBytes.size()), wide.data(), tw);
+			}
+			// match position inside the preview line
+			const std::wstring wideQuery(query);
+			size_t at = std::wstring::npos;
+			if (g_matchCase) {
+				at = wide.find(wideQuery);
+			} else {
+				std::wstring lowerWide(wide);
+				std::wstring lowerQuery(wideQuery);
+				for (WCHAR &c : lowerWide) c = static_cast<WCHAR>(towlower(c));
+				for (WCHAR &c : lowerQuery) c = static_cast<WCHAR>(towlower(c));
+				at = lowerWide.find(lowerQuery);
+			}
+			if (at != std::wstring::npos) {
+				hit.colBytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(at), nullptr, 0, nullptr, nullptr);
+			}
+			hit.snippet = wide;
+			hit.hlStart = (at == std::wstring::npos) ? 0 : static_cast<int>(at);
+			hit.hlLen = static_cast<int>(wideQuery.size());
+			// trim the preview line like the local search does
+			while (!hit.snippet.empty() && (hit.snippet.front() == L' ' || hit.snippet.front() == L'\t')) {
+				hit.snippet.erase(hit.snippet.begin());
+				if (hit.hlStart > 0) hit.hlStart--;
+			}
+			g_hits.push_back(std::move(hit));
+		}
+	}
+
+	WCHAR status[300];
+	const int nHits = static_cast<int>(g_hits.size());
+	const bool bChinese = UiIsChinese();
+	const WCHAR *limitSuffix = bLimitHit
+		? UiText(L" (first 500 shown)", L"（仅显示前 500 条）") : L"";
+	if (bChinese) {
+		if (nHits == 0) {
+			wsprintfW(status, L"没有匹配%s", limitSuffix);
+		} else {
+			wsprintfW(status, L"%d 个文件 · %d 处匹配%s", filesMatched, nHits, limitSuffix);
+		}
+	} else {
+		if (nHits == 0) {
+			wsprintfW(status, L"No matches%s", limitSuffix);
+		} else {
+			wsprintfW(status, L"%d file%s · %d match%s%s",
+				filesMatched, filesMatched == 1 ? L"" : L"s",
+				nHits, nHits == 1 ? L"" : L"es", limitSuffix);
+		}
+	}
+	g_status = status;
+	g_sel = (nHits > 0) ? 0 : -1;
+	g_scroll = 0;
+	g_hover = -1;
+	SearchUpdateGeometry(false);
+	InvalidateRect(hwndSearch, nullptr, FALSE);
+}
+
 static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 	g_hits.clear();
 	g_sel = -1;
@@ -1103,6 +1271,10 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 		}
 	}
 
+	if (RemoteIsPath(g_scopeFolder.c_str())) {
+		SearchRunFolderRemote(query, qlen, needle);
+		return;
+	}
 	if (!g_folderFilesReady) {
 		SearchCollectFolderFiles();
 	}

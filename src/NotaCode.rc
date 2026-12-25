@@ -116,6 +116,8 @@ BEGIN
 		MENUITEM "New &Window\tAlt+N",				IDM_FILE_NEWWINDOW
 		MENUITEM "&Open...\tCtrl+O",                               IDM_FILE_OPEN
 			MENUITEM "Open F&older...",                                 IDM_FILE_OPENFOLDER
+			MENUITEM "Connect to SS&H Folder...",                       IDM_FILE_SSHFOLDER
+			MENUITEM "SSH Folder &Settings (ini)...",                   IDM_FILE_SSHSETTING
 			MENUITEM "&Quick Open...\tCtrl+Alt+P",                      IDM_FILE_QUICKOPEN
 			MENUITEM "Explorer Right-click: Open with NotaCode",        IDM_FILE_SHELLMENU
 		MENUITEM "&Save\tCtrl+S",					IDM_FILE_SAVE
@@ -1199,6 +1201,26 @@ BEGIN
     CONTROL         "<a>Save Position</a>",IDC_SAVEPOSITION,"SysLink",WS_TABSTOP,223,126,60,10
     CONTROL         "<a>Reset Position</a>",IDC_RESETPOSITION,"SysLink",WS_TABSTOP,223,138,60,10
     SCROLLBAR       IDC_RESIZEGRIP2,230,138,10,10,SBS_SIZEGRIP | WS_CLIPSIBLINGS
+END
+
+IDD_SSHCONNECT DIALOGEX 0, 0, 236, 132
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Connect to SSH Folder"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Host:",IDC_STATIC,7,10,38,9
+    EDITTEXT        IDC_SSH_HOST,48,8,116,13,ES_AUTOHSCROLL
+    LTEXT           "Port:",IDC_STATIC,172,10,20,9
+    EDITTEXT        IDC_SSH_PORT,194,8,35,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "User:",IDC_STATIC,7,30,38,9
+    EDITTEXT        IDC_SSH_USER,48,28,181,13,ES_AUTOHSCROLL
+    LTEXT           "Password:",IDC_STATIC,7,50,38,9
+    EDITTEXT        IDC_SSH_PASSWORD,48,48,181,13,ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT           "Folder:",IDC_STATIC,7,70,38,9
+    EDITTEXT        IDC_SSH_FOLDER,48,68,181,13,ES_AUTOHSCROLL
+    LTEXT           "",IDC_SSH_HINT,7,88,222,18
+    DEFPUSHBUTTON   "Connect",IDOK,124,110,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,179,110,50,14
 END
 
 IDD_RUN DIALOGEX 0, 0, 234, 86

@@ -19,6 +19,10 @@ char *fs_resolve_link_target(const char *path);
  * files retain their inode; changed files are synced before rename.
  * Returns NULL on failure and stores an allocated explanation in `*error`. When non-NULL,
  * `*was_created` reports whether the successful write created a file rather than replacing one. */
+/* Unified diff of replacing `path`'s old content with `content` (for remote writes that
+ * bypass the local filesystem). */
+char *fs_compute_write_diff(const char *path, const char *old_content, size_t old_content_len,
+                            int existed, const char *content, size_t content_len);
 char *fs_write_with_diff(const char *path, const char *content, size_t content_len, char **error,
                          int *was_created);
 

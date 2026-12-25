@@ -29,6 +29,7 @@
 #include "MarkdownPreview.h"
 #include "RecentView.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "UiTheme.h"
 #include "UiDraw.h"
 #include "UiChrome.h"
@@ -86,7 +87,7 @@ static void TabsSyncActive() noexcept {
 static void TabTitleOf(const TabDocState *st, WCHAR *pszTitle, int cchTitle) noexcept {
 	LPCWSTR name = UiText(L"Untitled", L"未命名");
 	if (st->file[0] != L'\0') {
-		LPCWSTR base = PathFindFileNameW(st->file);
+		LPCWSTR base = RemoteBaseNamePtr(st->file);
 		name = (base != nullptr && *base != L'\0') ? base : st->file;
 	}
 	if (st->modified) {
@@ -1130,6 +1131,10 @@ static void TabsSaveWorkspaceStateInternal(LPCWSTR workspace) noexcept {
 	const std::wstring cfg = NotaLocalDataPath(L"workspace_sessions.ini", false);
 	if (cfg.empty()) return;
 	const std::wstring section = WorkspaceSessionSection(workspace);
+	// a remote (ssh) workspace only owns its remote files and a local workspace
+	// only local files, so switching between the two never reopens the other
+	// side's documents
+	const bool bRemoteWorkspace = RemoteIsPath(workspace);
 	WCHAR key[32];
 	for (int i = 0; i < kMaxWorkspaceTabs; ++i) {
 		swprintf_s(key, COUNTOF(key), L"file%d", i);
@@ -1140,8 +1145,11 @@ static void TabsSaveWorkspaceStateInternal(LPCWSTR workspace) noexcept {
 	for (int i = 0; i < static_cast<int>(g_tabs.size()) && count < kMaxWorkspaceTabs; ++i) {
 		const TabDocState &t = g_tabs[static_cast<size_t>(i)];
 		if (t.file[0] == L'\0') continue;
-		const DWORD attr = GetFileAttributesW(t.file);
-		if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		if (RemoteIsPath(t.file) != bRemoteWorkspace) continue;
+		if (!bRemoteWorkspace) {
+			const DWORD attr = GetFileAttributesW(t.file);
+			if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		}
 		if (i == g_active) active = count;
 		swprintf_s(key, COUNTOF(key), L"file%d", count);
 		WritePrivateProfileStringW(section.c_str(), key, t.file, cfg.c_str());
@@ -1204,6 +1212,7 @@ static bool TabsReadWorkspaceState(LPCWSTR workspace, std::vector<std::wstring> 
 	const std::wstring cfg = NotaLocalDataPath(L"workspace_sessions.ini", false);
 	if (cfg.empty()) return false;
 	const std::wstring section = WorkspaceSessionSection(workspace);
+	const bool bRemoteWorkspace = RemoteIsPath(workspace);
 	int count = GetPrivateProfileIntW(section.c_str(), L"count", 0, cfg.c_str());
 	if (count <= 0) return false;
 	if (count > kMaxWorkspaceTabs) count = kMaxWorkspaceTabs;
@@ -1215,8 +1224,11 @@ static bool TabsReadWorkspaceState(LPCWSTR workspace, std::vector<std::wstring> 
 		buf[0] = L'\0';
 		GetPrivateProfileStringW(section.c_str(), key, L"", buf, COUNTOF(buf), cfg.c_str());
 		if (buf[0] == L'\0') continue;
-		const DWORD attr = GetFileAttributesW(buf);
-		if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		if (RemoteIsPath(buf) != bRemoteWorkspace) continue;
+		if (!bRemoteWorkspace) {
+			const DWORD attr = GetFileAttributesW(buf);
+			if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		}
 		if (i == active) activePath = buf;
 		files.push_back(buf);
 	}

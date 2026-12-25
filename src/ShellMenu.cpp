@@ -21,6 +21,8 @@
 #include "Helpers.h"
 #include "ShellMenu.h"
 #include "RecentView.h"
+#include "Workspace.h"
+#include "Remote.h"
 
 extern WCHAR g_wchAppUserModelID[64];
 
@@ -340,21 +342,22 @@ void ShellJumpListUpdate() noexcept {
 			RecentItemInfo info;
 			if (!RecentItemsGet(i, info)) break;
 			if (info.path == nullptr || *info.path == L'\0') continue;
-			const DWORD attr = GetFileAttributesW(info.path);
-			if (attr == INVALID_FILE_ATTRIBUTES) continue;
+			// ssh:// workspaces do not exist locally: keep them in the list
+			const bool bRemote = RemoteIsPath(info.path);
+			if (!bRemote && GetFileAttributesW(info.path) == INVALID_FILE_ATTRIBUTES) continue;
 			IShellLinkW *psl = nullptr;
 			if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
 				continue;
 			}
 			psl->SetPath(szExe);
-			WCHAR args[MAX_PATH + 96];
+			WCHAR args[MAX_PATH + 256];
 			if (info.env != nullptr && *info.env != L'\0') {
 				wsprintfW(args, L"-env=%s \"%s\"", info.env, info.path);
 			} else {
 				wsprintfW(args, L"\"%s\"", info.path);
 			}
 			psl->SetArguments(args);
-			LPCWSTR name = PathFindFileNameW(info.path);
+			LPCWSTR name = RemoteBaseNamePtr(info.path);
 			if (name == nullptr || *name == L'\0') name = info.path;
 			WCHAR title[MAX_PATH + 64];
 			if (info.env != nullptr && *info.env != L'\0') {
@@ -383,7 +386,20 @@ void ShellJumpListUpdate() noexcept {
 		IShellLinkW *psl = nullptr;
 		if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
 			psl->SetPath(szExe);
-			psl->SetArguments(L"-n");
+			// "New Window" opened while in an ssh workspace: start in that workspace too
+			LPCWSTR wsFolder = WorkspaceGetFolder();
+			WCHAR newArgs[MAX_PATH + 160];
+			if (RemoteIsPath(wsFolder)) {
+				LPCWSTR env = WorkspaceCurrentSshEnv();
+				if (env != nullptr && *env != L'\0') {
+					wsprintfW(newArgs, L"-n -env=ssh:%s \"%s\"", env, wsFolder);
+				} else {
+					wsprintfW(newArgs, L"-n \"%s\"", wsFolder);
+				}
+			} else {
+				lstrcpynW(newArgs, L"-n", COUNTOF(newArgs));
+			}
+			psl->SetArguments(newArgs);
 			ShellJumpListSetTitle(psl, UiText(L"New Window", L"新窗口"));
 			if (SUCCEEDED(pocTasks->AddObject(psl))) {
 				pcdl->AddUserTasks(pocTasks);

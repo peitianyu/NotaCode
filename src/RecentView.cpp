@@ -115,6 +115,11 @@ void LoadRecent() noexcept {
 
 bool ApplyEnvLabel(const std::wstring &label) noexcept {
 	if (label.empty()) return true;
+	if (label.compare(0, 4, L"ssh:") == 0 && label.size() > 4) {
+		// named SSH environment; the workspace folder of the entry is opened next
+		WorkspaceSetCurrentSshEnv(label.c_str() + 4);
+		return true;
+	}
 	WCHAR shell[600] = L"";
 	if (!TerminalShellFromEnvLabel(label.c_str(), shell, COUNTOF(shell))) return false;
 	NotaCodeSetTerminalShell(shell);

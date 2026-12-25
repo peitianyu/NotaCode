@@ -37,6 +37,7 @@
 #include "Helpers.h"
 #include "DarkMode.h"
 #include "NotaCode.h"
+#include "Remote.h"
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"
@@ -963,28 +964,41 @@ labelStart:
 // EditLoadFile()
 //
 bool EditLoadFile(LPWSTR pszFile, EditFileIOStatus &status) noexcept {
-	HANDLE hFile = CreateFile(pszFile,
+	// a remote file is read through the ssh session instead of the local disk
+	const bool bRemote = RemoteIsPath(pszFile);
+	std::string remoteData;
+	HANDLE hFile = INVALID_HANDLE_VALUE;
+	LARGE_INTEGER fileSize;
+	fileSize.QuadPart = 0;
+	if (bRemote) {
+		std::wstring err;
+		if (!RemoteReadFile(pszFile, remoteData, err)) {
+			dwLastIOError = ERROR_FILE_NOT_FOUND;
+			return false;
+		}
+		fileSize.QuadPart = static_cast<LONGLONG>(remoteData.size());
+	} else {
+		hFile = CreateFile(pszFile,
 					   GENERIC_READ,
 					   FILE_SHARE_READ | FILE_SHARE_WRITE,
 					   nullptr, OPEN_EXISTING,
 					   FILE_ATTRIBUTE_NORMAL,
 					   nullptr);
-	dwLastIOError = GetLastError();
-
-	if (hFile == INVALID_HANDLE_VALUE) {
-		return false;
-	}
-
-	LARGE_INTEGER fileSize;
-	fileSize.QuadPart = 0;
-	if (!GetFileSizeEx(hFile, &fileSize)) {
 		dwLastIOError = GetLastError();
-		CloseHandle(hFile);
-		return false;
-	}
 
-	// display real path name
-	PathGetRealPath(hFile, pszFile, pszFile);
+		if (hFile == INVALID_HANDLE_VALUE) {
+			return false;
+		}
+
+		if (!GetFileSizeEx(hFile, &fileSize)) {
+			dwLastIOError = GetLastError();
+			CloseHandle(hFile);
+			return false;
+		}
+
+		// display real path name
+		PathGetRealPath(hFile, pszFile, pszFile);
+	}
 
 	// Check if a warning message should be displayed for large files
 #if defined(_WIN64)
@@ -1015,7 +1029,9 @@ bool EditLoadFile(LPWSTR pszFile, EditFileIOStatus &status) noexcept {
 	}
 
 	if (fileSize.QuadPart > maxFileSize) {
-		CloseHandle(hFile);
+		if (!bRemote) {
+			CloseHandle(hFile);
+		}
 		status.bFileTooBig = true;
 		WCHAR tchDocSize[32];
 		WCHAR tchMaxSize[32];
@@ -1032,9 +1048,18 @@ bool EditLoadFile(LPWSTR pszFile, EditFileIOStatus &status) noexcept {
 	char *lpData = static_cast<char *>(NP2HeapAlloc(static_cast<size_t>(fileSize.QuadPart) + NP2_ENCODING_DETECTION_PADDING*2));
 	char *lpDataUTF8 = reinterpret_cast<char *>(NP2_align_up(reinterpret_cast<uintptr_t>(lpData), NP2_ENCODING_DETECTION_PADDING));
 	DWORD cbData = 0;
-	const BOOL bReadSuccess = ReadFile(hFile, lpDataUTF8, static_cast<DWORD>(fileSize.QuadPart), &cbData, nullptr);
-	dwLastIOError = GetLastError();
-	CloseHandle(hFile);
+	BOOL bReadSuccess = FALSE;
+	if (bRemote) {
+		cbData = static_cast<DWORD>(remoteData.size());
+		if (cbData != 0) {
+			memcpy(lpDataUTF8, remoteData.data(), cbData);
+		}
+		bReadSuccess = TRUE;
+	} else {
+		bReadSuccess = ReadFile(hFile, lpDataUTF8, static_cast<DWORD>(fileSize.QuadPart), &cbData, nullptr);
+		dwLastIOError = GetLastError();
+		CloseHandle(hFile);
+	}
 
 	if (!bReadSuccess) {
 		NP2HeapFree(lpData);
@@ -1138,21 +1163,28 @@ bool EditLoadFile(LPWSTR pszFile, EditFileIOStatus &status) noexcept {
 // EditSaveFile()
 //
 bool EditSaveFile(LPCWSTR pszFile, int saveFlag, EditFileIOStatus &status) noexcept {
-	HANDLE hFile = CreateFile(pszFile,
+	// a remote file is uploaded through the ssh session
+	const bool bRemote = RemoteIsPath(pszFile);
+	HANDLE hFile = INVALID_HANDLE_VALUE;
+	FILE_BASIC_INFO timestamp;
+	if (bRemote) {
+		saveFlag &= ~FileSaveFlag_OriginalTimestamp;
+	} else {
+		hFile = CreateFile(pszFile,
 					   GENERIC_READ | GENERIC_WRITE,
 					   FILE_SHARE_READ | FILE_SHARE_WRITE,
 					   nullptr, OPEN_ALWAYS,
 					   FILE_ATTRIBUTE_NORMAL,
 					   nullptr);
-	dwLastIOError = GetLastError();
-	if (hFile == INVALID_HANDLE_VALUE) {
-		return false;
-	}
+		dwLastIOError = GetLastError();
+		if (hFile == INVALID_HANDLE_VALUE) {
+			return false;
+		}
 
-	FILE_BASIC_INFO timestamp;
-	if (saveFlag & FileSaveFlag_OriginalTimestamp) {
-		if (!GetFileInformationByHandleEx(hFile, FileBasicInfo, &timestamp, sizeof(timestamp))) {
-			saveFlag &= ~FileSaveFlag_OriginalTimestamp;
+		if (saveFlag & FileSaveFlag_OriginalTimestamp) {
+			if (!GetFileInformationByHandleEx(hFile, FileBasicInfo, &timestamp, sizeof(timestamp))) {
+				saveFlag &= ~FileSaveFlag_OriginalTimestamp;
+			}
 		}
 	}
 
@@ -1238,7 +1270,9 @@ bool EditSaveFile(LPCWSTR pszFile, int saveFlag, EditFileIOStatus &status) noexc
 
 			if (bCancelDataLoss && InfoBoxWarn(MB_OKCANCEL, L"MsgConv3", IDS_ERR_UNICODE2) != IDOK) {
 				status.bCancelDataLoss = true;
-				CloseHandle(hFile);
+				if (!bRemote) {
+					CloseHandle(hFile);
+				}
 				NP2HeapFree(lpData);
 				return false;
 			}
@@ -1248,10 +1282,8 @@ bool EditSaveFile(LPCWSTR pszFile, int saveFlag, EditFileIOStatus &status) noexc
 	// write content
 	BOOL bWriteSuccess = FALSE;
 	if (!(saveFlag & FileSaveFlag_UpdateTimestamp)) {
-		bWriteSuccess = SetEndOfFile(hFile);
-		DWORD dwBytesWritten;
-		// write encoding BOM
-		DWORD bom;
+		// encoding BOM
+		DWORD bom = 0;
 		DWORD length = 0;
 		if (uFlags & NCP_UNICODE_BOM) {
 			bom = (uFlags & NCP_UNICODE_REVERSE) ? BOM_UTF16BE : BOM_UTF16LE;
@@ -1260,28 +1292,49 @@ bool EditSaveFile(LPCWSTR pszFile, int saveFlag, EditFileIOStatus &status) noexc
 			bom = BOM_UTF8;
 			length = 3;
 		}
-		if (length != 0) {
-			bWriteSuccess = WriteFile(hFile, &bom, length, &dwBytesWritten, nullptr);
-		}
-		dwLastIOError = GetLastError();
-		if (lpData != nullptr) {
-			bWriteSuccess = WriteFile(hFile, lpData, cbData, &dwBytesWritten, nullptr);
+		if (bRemote) {
+			std::string payload;
+			if (length != 0) {
+				payload.append(reinterpret_cast<const char *>(&bom), length);
+			}
+			if (lpData != nullptr) {
+				payload.append(lpData, cbData);
+				NP2HeapFree(lpData);
+			}
+			std::wstring err;
+			if (RemoteWriteFile(pszFile, payload.data(), payload.size(), err)) {
+				bWriteSuccess = TRUE;
+			} else {
+				dwLastIOError = GetLastError();
+			}
+		} else {
+			DWORD dwBytesWritten;
+			bWriteSuccess = SetEndOfFile(hFile);
+			if (length != 0) {
+				bWriteSuccess = WriteFile(hFile, &bom, length, &dwBytesWritten, nullptr);
+			}
 			dwLastIOError = GetLastError();
-			NP2HeapFree(lpData);
+			if (lpData != nullptr) {
+				bWriteSuccess = WriteFile(hFile, lpData, cbData, &dwBytesWritten, nullptr);
+				dwLastIOError = GetLastError();
+				NP2HeapFree(lpData);
+			}
 		}
 	}
 
-	if (saveFlag & FileSaveFlag_OriginalTimestamp) {
-		if (saveFlag & FileSaveFlag_UpdateTimestamp) {
+	if (!bRemote) {
+		if (saveFlag & FileSaveFlag_OriginalTimestamp) {
+			if (saveFlag & FileSaveFlag_UpdateTimestamp) {
 #if _WIN32_WINNT >= _WIN32_WINNT_WIN8
-			GetSystemTimePreciseAsFileTime(reinterpret_cast<FILETIME *>(&timestamp.LastWriteTime));
+				GetSystemTimePreciseAsFileTime(reinterpret_cast<FILETIME *>(&timestamp.LastWriteTime));
 #else
-			GetSystemTimeAsFileTime(reinterpret_cast<FILETIME *>(&timestamp.LastWriteTime));
+				GetSystemTimeAsFileTime(reinterpret_cast<FILETIME *>(&timestamp.LastWriteTime));
 #endif
+			}
+			SetFileInformationByHandle(hFile, FileBasicInfo, &timestamp, sizeof(timestamp));
 		}
-		SetFileInformationByHandle(hFile, FileBasicInfo, &timestamp, sizeof(timestamp));
+		CloseHandle(hFile);
 	}
-	CloseHandle(hFile);
 	if (bWriteSuccess) {
 		if (!(saveFlag & FileSaveFlag_SaveCopy)) {
 			SciCall_SetSavePoint();

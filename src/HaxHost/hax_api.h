@@ -10,6 +10,8 @@
 #ifndef HAX_EDIT_HAX_API_H
 #define HAX_EDIT_HAX_API_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -76,6 +78,20 @@ HAX_API int hax_set_selection(const char *provider, const char *model);
  * Windows 文件系统，系统提示里显示 WSL 的工作目录、$HOME 与 shell；wsl_cwd 为工作目录的
  * Linux 路径（可 NULL）。distro 为 NULL/空串恢复本机 Windows 行为。 */
 HAX_API void hax_set_wsl_env(const char *distro, const char *wsl_cwd);
+/* 可选：告知当前为 SSH 环境（远端工作区）。字符串均为 UTF-8：
+ * user / host / cwd（远端工作目录的 POSIX 路径）/ home（远端 $HOME，可 NULL）；
+ * port <= 0 视为 22。io 提供远端文件读写回调（可为 NULL：此时只有 bash 工具可用，
+ * read / write / edit 返回明确错误）；回调分配的内存用 io->free_buf 释放。
+ * host 为 NULL/空串恢复本机行为。须在 hax_init 之前或 hax_session_new 之前调用。 */
+typedef struct hax_ssh_io {
+    int (*read_file)(const char *path, char **data, size_t *len, char **err, void *user);
+    int (*write_file)(const char *path, const char *data, size_t len, int *created, char **err,
+                      void *user);
+    void (*free_buf)(void *ptr, void *user);
+    void *user;
+} hax_ssh_io;
+HAX_API void hax_set_ssh_env(const char *user, const char *host, int port, const char *cwd,
+                             const char *home, const hax_ssh_io *io);
 /* 发送一条用户消息；忙碌时返回 -1。0 = 已受理。 */
 HAX_API int hax_send(const char *prompt);
 /* 运行中插入补充输入：排队，在下一个模型请求前作为新的用户消息注入；一轮结束仍有

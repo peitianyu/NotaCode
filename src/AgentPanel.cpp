@@ -28,6 +28,7 @@
 #include "DarkMode.h"
 #include "UiTheme.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "Panel.h"
 #include "Terminal.h"
 #include "AgentPanel.h"
@@ -62,6 +63,7 @@ struct HaxApi {
 	int (*init)(const char *) = nullptr;
 	int (*set_selection)(const char *, const char *) = nullptr;
 	void (*set_wsl_env)(const char *, const char *) = nullptr;
+	void (*set_ssh_env)(const char *, const char *, int, const char *, const char *, const hax_ssh_io *) = nullptr;
 	int (*send)(const char *) = nullptr;
 	int (*inject_input)(const char *) = nullptr;
 	void (*cancel)() = nullptr;
@@ -105,6 +107,7 @@ struct HaxApi {
 		init = reinterpret_cast<decltype(init)>(GetProcAddress(hMod, "hax_init"));
 		set_selection = reinterpret_cast<decltype(set_selection)>(GetProcAddress(hMod, "hax_set_selection"));
 		set_wsl_env = reinterpret_cast<decltype(set_wsl_env)>(GetProcAddress(hMod, "hax_set_wsl_env"));
+		set_ssh_env = reinterpret_cast<decltype(set_ssh_env)>(GetProcAddress(hMod, "hax_set_ssh_env"));
 		send = reinterpret_cast<decltype(send)>(GetProcAddress(hMod, "hax_send"));
 		inject_input = reinterpret_cast<decltype(inject_input)>(GetProcAddress(hMod, "hax_inject_input"));
 		cancel = reinterpret_cast<decltype(cancel)>(GetProcAddress(hMod, "hax_cancel"));
@@ -1039,6 +1042,136 @@ static void EnsureActiveConversation() noexcept {
 
 static std::wstring g_agentCwd;
 
+//----------------------------------------------------------------------
+// SSH environment for hax_core: remote read/write through Remote.cpp plus
+// password-free bash via ssh.exe (its askpass env is set by the ssh session)
+//----------------------------------------------------------------------
+
+static char *AgentDupUtf8(const std::wstring &text) noexcept {
+	const std::string u = WideToUtf8(text);
+	char *p = static_cast<char *>(malloc(u.size() + 1));
+	if (p != nullptr) {
+		memcpy(p, u.data(), u.size());
+		p[u.size()] = '\0';
+	}
+	return p;
+}
+
+static bool AgentSshTarget(const char *path, RemoteTarget &t, std::wstring &uri) noexcept {
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws == nullptr || !RemoteParseUri(ws, t)) {
+		return false;
+	}
+	std::wstring p = (path != nullptr) ? Utf8ToWide(path) : std::wstring();
+	for (WCHAR &ch : p) {
+		if (ch == L'\\') ch = L'/';
+	}
+	if (p.empty() || p[0] != L'/') {
+		p = L"/" + p;
+	}
+	t.path = p;
+	uri = RemoteMakeUri(t);
+	return true;
+}
+
+static int AgentSshReadFile(const char *path, char **data, size_t *len, char **err, void *user) noexcept {
+	UNREFERENCED_PARAMETER(user);
+	if (data != nullptr) *data = nullptr;
+	if (len != nullptr) *len = 0;
+	if (err != nullptr) *err = nullptr;
+	RemoteTarget t;
+	std::wstring uri;
+	if (path == nullptr || !AgentSshTarget(path, t, uri)) {
+		if (err != nullptr) *err = AgentDupUtf8(L"invalid remote path");
+		return -1;
+	}
+	// guard: the read tool is for source-sized files; bigger files go through bash
+	{
+		std::string sizeOut;
+		DWORD rc = 0;
+		std::wstring cmdErr;
+		const std::wstring cmd = L"wc -c < " + RemoteQuoteWord(t.path.c_str());
+		if (RemoteRunCommand(uri.c_str(), cmd.c_str(), sizeOut, rc, 15000, cmdErr) && rc == 0) {
+			const long long size = _strtoi64(sizeOut.c_str(), nullptr, 10);
+			if (size > 8LL * 1024 * 1024) {
+				if (err != nullptr) {
+					*err = AgentDupUtf8(L"the remote file is larger than 8 MB; use bash (grep/head/tail) to read parts of it");
+				}
+				return -1;
+			}
+		}
+	}
+	std::string content;
+	std::wstring werr;
+	if (!RemoteReadFile(uri.c_str(), content, werr)) {
+		if (err != nullptr) {
+			*err = AgentDupUtf8(werr.empty() ? std::wstring(L"cannot read the remote file") : werr);
+		}
+		return -1;
+	}
+	char *copy = static_cast<char *>(malloc(content.size() + 1));
+	if (copy == nullptr) {
+		if (err != nullptr) *err = AgentDupUtf8(L"out of memory");
+		return -1;
+	}
+	if (!content.empty()) memcpy(copy, content.data(), content.size());
+	copy[content.size()] = '\0';
+	if (data != nullptr) {
+		*data = copy;
+	} else {
+		free(copy);
+	}
+	if (len != nullptr) *len = content.size();
+	return 0;
+}
+
+static int AgentSshWriteFile(const char *path, const char *data, size_t len, int *created, char **err, void *user) noexcept {
+	UNREFERENCED_PARAMETER(user);
+	if (created != nullptr) *created = 0;
+	if (err != nullptr) *err = nullptr;
+	RemoteTarget t;
+	std::wstring uri;
+	if (path == nullptr || !AgentSshTarget(path, t, uri)) {
+		if (err != nullptr) *err = AgentDupUtf8(L"invalid remote path");
+		return -1;
+	}
+	// parent directories are created automatically (like the local write tool)
+	std::wstring parent;
+	const size_t slash = t.path.rfind(L'/');
+	if (slash != std::wstring::npos && slash > 0) {
+		parent = t.path.substr(0, slash);
+	}
+	if (!parent.empty()) {
+		std::string mkOut;
+		DWORD rc = 0;
+		std::wstring mkErr;
+		const std::wstring cmd = L"mkdir -p " + RemoteQuoteWord(parent.c_str());
+		if (!RemoteRunCommand(uri.c_str(), cmd.c_str(), mkOut, rc, 15000, mkErr) || rc != 0) {
+			if (err != nullptr) {
+				*err = AgentDupUtf8(mkErr.empty() ? std::wstring(L"cannot create the remote folder") : mkErr);
+			}
+			return -1;
+		}
+	}
+	const bool existed = RemoteFileExists(uri.c_str());
+	std::wstring werr;
+	if (!RemoteWriteFile(uri.c_str(), data, len, werr)) {
+		if (err != nullptr) {
+			*err = AgentDupUtf8(werr.empty() ? std::wstring(L"cannot write the remote file") : werr);
+		}
+		return -1;
+	}
+	if (created != nullptr) *created = existed ? 0 : 1;
+	return 0;
+}
+
+static void AgentSshFreeBuf(void *ptr, void *user) noexcept {
+	UNREFERENCED_PARAMETER(user);
+	free(ptr);
+}
+
+static hax_ssh_io g_sshIo = { AgentSshReadFile, AgentSshWriteFile, AgentSshFreeBuf, nullptr };
+
 static void EnsureInit() noexcept {
 	if (g_hax.tried) return;
 	WCHAR dllPath[MAX_PATH];
@@ -1055,25 +1188,48 @@ static void EnsureInit() noexcept {
 
 	WCHAR dir[MAX_PATH];
 	LPCWSTR ws = WorkspaceGetFolder();
-	if (ws != nullptr && *ws != L'\0') {
+	const bool bRemote = (ws != nullptr && RemoteIsPath(ws));
+	if (ws != nullptr && *ws != L'\0' && !bRemote) {
 		lstrcpynW(dir, ws, COUNTOF(dir));
 	} else {
 		GetCurrentDirectoryW(COUNTOF(dir), dir);
 	}
 	const std::string cwd = WideToUtf8(dir);
-	g_agentCwd = dir;
-	// Terminal environment (WSL vs Windows): the agent's tools follow the shell
-	// environment (WSL paths + wsl.exe bash instead of Windows paths + cmd)
-	if (g_hax.set_wsl_env != nullptr) {
-		WCHAR wslDistro[128] = L"";
-		WCHAR wslCwd[MAX_PATH] = L"";
-		if (TerminalCurrentWslDistroName(wslDistro, COUNTOF(wslDistro))
-			&& WslPathFromWinPath(dir, wslCwd, COUNTOF(wslCwd))) {
-			const std::string distroUtf8 = WideToUtf8(wslDistro);
-			const std::string wslCwdUtf8 = WideToUtf8(wslCwd);
-			g_hax.set_wsl_env(distroUtf8.c_str(), wslCwdUtf8.c_str());
-		} else {
+	// compare by workspace (a remote workspace has no local cwd of its own)
+	g_agentCwd = (ws != nullptr && *ws != L'\0') ? ws : dir;
+	if (bRemote) {
+		// SSH workspace: the agent works on the remote host — bash via ssh.exe and
+		// read/write/edit through this process's ssh session (Remote.cpp callbacks)
+		if (g_hax.set_wsl_env != nullptr) {
 			g_hax.set_wsl_env(nullptr, nullptr);
+		}
+		RemoteTarget target;
+		if (g_hax.set_ssh_env != nullptr && RemoteParseUri(ws, target)) {
+			std::wstring remoteHome;
+			RemoteHomeDir(ws, remoteHome);
+			const std::string userU = WideToUtf8(target.user);
+			const std::string hostU = WideToUtf8(target.host);
+			const std::string cwdU = WideToUtf8(target.path);
+			const std::string homeU = WideToUtf8(remoteHome);
+			g_hax.set_ssh_env(userU.c_str(), hostU.c_str(), target.port, cwdU.c_str(), homeU.c_str(), &g_sshIo);
+		}
+	} else {
+		if (g_hax.set_ssh_env != nullptr) {
+			g_hax.set_ssh_env(nullptr, nullptr, 0, nullptr, nullptr, nullptr);
+		}
+		// Terminal environment (WSL vs Windows): the agent's tools follow the shell
+		// environment (WSL paths + wsl.exe bash instead of Windows paths + cmd)
+		if (g_hax.set_wsl_env != nullptr) {
+			WCHAR wslDistro[128] = L"";
+			WCHAR wslCwd[MAX_PATH] = L"";
+			if (TerminalCurrentWslDistroName(wslDistro, COUNTOF(wslDistro))
+				&& WslPathFromWinPath(dir, wslCwd, COUNTOF(wslCwd))) {
+				const std::string distroUtf8 = WideToUtf8(wslDistro);
+				const std::string wslCwdUtf8 = WideToUtf8(wslCwd);
+				g_hax.set_wsl_env(distroUtf8.c_str(), wslCwdUtf8.c_str());
+			} else {
+				g_hax.set_wsl_env(nullptr, nullptr);
+			}
 		}
 	}
 	const int initRc = g_hax.init(cwd.c_str());

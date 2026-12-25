@@ -2911,6 +2911,12 @@ BYTE *DialogTemplate_GetFontSizeField(DLGTEMPLATE *pTemplate, bool bDialogEx) no
 
 DLGTEMPLATE *LoadThemedDialogTemplate(LPCWSTR lpDialogTemplateID, HINSTANCE hInstance) noexcept {
 	HRSRC hRsrc = FindResource(hInstance, lpDialogTemplateID, RT_DIALOG);
+	if (hRsrc == nullptr && hInstance != g_exeInstance) {
+		// the localized resource DLL only carries the dialogs translated so far:
+		// newly added dialogs fall back to the main executable
+		hInstance = g_exeInstance;
+		hRsrc = FindResource(hInstance, lpDialogTemplateID, RT_DIALOG);
+	}
 	if (hRsrc == nullptr) {
 		return nullptr;
 	}
@@ -2997,6 +3003,9 @@ INT_PTR ThemedDialogBoxParam(HINSTANCE hInstance, LPCWSTR lpTemplate, HWND hWndP
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	hInstance = g_exeInstance;
 #endif
+	if (pDlgTemplate == nullptr) {
+		return 0;	// never hand a null template to user32
+	}
 	const INT_PTR ret = DialogBoxIndirectParam(hInstance, pDlgTemplate, hWndParent, lpDialogFunc, dwInitParam);
 	NP2HeapFree(pDlgTemplate);
 	return ret;
@@ -3007,6 +3016,9 @@ HWND CreateThemedDialogParam(HINSTANCE hInstance, LPCWSTR lpTemplate, HWND hWndP
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	hInstance = g_exeInstance;
 #endif
+	if (pDlgTemplate == nullptr) {
+		return nullptr;
+	}
 	HWND hwnd = CreateDialogIndirectParam(hInstance, pDlgTemplate, hWndParent, lpDialogFunc, dwInitParam);
 	NP2HeapFree(pDlgTemplate);
 	return hwnd;

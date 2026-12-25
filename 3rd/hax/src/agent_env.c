@@ -23,6 +23,7 @@
 #include "text/utf8_sanitize.h"
 #include "tools/bash_shell.h"
 #include "system/wsl.h"
+#include "system/ssh.h"
 
 /* Truncate oversized project instructions rather than letting one file dominate the prompt. */
 #define AGENTS_MD_MAX_BYTES (64u * 1024u)
@@ -115,21 +116,33 @@ static void append_environment(struct buf *prompt, const char *model)
     const char *home = getenv("HOME");
     char *shell = bash_resolve_shell();
     char *os = os_description();
-    char *project_root = git_find_worktree_root(cwd);
+
+    /* SSH 环境：工作目录 / shell / 文件读写都在远端主机上 */
+    const int ssh = ssh_env_active();
+    const char *ssh_cwd = ssh ? ssh_env_cwd() : NULL;
+    const char *ssh_home = ssh ? ssh_env_home() : NULL;
+    const char *ssh_user = ssh ? ssh_env_user() : NULL;
+    const char *ssh_host = ssh ? ssh_env_host() : NULL;
+    char *ssh_shell = ssh ? ssh_env_shell_label() : NULL;
+    /* 本机的 git 工作区对远端工作区没有意义 */
+    char *project_root = ssh ? NULL : git_find_worktree_root(cwd);
 
     /* WSL 终端环境：工具的路径 / shell 按 WSL 语义来。
      * 不查询 WSL 里的 $HOME（那需要启动 wsl.exe，可能阻塞 UI 线程）。 */
-    const int wsl = wsl_env_active();
+    const int wsl = !ssh && wsl_env_active();
     const char *wsl_cwd = wsl ? wsl_env_cwd() : NULL;
     const char *wsl_distro = wsl ? wsl_env_distro() : NULL;
     char *wsl_shell = wsl ? wsl_env_shell_label() : NULL;
 
     char *cwd_clean = sanitize_display_path(cwd);
     char *wsl_cwd_clean = (wsl_cwd && *wsl_cwd) ? utf8_sanitize(wsl_cwd, strlen(wsl_cwd)) : NULL;
+    char *ssh_cwd_clean = (ssh_cwd && *ssh_cwd) ? utf8_sanitize(ssh_cwd, strlen(ssh_cwd)) : NULL;
+    char *ssh_home_clean = (ssh_home && *ssh_home) ? utf8_sanitize(ssh_home, strlen(ssh_home)) : NULL;
     char *home_clean = (home && *home) ? utf8_sanitize(home, strlen(home)) : NULL;
     char *os_clean = utf8_sanitize(os, strlen(os));
     char *shell_clean = utf8_sanitize(shell, strlen(shell));
     char *wsl_shell_clean = wsl_shell ? utf8_sanitize(wsl_shell, strlen(wsl_shell)) : NULL;
+    char *ssh_shell_clean = ssh_shell ? utf8_sanitize(ssh_shell, strlen(ssh_shell)) : NULL;
     char *model_clean = (model && *model) ? utf8_sanitize(model, strlen(model)) : NULL;
     char *root_clean = project_root ? sanitize_display_path(project_root) : NULL;
     char *root_wsl = (project_root && wsl) ? wsl_path_from_local(project_root) : NULL;
@@ -137,43 +150,66 @@ static void append_environment(struct buf *prompt, const char *model)
     if (prompt->len > 0)
         buf_append_str(prompt, "\n");
     buf_append_str(prompt, "# Environment\n\n");
-    append_environment_value(prompt, "Working directory",
-                             wsl_cwd_clean ? wsl_cwd_clean : cwd_clean);
-    if (wsl_cwd_clean)
-        append_environment_value(prompt, "Windows path of working directory", cwd_clean);
-    if (!wsl && home_clean)
-        append_environment_value(prompt, "Home directory", home_clean);
-    if (wsl && wsl_distro && *wsl_distro) {
-        char *os_with_wsl = xasprintf("%s (WSL: %s)", os_clean, wsl_distro);
-        append_environment_value(prompt, "Operating system", os_with_wsl);
-        free(os_with_wsl);
+    if (ssh) {
+        /* SSH environment: everything runs on the remote host */
+        append_environment_value(prompt, "Working directory", ssh_cwd_clean ? ssh_cwd_clean : "(unknown)");
+        if (ssh_home_clean)
+            append_environment_value(prompt, "Home directory", ssh_home_clean);
+        char *os_with_ssh = xasprintf("%s (SSH: %s@%s)", os_clean,
+                                      (ssh_user && *ssh_user) ? ssh_user : "(user)",
+                                      (ssh_host && *ssh_host) ? ssh_host : "(host)");
+        append_environment_value(prompt, "Operating system", os_with_ssh);
+        free(os_with_ssh);
+        append_environment_value(prompt, "Command shell",
+                                 ssh_shell_clean ? ssh_shell_clean : "bash (remote)");
+        buf_append_str(prompt, "- Paths: SSH environment — every tool runs on that remote Linux "
+                               "host; use POSIX paths as seen on that host (/home/..., ~/..., "
+                               "relative to the working directory).\n");
+        if (model_clean)
+            append_environment_value(prompt, "Model", model_clean);
+        buf_append_str(prompt, "- Git repository: not checked (remote workspace)\n");
     } else {
-        append_environment_value(prompt, "Operating system", os_clean);
+        append_environment_value(prompt, "Working directory",
+                                 wsl_cwd_clean ? wsl_cwd_clean : cwd_clean);
+        if (wsl_cwd_clean)
+            append_environment_value(prompt, "Windows path of working directory", cwd_clean);
+        if (!wsl && home_clean)
+            append_environment_value(prompt, "Home directory", home_clean);
+        if (wsl && wsl_distro && *wsl_distro) {
+            char *os_with_wsl = xasprintf("%s (WSL: %s)", os_clean, wsl_distro);
+            append_environment_value(prompt, "Operating system", os_with_wsl);
+            free(os_with_wsl);
+        } else {
+            append_environment_value(prompt, "Operating system", os_clean);
+        }
+        if (wsl_shell_clean) {
+            append_environment_value(prompt, "Command shell", wsl_shell_clean);
+            buf_append_str(prompt, "- Paths: WSL environment — use POSIX paths (/mnt/<drive>/..., "
+                                   "/home/..., ~/...) in every tool; they map to the Windows "
+                                   "filesystem.\n");
+        } else {
+            append_environment_value(prompt, "Command shell", shell_clean);
+        }
+        if (model_clean)
+            append_environment_value(prompt, "Model", model_clean);
+        if (root_wsl)
+            append_environment_value(prompt, "Git repository root", root_wsl);
+        else if (root_clean)
+            append_environment_value(prompt, "Git repository root", root_clean);
+        else
+            buf_append_str(prompt, "- Git repository: no\n");
     }
-    if (wsl_shell_clean) {
-        append_environment_value(prompt, "Command shell", wsl_shell_clean);
-        buf_append_str(prompt, "- Paths: WSL environment — use POSIX paths (/mnt/<drive>/..., "
-                               "/home/..., ~/...) in every tool; they map to the Windows "
-                               "filesystem.\n");
-    } else {
-        append_environment_value(prompt, "Command shell", shell_clean);
-    }
-    if (model_clean)
-        append_environment_value(prompt, "Model", model_clean);
-    if (root_wsl)
-        append_environment_value(prompt, "Git repository root", root_wsl);
-    else if (root_clean)
-        append_environment_value(prompt, "Git repository root", root_clean);
-    else
-        buf_append_str(prompt, "- Git repository: no\n");
     append_command_summary(prompt);
 
     free(cwd_clean);
     free(wsl_cwd_clean);
+    free(ssh_cwd_clean);
+    free(ssh_home_clean);
     free(home_clean);
     free(os_clean);
     free(shell_clean);
     free(wsl_shell_clean);
+    free(ssh_shell_clean);
     free(model_clean);
     free(root_clean);
     free(root_wsl);
@@ -183,12 +219,46 @@ static void append_environment(struct buf *prompt, const char *model)
     free(project_root);
 }
 
+/* Read AGENTS.md: from the local disk normally, from the remote host via the host's SSH
+ * callbacks in SSH mode (a remote workspace must not pick up the local folder's file). */
+static char *read_agents_file_text(const char *path, int remote, size_t *out_len, int *truncated)
+{
+    if (!remote)
+        return fs_read_file_capped(path, AGENTS_MD_MAX_BYTES, out_len, truncated);
+    char *data = NULL;
+    size_t len = 0;
+    char *err = NULL;
+    if (ssh_env_read_file(path, &data, &len, &err) != 0) {
+        free(err);
+        free(data);
+        return NULL;
+    }
+    free(err);
+    int cut = len > AGENTS_MD_MAX_BYTES;
+    if (cut)
+        len = AGENTS_MD_MAX_BYTES;
+    char *copy = malloc(len + 1);
+    if (!copy) {
+        free(data);
+        return NULL;
+    }
+    if (len > 0 && data)
+        memcpy(copy, data, len);
+    copy[len] = '\0';
+    free(data);
+    if (out_len)
+        *out_len = len;
+    if (truncated)
+        *truncated = cut;
+    return copy;
+}
+
 static void append_agents_file(struct buf *prompt, const char *path, const char *display_path,
-                               int *has_project_context)
+                               int *has_project_context, int remote)
 {
     size_t content_len = 0;
     int truncated = 0;
-    char *content = fs_read_file_capped(path, AGENTS_MD_MAX_BYTES, &content_len, &truncated);
+    char *content = read_agents_file_text(path, remote, &content_len, &truncated);
     if (!content)
         return;
 
@@ -219,8 +289,55 @@ static void append_agents_file(struct buf *prompt, const char *path, const char 
     free(clean_path);
 }
 
+/* SSH 工作区：沿远端工作目录向上找 AGENTS.md，经宿主回调从远端读取；
+ * 绝不读取本机当前目录的项目文件。 */
+static void append_remote_project_agents_files(struct buf *prompt, int *has_project_context)
+{
+    const char *cwd = ssh_env_cwd();
+    if (!cwd || cwd[0] != '/')
+        return;
+    const char *home = ssh_env_home();
+    const size_t home_len = (home && *home) ? strlen(home) : 0;
+    char *paths[PROJECT_MAX_DEPTH];
+    char *display_paths[PROJECT_MAX_DEPTH];
+    size_t path_count = 0;
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", cwd);
+    for (int depth = 0; depth < PROJECT_MAX_DEPTH; depth++) {
+        size_t dir_len = strlen(dir);
+        while (dir_len > 1 && dir[dir_len - 1] == '/')
+            dir[--dir_len] = '\0';
+        char *path = path_join(dir, "AGENTS.md");
+        char *display_path;
+        if (home_len > 0 && strncmp(path, home, home_len) == 0
+            && (path[home_len] == '/' || path[home_len] == '\0')) {
+            if (path[home_len] == '\0')
+                display_path = xstrdup("~");
+            else
+                display_path = xasprintf("~%s", path + home_len);
+        } else {
+            display_path = xstrdup(path);
+        }
+        paths[path_count] = path;
+        display_paths[path_count] = display_path;
+        path_count++;
+        if (strcmp(dir, "/") == 0 || !path_climb_to_parent(dir))
+            break;
+    }
+    while (path_count > 0) {
+        size_t index = --path_count;
+        append_agents_file(prompt, paths[index], display_paths[index], has_project_context, 1);
+        free(paths[index]);
+        free(display_paths[index]);
+    }
+}
+
 static void append_project_agents_files(struct buf *prompt, int *has_project_context)
 {
+    if (ssh_env_active()) {
+        append_remote_project_agents_files(prompt, has_project_context);
+        return;
+    }
     char cwd[PATH_MAX];
     if (!getcwd(cwd, sizeof(cwd)))
         return;
@@ -230,7 +347,7 @@ static void append_project_agents_files(struct buf *prompt, int *has_project_con
         /* Outside a repository, parent instructions may belong to an unrelated project. */
         char *path = path_join(cwd, "AGENTS.md");
         char *display_path = path_collapse_home(path);
-        append_agents_file(prompt, path, display_path, has_project_context);
+        append_agents_file(prompt, path, display_path, has_project_context, 0);
         free(display_path);
         free(path);
         return;
@@ -255,7 +372,7 @@ static void append_project_agents_files(struct buf *prompt, int *has_project_con
 
     while (path_count > 0) {
         size_t index = --path_count;
-        append_agents_file(prompt, paths[index], display_paths[index], has_project_context);
+        append_agents_file(prompt, paths[index], display_paths[index], has_project_context, 0);
         free(paths[index]);
         free(display_paths[index]);
     }
@@ -376,6 +493,10 @@ static void collect_skills(struct skill_list *skills, const char *root)
  * cwd. */
 static void collect_project_skills(struct skill_list *skills, const char *excluded_root)
 {
+    /* SSH 工作区没有远端目录列举回调：跳过项目级 skills，避免把本机当前目录的
+     * .agents/skills 误当成远端项目的技能（全局技能仍然可用）。 */
+    if (ssh_env_active())
+        return;
     char cwd[PATH_MAX];
     if (!getcwd(cwd, sizeof(cwd)))
         return;
@@ -578,7 +699,7 @@ char *agent_env_build_suffix(const char *model)
         char *global_path = xdg_hax_config_path("AGENTS.md");
         if (global_path) {
             char *display_path = path_collapse_home(global_path);
-            append_agents_file(&prompt, global_path, display_path, &has_project_context);
+            append_agents_file(&prompt, global_path, display_path, &has_project_context, 0);
             free(display_path);
             free(global_path);
         }

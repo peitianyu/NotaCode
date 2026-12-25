@@ -23,6 +23,7 @@
 #include "UiDraw.h"
 #include "Tabs.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "UiChrome.h"
 
 static HWND s_hwndMain = nullptr;
@@ -145,7 +146,7 @@ void UiChrome_RefreshTheme(HWND hwndMain) noexcept {
 static const WCHAR *WorkspaceLabel() noexcept {
 	LPCWSTR folder = WorkspaceGetFolder();
 	if (folder != nullptr && folder[0] != L'\0') {
-		LPCWSTR base = PathFindFileNameW(folder);
+		LPCWSTR base = RemoteBaseNamePtr(folder);
 		if (base != nullptr && base[0] != L'\0' && !(base[1] == L':' && base[2] == L'\0')) {
 			return base;
 		}

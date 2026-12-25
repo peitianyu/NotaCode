@@ -597,6 +597,7 @@
     <ClCompile Include="..\..\src\UiThemeConfig.cpp" />
     <ClCompile Include="..\..\src\Panel.cpp" />
     <ClCompile Include="..\..\src\Workspace.cpp" />
+    <ClCompile Include="..\..\src\Remote.cpp" />
     <ClCompile Include="..\..\src\ShellMenu.cpp" />
     <ClCompile Include="..\..\src\FileTree.cpp" />
     <ClCompile Include="..\..\src\Terminal.cpp" />
@@ -779,6 +780,7 @@
     <ClInclude Include="..\..\src\Dialogs.h" />
     <ClInclude Include="..\..\src\Panel.h" />
     <ClInclude Include="..\..\src\Workspace.h" />
+    <ClInclude Include="..\..\src\Remote.h" />
     <ClInclude Include="..\..\src\ShellMenu.h" />
     <ClInclude Include="..\..\src\FileTree.h" />
     <ClInclude Include="..\..\src\Terminal.h" />

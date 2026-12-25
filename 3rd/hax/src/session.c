@@ -25,6 +25,7 @@
 #include "system/git.h"
 #include "system/path.h"
 #include "system/rand.h"
+#include "system/ssh.h"
 #include "text/display_safe.h"
 #include "text/width.h"
 
@@ -458,7 +459,8 @@ struct session_log {
 /* Selection fields survive /new; identity and writer state do not. */
 static int prepare_fresh_session(struct session_log *log)
 {
-    char *cwd = getcwd(NULL, 0);
+    /* SSH 环境的会话按远端工作区 URI 归档，而不是本机进程的当前目录 */
+    char *cwd = ssh_env_active() ? ssh_env_session_cwd() : getcwd(NULL, 0);
     if (!cwd)
         return -1;
     char *directory = session_directory(cwd);

@@ -13,6 +13,7 @@
 #include "tools/bash_process.h"
 #include "tools/task_registry.h"
 #include "system/wsl.h"
+#include "system/ssh.h"
 
 /* The model cannot observe the configured ceiling, so clamp rather than requiring a retry. */
 static char *resolve_timeout_ms(json_t *arguments, long *timeout_ms_out)
@@ -126,6 +127,13 @@ static char *preprocess_args(const char *args_json)
     const char *wsl_home = wsl_env_active() ? wsl_env_home() : NULL;
     const char *shell_cwd = (wsl_cwd && *wsl_cwd) ? wsl_cwd : cwd;
     const char *shell_home = (wsl_home && *wsl_home) ? wsl_home : getenv("HOME");
+    /* SSH 模式下 shell 的 cwd / home 是远端路径 */
+    const char *ssh_cwd = ssh_env_active() ? ssh_env_cwd() : NULL;
+    const char *ssh_home = ssh_env_active() ? ssh_env_home() : NULL;
+    if (ssh_cwd && *ssh_cwd)
+        shell_cwd = ssh_cwd;
+    if (ssh_home && *ssh_home)
+        shell_home = ssh_home;
     size_t command_offset = bash_strip_cd_prefix(command, shell_cwd, shell_home);
     if (command_offset == 0) {
         json_decref(arguments);

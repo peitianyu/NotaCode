@@ -12,6 +12,7 @@
 #include "system/fs.h"
 #include "system/path.h"
 #include "system/wsl.h"
+#include "system/ssh.h"
 #include "tools/output_cap.h"
 #include "tools/path_preprocess.h"
 
@@ -144,6 +145,8 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     char *path = NULL;
     char *local_path = NULL;
     char *content = NULL;
+    char *old_content = NULL;
+    size_t old_content_len = 0;
     json_t *single = NULL;
 
     const char *raw_path = json_string_value(json_object_get(root, "path"));
@@ -180,39 +183,72 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
         goto out;
     }
 
-    /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
-    local_path = wsl_path_to_local(raw_path);
-    if (wsl_env_active()) {
-        if (!local_path && raw_path[0] == '~') {
-            result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
-                               "/mnt/<drive>/... or /home/<user>/...",
+    const char *fs_path = NULL;
+    size_t content_len = 0;
+    if (ssh_env_active()) {
+        /* SSH 环境：远端文件经宿主回调读写；提示里保留模型给的写法 */
+        path = ssh_env_expand_path(raw_path);
+        if (!path) {
+            result = xasprintf("%s: cannot resolve the remote path (remote working directory "
+                               "unknown); pass an absolute path such as /home/<user>/...",
                                raw_path);
             goto out;
         }
-        path = xstrdup(raw_path);
+        char *read_err = NULL;
+        if (ssh_env_read_file(path, &content, &content_len, &read_err) != 0) {
+            result = read_err ? xasprintf("error reading %s: %s", path, read_err)
+                              : xasprintf("error reading %s", path);
+            free(read_err);
+            goto out;
+        }
+        if (content_len > EDIT_READ_CAP) {
+            result =
+                xasprintf("file %s is larger than %d bytes — refusing to edit", path, EDIT_READ_CAP);
+            goto out;
+        }
+        old_content = malloc(content_len + 1);
+        if (!old_content) {
+            result = xasprintf("error reading %s: out of memory", path);
+            goto out;
+        }
+        if (content_len > 0)
+            memcpy(old_content, content, content_len);
+        old_content[content_len] = '\0';
+        old_content_len = content_len;
     } else {
-        path = path_expand_home(raw_path);
-    }
-    const char *fs_path = local_path ? local_path : path;
+        /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
+        local_path = wsl_path_to_local(raw_path);
+        if (wsl_env_active()) {
+            if (!local_path && raw_path[0] == '~') {
+                result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
+                                   "/mnt/<drive>/... or /home/<user>/...",
+                                   raw_path);
+                goto out;
+            }
+            path = xstrdup(raw_path);
+        } else {
+            path = path_expand_home(raw_path);
+        }
+        fs_path = local_path ? local_path : path;
 
-    /* Avoid blocking on FIFOs and replacing special files with regular files. */
-    struct stat st;
-    if (stat(fs_path, &st) == 0 && !S_ISREG(st.st_mode)) {
-        result = xasprintf("%s exists but is not a regular file", path);
-        goto out;
-    }
+        /* Avoid blocking on FIFOs and replacing special files with regular files. */
+        struct stat st;
+        if (stat(fs_path, &st) == 0 && !S_ISREG(st.st_mode)) {
+            result = xasprintf("%s exists but is not a regular file", path);
+            goto out;
+        }
 
-    size_t content_len = 0;
-    int truncated = 0;
-    content = fs_read_file_capped(fs_path, EDIT_READ_CAP, &content_len, &truncated);
-    if (!content) {
-        result = xasprintf("error reading %s: %s", path, strerror(errno));
-        goto out;
-    }
-    if (truncated) {
-        result =
-            xasprintf("file %s is larger than %d bytes — refusing to edit", path, EDIT_READ_CAP);
-        goto out;
+        int truncated = 0;
+        content = fs_read_file_capped(fs_path, EDIT_READ_CAP, &content_len, &truncated);
+        if (!content) {
+            result = xasprintf("error reading %s: %s", path, strerror(errno));
+            goto out;
+        }
+        if (truncated) {
+            result =
+                xasprintf("file %s is larger than %d bytes — refusing to edit", path, EDIT_READ_CAP);
+            goto out;
+        }
     }
 
     size_t index;
@@ -232,17 +268,33 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
         }
     }
 
-    char *error = NULL;
-    result = fs_write_with_diff(fs_path, content, content_len, &error, NULL);
-    if (error) {
-        free(result);
-        result = error;
-    } else if (!*result) {
-        free(result);
-        result = xasprintf("the edits leave %s unchanged", path);
+    if (ssh_env_active()) {
+        int created = 0;
+        char *write_err = NULL;
+        if (ssh_env_write_file(path, content, content_len, &created, &write_err) != 0) {
+            result = write_err ? write_err : xasprintf("error writing %s", path);
+        } else {
+            result = fs_compute_write_diff(path, old_content ? old_content : "", old_content_len, 1,
+                                           content, content_len);
+            if (!*result) {
+                free(result);
+                result = xasprintf("the edits leave %s unchanged", path);
+            }
+        }
+    } else {
+        char *error = NULL;
+        result = fs_write_with_diff(fs_path, content, content_len, &error, NULL);
+        if (error) {
+            free(result);
+            result = error;
+        } else if (!*result) {
+            free(result);
+            result = xasprintf("the edits leave %s unchanged", path);
+        }
     }
 
 out:
+    free(old_content);
     free(content);
     free(local_path);
     free(path);

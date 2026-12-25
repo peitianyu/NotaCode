@@ -33,6 +33,7 @@
 #include "system/locale.h"
 #include "transport/ca.h"
 #include "wsl_win.h"
+#include "ssh_win.h"
 
 struct hax_host {
     hax_queue queue;
@@ -485,6 +486,14 @@ void hax_set_wsl_env(const char *distro, const char *wsl_cwd)
     if (distro && *distro) SetEnvironmentVariableA("WSL_UTF8", "1");
 }
 
+/* SSH 环境配置：转发给 win 层（bash 命令行 / 系统提示），文件读写回调也交给它。 */
+void hax_set_ssh_env(const char *user, const char *host, int port, const char *cwd,
+                     const char *home, const hax_ssh_io *io)
+{
+    hax_ssh_configure(user, host, port, cwd, home);
+    hax_ssh_set_io(io);
+}
+
 void hax_shutdown(void)
 {
     InterlockedExchange(&g.cancel, 1);
@@ -596,6 +605,15 @@ const char *hax__last_error_text(void)
 
 static int host_cwd(char *out, size_t cap)
 {
+    /* SSH 工作区：会话/历史/恢复上次会话按远端工作区 URI 归档，不能落到本机当前目录 */
+    if (hax_ssh_active()) {
+        char *key = hax_ssh_session_cwd();
+        if (key) {
+            snprintf(out, cap, "%s", key);
+            free(key);
+            return 0;
+        }
+    }
     return _getcwd(out, (int)cap) ? 0 : -1;
 }
 

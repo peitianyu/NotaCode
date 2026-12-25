@@ -38,6 +38,7 @@
 #include "UiTheme.h"
 #include "Panel.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "Terminal.h"
 
 #define TERM_CLASS_NAME		L"NP4Term"
@@ -1303,14 +1304,23 @@ static bool TermSessionStart(TermSession *s) noexcept {
 
 			WCHAR cwd[MAX_PATH];
 			lstrcpynW(cwd, startDir, COUNTOF(cwd));
-			if (cwd[0] == L'\\' && cwd[1] == L'\\') {
-				cwd[0] = L'\0';	// UNC paths cannot be a working directory
-			}
-			if (cwd[0] == L'\0') {
+			if (RemoteIsPath(startDir)) {
+				// remote folder: the shell runs on the server over ssh, in that folder
+				if (!RemoteBuildSshCommand(startDir, true, true, cmdLine, COUNTOF(cmdLine))) {
+					lstrcpynW(cmdLine, lpszShell, COUNTOF(cmdLine));
+				}
 				GetModuleFileNameW(nullptr, cwd, COUNTOF(cwd));
 				PathRemoveFileSpecW(cwd);
+			} else {
+				if (cwd[0] == L'\\' && cwd[1] == L'\\') {
+					cwd[0] = L'\0';	// UNC paths cannot be a working directory
+				}
+				if (cwd[0] == L'\0') {
+					GetModuleFileNameW(nullptr, cwd, COUNTOF(cwd));
+					PathRemoveFileSpecW(cwd);
+				}
+				TermBuildCmdLine(lpszShell, startDir, cmdLine, COUNTOF(cmdLine));
 			}
-			TermBuildCmdLine(lpszShell, startDir, cmdLine, COUNTOF(cmdLine));
 
 			PROCESS_INFORMATION pi;
 			memset(&pi, 0, sizeof(pi));
@@ -1918,6 +1928,35 @@ static std::wstring TermStripLocation(const std::wstring &path) noexcept {
 }
 
 static bool TermResolveLocalPath(const TermSession *s, const std::wstring &token, std::wstring &full) noexcept {
+	// a session started in a remote folder works on that server: keep the path remote
+	std::wstring remoteBase;
+	if (s != nullptr && RemoteIsPath(s->startDir)) {
+		remoteBase = s->startDir;
+	} else if (RemoteIsPath(WorkspaceGetFolder())) {
+		remoteBase = WorkspaceGetFolder();
+	}
+	if (!remoteBase.empty()) {
+		const std::wstring stripped = TermStripLocation(token);
+		if (stripped.empty()) {
+			return false;
+		}
+		RemoteTarget base, target;
+		if (!RemoteParseUri(remoteBase.c_str(), base)) {
+			return false;
+		}
+		target = base;
+		if (stripped[0] == L'/') {
+			target.path = stripped;
+		} else {
+			std::wstring rel = stripped;
+			for (WCHAR &c : rel) {
+				if (c == L'\\') c = L'/';
+			}
+			target.path = (base.path == L"/") ? (L"/" + rel) : (base.path + L"/" + rel);
+		}
+		full = RemoteMakeUri(target);
+		return true;
+	}
 	std::wstring cands[2];
 	int count = 0;
 	cands[count++] = token;
@@ -2054,6 +2093,10 @@ static bool TermFindLinkAt(TermSession *s, int line, int col, std::wstring &targ
 static void TermOpenLinkTarget(HWND hwnd, const std::wstring &target, bool isUrl) noexcept {
 	if (isUrl) {
 		ShellExecuteW(hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		return;
+	}
+	if (RemoteIsPath(target.c_str())) {
+		NotaCodeOpenDocument(target.c_str());
 		return;
 	}
 	const DWORD attrs = GetFileAttributesW(target.c_str());
@@ -3677,6 +3720,18 @@ bool TerminalShellFromEnvLabel(LPCWSTR pszLabel, LPWSTR pszShell, int cchShell) 
 void TerminalShortEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
 	if (pszLabel == nullptr || cchLabel <= 0) return;
 	pszLabel[0] = L'\0';
+	if (RemoteIsPath(WorkspaceGetFolder())) {
+		// "ssh:<name>" like the "wsl:u20" env tags of the recent list
+		LPCWSTR env = WorkspaceCurrentSshEnv();
+		if (env != nullptr && *env != L'\0') {
+			WCHAR tag[128];
+			wsprintfW(tag, L"ssh:%.48s", env);
+			lstrcpynW(pszLabel, tag, cchLabel);
+		} else {
+			lstrcpynW(pszLabel, L"ssh", cchLabel);
+		}
+		return;
+	}
 	if (TerminalIsWslEnvironment()) {
 		WCHAR distro[128];
 		if (TerminalCurrentWslDistroName(distro, COUNTOF(distro)) && distro[0] != L'\0') {
@@ -3701,6 +3756,19 @@ void TerminalShortEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
 void TerminalEnvLabel(LPWSTR pszLabel, int cchLabel) noexcept {
 	if (pszLabel == nullptr || cchLabel <= 0) return;
 	pszLabel[0] = L'\0';
+	if (RemoteIsPath(WorkspaceGetFolder())) {
+		LPCWSTR env = WorkspaceCurrentSshEnv();
+		if (env != nullptr && *env != L'\0') {
+			wsprintfW(pszLabel, L"SSH: %.24s", env);
+			return;
+		}
+		RemoteTarget target;
+		if (RemoteParseUri(WorkspaceGetFolder(), target)) {
+			const std::wstring name = target.user.empty() ? target.host : (target.user + L"@" + target.host);
+			wsprintfW(pszLabel, L"SSH: %.32s", name.c_str());
+			return;
+		}
+	}
 	const LPCWSTR shell = TerminalGetShell();
 	if (TermIsWslShell(shell)) {
 		WCHAR distro[128];

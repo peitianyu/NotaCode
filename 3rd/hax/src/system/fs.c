@@ -193,6 +193,12 @@ static char *make_write_diff(const char *path, const char *old_content, size_t o
     return diff;
 }
 
+char *fs_compute_write_diff(const char *path, const char *old_content, size_t old_content_len,
+                            int existed, const char *content, size_t content_len)
+{
+    return make_write_diff(path, old_content, old_content_len, content, content_len, existed);
+}
+
 static char *stage_write(const char *parent, const char *content, size_t content_len, mode_t mode,
                          int sync_file, char **error)
 {

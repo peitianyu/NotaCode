@@ -24,6 +24,7 @@
 #include "UiAnim.h"
 #include "NotaCode.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "CommandPalette.h"
 
 #define PALETTE_CLASS_NAME	L"NP4CommandPalette"
@@ -114,6 +115,24 @@ static void ScanDir(const std::wstring &abs, const std::wstring &rel, int depth)
 		}
 	} while (FindNextFileW(hFind, &fd));
 	FindClose(hFind);
+}
+
+// Remote workspace: the file list comes from the ssh session
+static void ScanDirRemote(const std::wstring &abs, const std::wstring &rel, int depth) noexcept {
+	if (depth > 16 || s_files.size() >= static_cast<size_t>(kMaxFiles)) return;
+	std::vector<RemoteEntry> dirs, files;
+	std::wstring err;
+	if (!RemoteListDir(abs.c_str(), dirs, files, err)) return;
+	for (const RemoteEntry &d : dirs) {
+		if (IsIgnoredDir(d.name.c_str())) continue;
+		if (s_files.size() >= static_cast<size_t>(kMaxFiles)) break;
+		const std::wstring full = RemoteJoin(abs.c_str(), d.name.c_str());
+		ScanDirRemote(full, rel.empty() ? d.name : rel + L"/" + d.name, depth + 1);
+	}
+	for (const RemoteEntry &f : files) {
+		if (s_files.size() >= static_cast<size_t>(kMaxFiles)) break;
+		s_files.push_back(rel.empty() ? f.name : rel + L"/" + f.name);
+	}
 }
 
 //----------------------------------------------------------------------
@@ -455,7 +474,9 @@ static void ActivateSelected() noexcept {
 			return;
 		}
 		std::wstring full = s_workspace;
-		if (!full.empty() && full.back() != L'\\' && full.back() != L'/') full += L'\\';
+		if (!full.empty() && full.back() != L'\\' && full.back() != L'/') {
+			full += RemoteIsPath(full.c_str()) ? L'/' : L'\\';
+		}
 		full += s_files[static_cast<size_t>(selected.index)];
 		CommandPaletteHide();
 		FileLoad(FileLoadFlag_Default, full.c_str());
@@ -790,7 +811,9 @@ void CommandPaletteShow(HWND hwndMain, HMENU hmenuMain, bool commandsMode) noexc
 	if (workspace != s_workspace) {
 		s_workspace = workspace;
 		s_files.clear();
-		if (!s_workspace.empty()) {
+		if (RemoteIsPath(s_workspace.c_str())) {
+			ScanDirRemote(s_workspace, L"", 0);
+		} else if (!s_workspace.empty()) {
 			ScanDir(s_workspace, L"", 0);
 		}
 	}

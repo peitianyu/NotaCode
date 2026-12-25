@@ -25,6 +25,7 @@
 #include "tools/output_cap.h"
 #include "tools/path_preprocess.h"
 #include "system/wsl.h"
+#include "system/ssh.h"
 
 /* Raw ceiling for an attached image: 3/4 of the 5 MB base64 cap that is
  * the strictest common API limit (Anthropic rejects bigger payloads). */
@@ -435,20 +436,49 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     if (result)
         goto out;
 
-    /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
-    local_path = wsl_path_to_local(raw_path);
-    if (wsl_env_active()) {
-        if (!local_path && raw_path[0] == '~') {
-            result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
-                               "/mnt/<drive>/... or /home/<user>/...",
+    /* SSH 环境：远端文件经宿主回调下载到临时文件，之后复用本地读取逻辑 */
+    char *ssh_temp = NULL;
+    const char *fs_path = NULL;
+    if (ssh_env_active()) {
+        path = ssh_env_expand_path(raw_path);
+        if (!path) {
+            result = xasprintf("%s: cannot resolve the remote path (remote working directory "
+                               "unknown); pass an absolute path such as /home/<user>/...",
                                raw_path);
             goto out;
         }
-        path = xstrdup(raw_path);
+        char *ssh_err = NULL;
+        char *ssh_data = NULL;
+        size_t ssh_len = 0;
+        if (ssh_env_read_file(path, &ssh_data, &ssh_len, &ssh_err) != 0) {
+            result = ssh_err ? xasprintf("error reading %s: %s", path, ssh_err)
+                             : xasprintf("error reading %s", path);
+            free(ssh_err);
+            goto out;
+        }
+        ssh_temp = ssh_env_stage_temp(ssh_data, ssh_len);
+        free(ssh_data);
+        if (!ssh_temp) {
+            result = xasprintf("error reading %s: cannot stage the remote file locally", path);
+            goto out;
+        }
+        fs_path = ssh_temp;
     } else {
-        path = path_expand_home(raw_path);
+        /* WSL 环境：POSIX 路径换算成本机路径做 I/O，提示里保留模型给的写法 */
+        local_path = wsl_path_to_local(raw_path);
+        if (wsl_env_active()) {
+            if (!local_path && raw_path[0] == '~') {
+                result = xasprintf("%s: cannot expand '~' in WSL mode; pass an absolute path such as "
+                                   "/mnt/<drive>/... or /home/<user>/...",
+                                   raw_path);
+                goto out;
+            }
+            path = xstrdup(raw_path);
+        } else {
+            path = path_expand_home(raw_path);
+        }
+        fs_path = local_path ? local_path : path;
     }
-    const char *fs_path = local_path ? local_path : path;
     struct stat st;
     if (stat(fs_path, &st) < 0) {
         result = xasprintf("error reading %s: %s", path, strerror(errno));
@@ -487,6 +517,10 @@ static char *run(const char *args_json, struct tool_run_ctx *ctx)
     result = format_text_result(&read_result, offset, output_limit);
 
 out:
+    if (ssh_temp) {
+        ssh_env_unlink_temp(ssh_temp);
+        free(ssh_temp);
+    }
     free(local_path);
     free(path);
     json_decref(root);

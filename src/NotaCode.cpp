@@ -41,6 +41,7 @@
 #include "Dialogs.h"
 #include "Panel.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "FileTree.h"
 #include "Terminal.h"
 #include "QuickOpen.h"
@@ -457,6 +458,8 @@ static inline void InvalidateStyleRedraw() noexcept {
 //
 //
 static void CleanUpResources(bool initialized) noexcept {
+	// close the ssh session so its temporary askpass file is removed
+	RemoteDisconnect();
 	NP2HeapFree(tchToolbarBitmap);
 	NP2HeapFree(lpSchemeArg);
 	NP2HeapFree(lpEncodingArg);
@@ -545,6 +548,11 @@ static LONG WINAPI TopLevelHandler(EXCEPTION_POINTERS *ep) {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nShowCmd) {
 	UNREFERENCED_PARAMETER(hPrevInstance);
 	UNREFERENCED_PARAMETER(lpCmdLine);
+	// while a remote folder is open this executable is also spawned by ssh.exe
+	// as its askpass helper; that call must not start the editor
+	if (const int iAskpass = RemoteAskpassMain(); iAskpass >= 0) {
+		return iAskpass;
+	}
 	// HANDLE startEvent = OpenEventW(EVENT_MODIFY_STATE, TRUE, L"startup-time-event");
 	// SetEvent(startEvent);
 	// CloseHandle(startEvent);
@@ -695,7 +703,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 		if (TerminalShellFromEnvLabel(wchEnvArg, shell, COUNTOF(shell))) {
 			TerminalSetShell(shell);
 		}
-	}
+		} else if (_wcsnicmp(wchEnvArg, L"ssh:", 4) == 0 && wchEnvArg[4] != L'\0') {
+			// ssh:<name> from the taskbar jump list (recent ssh folder / new window)
+			WorkspaceSetCurrentSshEnv(wchEnvArg + 4);
+		}
 	if (DarkMode_IsActive()) {
 		DarkMode_SetAppDarkMode(TRUE);
 	}
@@ -943,7 +954,7 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 
 		// A folder on the command line (Explorer "Open with NotaCode" / dragging a folder)
 		// opens it as the workspace root, like VS Code's "Open with Code"
-		if (PathIsDirectory(lpFileArg)) {
+		if (PathIsDirectory(lpFileArg) || RemoteIsPath(lpFileArg)) {
 			WorkspaceSetFolder(lpFileArg);
 			if (!PanelIsVisible(PanelSlot_Sidebar)) {
 				PanelToggle(PanelSlot_Sidebar, hwnd);
@@ -1789,7 +1800,12 @@ static void UpdateStatusPath() noexcept {
 	WCHAR tchPath[MAX_PATH];
 	if (StrNotEmpty(szCurFile)) {
 		lstrcpyn(tchPath, szCurFile, COUNTOF(tchPath));
-		PathRemoveFileSpec(tchPath);
+		if (RemoteIsPath(tchPath)) {
+			const std::wstring parent = RemoteParent(tchPath);
+			lstrcpyn(tchPath, parent.c_str(), COUNTOF(tchPath));
+		} else {
+			PathRemoveFileSpec(tchPath);
+		}
 	} else {
 		LPCWSTR lpszFolder = WorkspaceGetFolder();
 		lstrcpyn(tchPath, (lpszFolder != nullptr) ? lpszFolder : L"", COUNTOF(tchPath));
@@ -1858,7 +1874,7 @@ void UpdateWindowTitle() noexcept {
 		// in a workspace the top-level title shows just the project name
 		WCHAR szProject[MAX_PATH];
 		lstrcpyn(szProject, lpszWorkspace, COUNTOF(szProject));
-		LPCWSTR lpszProjectName = PathFindFileName(szProject);
+		LPCWSTR lpszProjectName = RemoteBaseNamePtr(szProject);
 		if (lpszProjectName == nullptr || lpszProjectName[0] == L'\0'
 				|| lstrcmp(lpszProjectName, szProject) == 0) {
 			lpszProjectName = szProject;	// drive root like "C:\"
@@ -1872,12 +1888,16 @@ void UpdateWindowTitle() noexcept {
 	} else if (StrNotEmpty(szCurFile)) {
 		if (iPathNameFormat != TitlePathNameFormat_FullPath && !PathIsRoot(szCurFile)) {
 			if (!StrEqual(szCachedFile, szCurFile)) {
-				SHFILEINFO shfi;
 				lstrcpy(szCachedFile, szCurFile);
-				if (SHGetFileInfo2(szCurFile, 0, &shfi, sizeof(SHFILEINFO), SHGFI_DISPLAYNAME)) {
-					lstrcpy(szCachedDisplayName, shfi.szDisplayName);
+				if (RemoteIsPath(szCurFile)) {
+					lstrcpyn(szCachedDisplayName, RemoteBaseNamePtr(szCurFile), COUNTOF(szCachedDisplayName));
 				} else {
-					lstrcpy(szCachedDisplayName, PathFindFileName(szCurFile));
+					SHFILEINFO shfi;
+					if (SHGetFileInfo2(szCurFile, 0, &shfi, sizeof(SHFILEINFO), SHGFI_DISPLAYNAME)) {
+						lstrcpy(szCachedDisplayName, shfi.szDisplayName);
+					} else {
+						lstrcpy(szCachedDisplayName, PathFindFileName(szCurFile));
+					}
 				}
 			}
 			lstrcat(szTitle, szCachedDisplayName);
@@ -1890,7 +1910,7 @@ void UpdateWindowTitle() noexcept {
 		// an untitled window shows the workspace folder name, like VS Code
 		LPCWSTR lpszFolder = WorkspaceGetFolder();
 		if (lpszFolder != nullptr && lpszFolder[0] != L'\0') {
-			LPCWSTR lpszFolderName = PathFindFileName(lpszFolder);
+			LPCWSTR lpszFolderName = RemoteBaseNamePtr(lpszFolder);
 			if (lpszFolderName == nullptr || lpszFolderName[0] == L'\0' || lstrcmp(lpszFolderName, lpszFolder) == 0) {
 				lpszFolderName = lpszFolder;	// drive root like "C:\"
 			}
@@ -3081,6 +3101,8 @@ static inline void HandleTabCompletion() noexcept {
 // MsgCommand() - Handles WM_COMMAND
 //
 //
+static void OpenSshConfigIni() noexcept;
+
 LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 	UNREFERENCED_PARAMETER(lParam);
 
@@ -4579,6 +4601,14 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		WorkspaceOpenFolderDlg(hwnd);
 		break;
 
+	case IDM_FILE_SSHFOLDER:
+		WorkspaceOpenSshDlg(hwnd);
+		break;
+
+	case IDM_FILE_SSHSETTING:
+		OpenSshConfigIni();
+		break;
+
 	case IDM_FILE_SHELLMENU: {
 		// Explorer right-click integration: "Open with NotaCode" for folders/drives/files
 		bShellContextMenu = !bShellContextMenu;
@@ -5281,46 +5311,81 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 // newly opened terminal tabs (saved to [Settings] TerminalShell).
 void NotaCodeSetTerminalShell(LPCWSTR shell) noexcept;
 
+// SSH environments are configured by hand in NotaCode.ini ([SshEnvs]): create
+// the section when missing, save pending settings, then show the ini in an editor tab
+static void OpenSshConfigIni() noexcept {
+	RemoteSshEnvEnsureSection(szIniFile);
+	SaveAllSettings(false);
+	FileLoad(FileLoadFlag_Default, szIniFile);
+}
+
 static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 	HMENU hMenu = CreatePopupMenu();
 	if (hMenu == nullptr) {
 		return;
 	}
 	const LPCWSTR cur = TerminalGetShell();
+	const bool bRemote = RemoteIsPath(WorkspaceGetFolder());
 	const bool bCurWsl = TerminalIsWslEnvironment();
+	WCHAR path[MAX_PATH];
+	const bool bPwsh = SearchPathW(nullptr, L"pwsh.exe", nullptr, COUNTOF(path), path, nullptr) > 0;
+	const int count = TerminalWslDistroCount();
 	const UINT cmdLocalCmd = 1;
 	const UINT cmdLocalPs = 2;
 	const UINT cmdLocalPwsh = 3;
 	const UINT cmdWslBase = 100;
 	UINT checkedId = 0;
 
-	AppendMenuW(hMenu, MF_STRING, cmdLocalCmd, UiText(L"Local: cmd.exe", L"本地终端：cmd.exe"));
-	if (_wcsicmp(cur, L"cmd.exe") == 0) checkedId = cmdLocalCmd;
-	AppendMenuW(hMenu, MF_STRING, cmdLocalPs, UiText(L"Local: Windows PowerShell", L"本地终端：Windows PowerShell"));
-	if (_wcsicmp(cur, L"powershell.exe") == 0) checkedId = cmdLocalPs;
-	WCHAR path[MAX_PATH];
-	const bool bPwsh = SearchPathW(nullptr, L"pwsh.exe", nullptr, COUNTOF(path), path, nullptr) > 0;
-	if (bPwsh) {
-		AppendMenuW(hMenu, MF_STRING, cmdLocalPwsh, UiText(L"Local: PowerShell 7 (pwsh)", L"本地终端：PowerShell 7 (pwsh)"));
-		if (_wcsicmp(cur, L"pwsh.exe") == 0) checkedId = cmdLocalPwsh;
-	}
-	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	// an SSH workspace's terminal only runs the remote session: local shells and
+	// WSL distributions cannot be chosen there
+	if (!bRemote) {
+		AppendMenuW(hMenu, MF_STRING, cmdLocalCmd, UiText(L"Local: cmd.exe", L"本地终端：cmd.exe"));
+		if (_wcsicmp(cur, L"cmd.exe") == 0) checkedId = cmdLocalCmd;
+		AppendMenuW(hMenu, MF_STRING, cmdLocalPs, UiText(L"Local: Windows PowerShell", L"本地终端：Windows PowerShell"));
+		if (_wcsicmp(cur, L"powershell.exe") == 0) checkedId = cmdLocalPs;
+		if (bPwsh) {
+			AppendMenuW(hMenu, MF_STRING, cmdLocalPwsh, UiText(L"Local: PowerShell 7 (pwsh)", L"本地终端：PowerShell 7 (pwsh)"));
+			if (_wcsicmp(cur, L"pwsh.exe") == 0) checkedId = cmdLocalPwsh;
+		}
+		AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 
-	const int count = TerminalWslDistroCount();
-	const int curDistro = bCurWsl ? TerminalCurrentWslDistroIndex() : -1;
-	for (int i = 0; i < count; i++) {
-		WCHAR name[128];
-		if (TerminalWslDistroName(i, name, COUNTOF(name))) {
-			WCHAR label[160];
-			wsprintfW(label, L"WSL: %s", name);
-			AppendMenuW(hMenu, MF_STRING, cmdWslBase + static_cast<UINT>(i), label);
-			if (i == curDistro) {
-				checkedId = cmdWslBase + static_cast<UINT>(i);
+		const int curDistro = bCurWsl ? TerminalCurrentWslDistroIndex() : -1;
+		for (int i = 0; i < count; i++) {
+			WCHAR name[128];
+			if (TerminalWslDistroName(i, name, COUNTOF(name))) {
+				WCHAR label[160];
+				wsprintfW(label, L"WSL: %s", name);
+				AppendMenuW(hMenu, MF_STRING, cmdWslBase + static_cast<UINT>(i), label);
+				if (i == curDistro) {
+					checkedId = cmdWslBase + static_cast<UINT>(i);
+				}
 			}
 		}
 	}
+	// named SSH environments from the [SshEnvs] section of NotaCode.ini
+	const UINT cmdSshBase = 200;
+	const UINT cmdSshEdit = 199;
+	std::vector<RemoteSshEnv> sshEnvs;
+	RemoteSshEnvLoad(szIniFile, sshEnvs);
+	if (!sshEnvs.empty()) {
+		if (!bRemote) {
+			AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+		}
+		LPCWSTR curEnv = WorkspaceCurrentSshEnv();
+		for (size_t i = 0; i < sshEnvs.size() && i < 60; i++) {
+			WCHAR label[192];
+			wsprintfW(label, L"SSH: %s", sshEnvs[i].name.c_str());
+			AppendMenuW(hMenu, MF_STRING, cmdSshBase + static_cast<UINT>(i), label);
+			if (bRemote && curEnv != nullptr && *curEnv != L'\0'
+				&& _wcsicmp(curEnv, sshEnvs[i].name.c_str()) == 0) {
+				checkedId = cmdSshBase + static_cast<UINT>(i);
+			}
+		}
+	}
+	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(hMenu, MF_STRING, cmdSshEdit, UiText(L"SSH Folders... (edit NotaCode.ini)", L"SSH 文件夹（编辑 NotaCode.ini）..."));
 	if (checkedId != 0) {
-		CheckMenuRadioItem(hMenu, 1, cmdWslBase + 63, checkedId, MF_BYCOMMAND);
+		CheckMenuRadioItem(hMenu, 1, cmdSshBase + 63, checkedId, MF_BYCOMMAND);
 	}
 
 	// show the switch menu right above the status bar item instead of at the cursor
@@ -5344,6 +5409,18 @@ static void ShowTerminalEnvMenu(HWND hwnd, POINT pt) noexcept {
 		x, y, 0, hwnd, nullptr);
 	DestroyMenu(hMenu);
 	if (cmd == 0) {
+		return;
+	}
+	if (cmd == cmdSshEdit) {
+		OpenSshConfigIni();
+		return;
+	}
+	if (cmd >= cmdSshBase && cmd < cmdSshBase + static_cast<UINT>(sshEnvs.size())) {
+		LPCWSTR curEnv = WorkspaceCurrentSshEnv();
+		if (bRemote && curEnv != nullptr && _wcsicmp(curEnv, sshEnvs[cmd - cmdSshBase].name.c_str()) == 0) {
+			return;		// already in this SSH environment
+		}
+		WorkspaceOpenSshEnv(sshEnvs[cmd - cmdSshBase].name.c_str());
 		return;
 	}
 	WCHAR newShell[600];
@@ -6098,6 +6175,21 @@ void LoadSettings() noexcept {
 	PanelSetVisible(PanelSlot_Chat, section.GetBool(L"ChatVisible", false));
 	PanelSetSize(PanelSlot_Chat, clamp(section.GetInt(L"ChatWidth", 380), 160, 2000));
 	WorkspaceLoad(section.GetValue(L"WorkspaceFolder"));
+	{
+		const LPCWSTR env = section.GetValue(L"WorkspaceEnv");
+		if (env != nullptr && _wcsnicmp(env, L"ssh:", 4) == 0 && env[4] != L'\0') {
+			WorkspaceSetCurrentSshEnv(env + 4);
+		}
+	}
+	{
+		WorkspaceSshProfile profile;
+		WorkspaceGetSshProfile(profile);
+		section.GetString(L"SshHost", profile.host, profile.host);
+		section.GetString(L"SshUser", profile.user, profile.user);
+		section.GetString(L"SshFolder", profile.folder, profile.folder);
+		profile.port = clamp(section.GetInt(L"SshPort", 22), 1, 65535);
+		WorkspaceSetSshProfile(profile);
+	}
 	ShellFoldersReset();
 	for (int i = 0; i < 12; i++) {
 		WCHAR key[32];
@@ -6359,6 +6451,23 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"ChatVisible", PanelIsVisible(PanelSlot_Chat), false);
 	section.SetIntEx(L"ChatWidth", PanelGetSize(PanelSlot_Chat), 380);
 	section.SetString(L"WorkspaceFolder", WorkspaceGetFolder());
+	{
+		WCHAR envLabel[160];
+		envLabel[0] = L'\0';
+		LPCWSTR sshEnv = WorkspaceCurrentSshEnv();
+		if (RemoteIsPath(WorkspaceGetFolder()) && sshEnv != nullptr && *sshEnv != L'\0') {
+			wsprintfW(envLabel, L"ssh:%s", sshEnv);
+		}
+		section.SetStringEx(L"WorkspaceEnv", envLabel, L"");
+	}
+	{
+		WorkspaceSshProfile profile;
+		WorkspaceGetSshProfile(profile);
+		section.SetString(L"SshHost", profile.host);
+		section.SetIntEx(L"SshPort", profile.port, 22);
+		section.SetString(L"SshUser", profile.user);
+		section.SetString(L"SshFolder", profile.folder);
+	}
 	for (int i = 0; i < ShellFoldersCount(); i++) {
 		WCHAR key[32];
 		wsprintfW(key, L"RecentFolder%d", i);
@@ -7003,10 +7112,13 @@ void ParseCommandLine() noexcept {
 				lstrcpyn(lpFileArg, lp3, MAX_PATH);
 			}
 
-			PathFixBackslashes(lpFileArg);
+			if (!RemoteIsPath(lpFileArg)) {
+				// "ssh://user@host:port/folder" keeps its '/' separators
+				PathFixBackslashes(lpFileArg);
+			}
 			StrTrim(lpFileArg, L" \"");
 
-			if (!PathIsRelative(lpFileArg) && !PathIsUNC(lpFileArg) && PathGetDriveNumber(lpFileArg) < 0) {
+			if (!RemoteIsPath(lpFileArg) && !PathIsRelative(lpFileArg) && !PathIsUNC(lpFileArg) && PathGetDriveNumber(lpFileArg) < 0) {
 				WCHAR wchPath[MAX_PATH];
 				lstrcpy(wchPath, g_wchWorkingDirectory);
 				PathStripToRoot(wchPath);
@@ -7592,8 +7704,12 @@ bool FileIO(bool fLoad, LPWSTR pszFile, FileSaveFlag flag, EditFileIOStatus &sta
 		fLoad = EditSaveFile(pszFile, flag, status);
 	}
 
-	const DWORD dwFileAttributes = GetFileAttributes(pszFile);
-	bReadOnlyFile = (dwFileAttributes != INVALID_FILE_ATTRIBUTES) && (dwFileAttributes & FILE_ATTRIBUTE_READONLY);
+	if (RemoteIsPath(pszFile)) {
+		bReadOnlyFile = false;	// remote files are always written through ssh
+	} else {
+		const DWORD dwFileAttributes = GetFileAttributes(pszFile);
+		bReadOnlyFile = (dwFileAttributes != INVALID_FILE_ATTRIBUTES) && (dwFileAttributes & FILE_ATTRIBUTE_READONLY);
+	}
 
 	if (!(flag & FileSaveFlag_EndSession)) {
 		StatusSetSimple(hwndStatus, FALSE);
@@ -7698,23 +7814,26 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 	SetStrEmpty(szFile);
 	LPWSTR pszFile = tchPath;
 	LPWSTR pszPath = szFile;
-	if (ExpandEnvironmentStringsEx(tchPath, szFile)) {
-		pszFile = szFile;
-		pszPath = tchPath;
-	}
+	if (!RemoteIsPath(tchPath)) {
+		// local path clean up; a remote path is already in its final form
+		if (ExpandEnvironmentStringsEx(tchPath, szFile)) {
+			pszFile = szFile;
+			pszPath = tchPath;
+		}
 
-	if (PathIsRelative(pszFile)) {
-		PathCombine(pszPath, g_wchWorkingDirectory, pszFile);
-		wchar_t * const temp = pszFile;
-		pszFile = pszPath;
-		pszPath = temp;
-	}
+		if (PathIsRelative(pszFile)) {
+			PathCombine(pszPath, g_wchWorkingDirectory, pszFile);
+			wchar_t * const temp = pszFile;
+			pszFile = pszPath;
+			pszPath = temp;
+		}
 
-	if (PathCanonicalize(pszPath, pszFile)) {
-		pszFile = pszPath;
+		if (PathCanonicalize(pszPath, pszFile)) {
+			pszFile = pszPath;
+		}
+		GetLongPathName(pszFile, pszFile, COUNTOF(szFile));
+		PathGetLnkPath(pszFile, pszFile);
 	}
-	GetLongPathName(pszFile, pszFile, COUNTOF(szFile));
-	PathGetLnkPath(pszFile, pszFile);
 
 	if (TabsIsEnabled() && !(loadFlag & FileLoadFlag_Reload)) {
 		if (TabsBeforeOpenFile(pszFile)) {
@@ -7728,16 +7847,27 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 	bool bImagePreview = false;
 
 	// Ask to create a new file...
-	if (!(loadFlag & FileLoadFlag_Reload) && !PathIsFile(pszFile)) {
+	const bool bRemoteFile = RemoteIsPath(pszFile);
+	if (!(loadFlag & FileLoadFlag_Reload) && !(bRemoteFile ? RemoteFileExists(pszFile) : PathIsFile(pszFile))) {
 		const int result = flagQuietCreate ? IDYES : MsgBoxWarn(MB_YESNOCANCEL, IDS_ASK_CREATE, pszFile);
 		if (result == IDYES) {
-			HANDLE hFile = CreateFile(pszFile,
+			bool bCreated = false;
+			if (bRemoteFile) {
+				std::wstring err;
+				bCreated = RemoteCreateFile(pszFile, err);
+				dwLastIOError = bCreated ? 0 : ERROR_FILE_EXISTS;
+			} else {
+				HANDLE hFile = CreateFile(pszFile,
 									  GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
 									  nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-			dwLastIOError = GetLastError();
-			if (hFile != INVALID_HANDLE_VALUE) {
+				dwLastIOError = GetLastError();
+				if (hFile != INVALID_HANDLE_VALUE) {
+					bCreated = true;
+					CloseHandle(hFile);
+				}
+			}
+			if (bCreated) {
 				fSuccess = true;
-				CloseHandle(hFile);
 				fvCurFile.Init(nullptr, 0);
 				EditSetEmptyText();
 				iCurrentEOLMode = GetScintillaEOLMode(iDefaultEOLMode);
@@ -7816,7 +7946,7 @@ bool FileLoad(FileLoadFlag loadFlag, LPCWSTR lpszFile) {
 		}
 
 		mruFile.Add(pszFile);
-		if (flagUseSystemMRU == TripleBoolean_True) {
+		if (flagUseSystemMRU == TripleBoolean_True && !bRemoteFile) {
 			SHAddToRecentDocs(SHARD_PATHW, pszFile);
 		}
 
@@ -7989,7 +8119,7 @@ bool FileSave(FileSaveFlag saveFlag) {
 
 	// Read only...
 	if (!(saveFlag & (FileSaveFlag_SaveAs | FileSaveFlag_SaveCopy | FileSaveFlag_Untitled))) {
-		const DWORD dwFileAttributes = GetFileAttributes(szCurFile);
+		const DWORD dwFileAttributes = RemoteIsPath(szCurFile) ? INVALID_FILE_ATTRIBUTES : GetFileAttributes(szCurFile);
 		bReadOnlyFile = (dwFileAttributes != INVALID_FILE_ATTRIBUTES) && (dwFileAttributes & FILE_ATTRIBUTE_READONLY);
 		if (bReadOnlyFile) {
 			UpdateWindowTitle();
@@ -8008,7 +8138,10 @@ bool FileSave(FileSaveFlag saveFlag) {
 	}
 
 	// Save As...
-	if ((saveFlag & (FileSaveFlag_SaveAs | FileSaveFlag_SaveCopy | FileSaveFlag_Untitled))) {
+	if ((saveFlag & (FileSaveFlag_SaveAs | FileSaveFlag_SaveCopy | FileSaveFlag_Untitled)) && RemoteIsPath(szCurFile)) {
+		// a remote file keeps its remote path: there is no local save dialog
+		fSuccess = FileIO(false, szCurFile, saveFlag, status);
+	} else if ((saveFlag & (FileSaveFlag_SaveAs | FileSaveFlag_SaveCopy | FileSaveFlag_Untitled))) {
 		WCHAR tchInitialDir[MAX_PATH] = L"";
 		if ((saveFlag & FileSaveFlag_SaveCopy) && StrNotEmpty(tchLastSaveCopyDir)) {
 			lstrcpy(tchInitialDir, tchLastSaveCopyDir);
@@ -8050,7 +8183,7 @@ bool FileSave(FileSaveFlag saveFlag) {
 	if (fSuccess) {
 		if (!(saveFlag & FileSaveFlag_SaveCopy)) {
 			mruFile.Add(szCurFile);
-			if (flagUseSystemMRU == TripleBoolean_True) {
+			if (flagUseSystemMRU == TripleBoolean_True && !RemoteIsPath(szCurFile)) {
 				SHAddToRecentDocs(SHARD_PATHW, szCurFile);
 			}
 			if (flagRelaunchElevated == RelaunchElevatedFlag_Manual && (saveFlag & FileSaveFlag_SaveAs)
@@ -8793,7 +8926,8 @@ void ShowNotificationMessage(WPARAM notifyPos, UINT uidMessage, ...) noexcept {
 //
 NP2_noinline
 void InstallFileWatching(bool terminate) noexcept {
-	terminate = terminate || iFileWatchingMode == FileWatchingMode_None || StrIsEmpty(szCurFile);
+	terminate = terminate || iFileWatchingMode == FileWatchingMode_None || StrIsEmpty(szCurFile)
+		|| RemoteIsPath(szCurFile);	// change notifications are local only
 	// Terminate
 	if (bRunningWatch) {
 		if (hChangeHandle) {
