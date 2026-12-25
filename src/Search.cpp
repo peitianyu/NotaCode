@@ -1,16 +1,19 @@
 // This file is part of NotaCode.
 // See License.txt for details about distribution and modification.
 //======================================================================
-// Search.cpp - search text in the current file and all open tabs
+// Search.cpp - search text in the current file, open tabs or a folder
 //
-//  Alt+Shift+F opens a borderless popup:
+//  Alt+Shift+F opens a borderless popup searching the current file and
+//  all open tabs. "Search in Folder" from the file tree scopes the same
+//  popup to a folder and recursively scans text files inside it (UTF-8,
+//  ANSI and UTF-16; binary files, .git and node_modules are skipped):
 //      [ type to search ........................ ]
 //      [ file:line  matched text                ]
 //      [ file:line  matched text                ]
 //      N matches in M files                     (status strip)
 //
 //  Typing filters live (case-insensitive ASCII); Enter or double-click
-//  jumps to the match, activating the tab that owns the document first.
+//  jumps to the match, activating the owning tab or opening the file.
 //======================================================================
 #include <windows.h>
 #include <windowsx.h>
@@ -20,6 +23,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <uxtheme.h>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -41,6 +45,7 @@
 #define SEARCH_MAX_DOC_BYTES	(4 * 1024 * 1024)
 #define SEARCH_MAX_LINE_CHARS	160
 #define SEARCH_MAX_TABS			128
+#define SEARCH_MAX_FOLDER_FILES	8000
 
 extern HWND hwndEdit;
 
@@ -49,6 +54,11 @@ struct SearchHit {
 	Sci_Position pos;		// byte offset inside the document
 	int matchLen;			// byte length of the match
 	int line;				// 1-based line number
+	bool bFile;				// true when the hit comes from a file on disk
+	int colBytes;			// file hits: match offset inside line bytes (UTF-8)
+	int lenBytes;			// file hits: match length in bytes
+	int occ;				// file hits: 0-based occurrence of the query on the line
+	std::wstring file;		// file hits: full path
 };
 
 static HWND hwndSearch;
@@ -62,9 +72,167 @@ static bool g_searchFresh = true;
 static HBRUSH g_brushDark;
 static COLORREF g_brushDarkColor = CLR_INVALID;
 static int g_statusHeight;
+static std::wstring g_scopeFolder;			// empty = current file + open tabs
+static std::vector<std::wstring> g_folderFiles;
+static bool g_folderFilesReady = false;
+static bool g_folderScanTruncated = false;
 
 static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+
+static bool SearchSkipDir(LPCWSTR name) noexcept {
+	static const WCHAR *const kSkip[] = {
+		L".git", L".svn", L".hg", L"node_modules", L".vs", L"__pycache__"
+	};
+	for (const WCHAR *skip : kSkip) {
+		if (_wcsicmp(name, skip) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void SearchCollectFolderFiles() noexcept {
+	g_folderFiles.clear();
+	g_folderFilesReady = true;
+	g_folderScanTruncated = false;
+	if (g_scopeFolder.empty()) {
+		return;
+	}
+	std::vector<std::wstring> stack;
+	stack.push_back(g_scopeFolder);
+	while (!stack.empty() && g_folderFiles.size() < SEARCH_MAX_FOLDER_FILES) {
+		std::wstring dir = std::move(stack.back());
+		stack.pop_back();
+		std::wstring pattern = dir;
+		if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/') {
+			pattern += L'\\';
+		}
+		pattern += L'*';
+		WIN32_FIND_DATAW fd;
+		HANDLE hFind = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+		if (hFind == INVALID_HANDLE_VALUE) {
+			continue;
+		}
+		do {
+			if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+				continue;
+			}
+			std::wstring full = dir;
+			if (!full.empty() && full.back() != L'\\' && full.back() != L'/') {
+				full += L'\\';
+			}
+			full += fd.cFileName;
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+					continue;
+				}
+				if (SearchSkipDir(fd.cFileName)) {
+					continue;
+				}
+				stack.push_back(std::move(full));
+			} else {
+				g_folderFiles.push_back(std::move(full));
+				if (g_folderFiles.size() >= SEARCH_MAX_FOLDER_FILES) {
+					g_folderScanTruncated = true;
+					break;
+				}
+			}
+		} while (FindNextFileW(hFind, &fd));
+		FindClose(hFind);
+	}
+	std::sort(g_folderFiles.begin(), g_folderFiles.end());
+}
+
+static bool SearchReadTextFile(LPCWSTR path, std::string &outUtf8) noexcept {
+	outUtf8.clear();
+	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	LARGE_INTEGER size;
+	if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > SEARCH_MAX_DOC_BYTES) {
+		CloseHandle(h);
+		return false;
+	}
+	std::vector<unsigned char> raw(static_cast<size_t>(size.QuadPart));
+	DWORD total = 0;
+	while (total < raw.size()) {
+		DWORD got = 0;
+		const DWORD want = static_cast<DWORD>(raw.size() - total);
+		if (!ReadFile(h, raw.data() + total, want, &got, nullptr) || got == 0) {
+			break;
+		}
+		total += got;
+	}
+	CloseHandle(h);
+	raw.resize(total);
+	if (raw.empty()) {
+		return false;
+	}
+
+	// UTF-16 BOM: convert to UTF-8
+	if (raw.size() >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF))) {
+		const bool bLe = (raw[0] == 0xFF);
+		size_t bytes = raw.size() - 2;
+		bytes &= ~static_cast<size_t>(1);
+		if (bytes == 0) {
+			return false;
+		}
+		std::wstring wide(bytes / 2, L'\0');
+		memcpy(&wide[0], raw.data() + 2, bytes);
+		if (!bLe) {
+			for (WCHAR &c : wide) {
+				c = static_cast<WCHAR>((c >> 8) | (c << 8));
+			}
+		}
+		const int wn = static_cast<int>(wide.size());
+		const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wn, nullptr, 0, nullptr, nullptr);
+		if (n <= 0) {
+			return false;
+		}
+		outUtf8.resize(static_cast<size_t>(n));
+		WideCharToMultiByte(CP_UTF8, 0, wide.data(), wn, &outUtf8[0], n, nullptr, nullptr);
+		return true;
+	}
+
+	// binary sniff: NUL byte in the first 8 KiB
+	const size_t probe = (raw.size() < 8192) ? raw.size() : 8192;
+	for (size_t i = 0; i < probe; i++) {
+		if (raw[i] == 0) {
+			return false;
+		}
+	}
+	size_t off = 0;
+	if (raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
+		off = 3;
+	}
+	const char *data = reinterpret_cast<const char *>(raw.data() + off);
+	const int len = static_cast<int>(raw.size() - off);
+	if (len <= 0) {
+		return false;
+	}
+	// valid UTF-8: keep bytes as-is
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, len, nullptr, 0) > 0) {
+		outUtf8.assign(data, static_cast<size_t>(len));
+		return true;
+	}
+	// fall back to system ANSI code page (e.g. GBK) and convert to UTF-8
+	const int wn = MultiByteToWideChar(CP_ACP, 0, data, len, nullptr, 0);
+	if (wn <= 0) {
+		return false;
+	}
+	std::wstring wide(static_cast<size_t>(wn), L'\0');
+	MultiByteToWideChar(CP_ACP, 0, data, len, &wide[0], wn);
+	const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wn, nullptr, 0, nullptr, nullptr);
+	if (n <= 0) {
+		return false;
+	}
+	outUtf8.resize(static_cast<size_t>(n));
+	WideCharToMultiByte(CP_UTF8, 0, wide.data(), wn, &outUtf8[0], n, nullptr, nullptr);
+	return true;
+}
 
 static HBRUSH SearchDarkBrush() noexcept {
 	const COLORREF color = UiTheme_IsDark() ? UiTheme_Colors().surface : GetSysColor(COLOR_WINDOW);
@@ -102,6 +270,51 @@ static void SearchHide() noexcept {
 	}
 }
 
+static void SearchJumpCurrentDoc(int line, LPCWSTR query, int occ) noexcept {
+	Sci_Line targetLine = (line > 0) ? static_cast<Sci_Line>(line - 1) : 0;
+	const Sci_Line lineCount = SciCall_GetLineCount();
+	if (targetLine >= lineCount) {
+		targetLine = (lineCount > 0) ? (lineCount - 1) : 0;
+	}
+	bool selected = false;
+	if (query != nullptr && *query != L'\0') {
+		const UINT cp = SciCall_GetCodePage();
+		const int codepage = (cp != 0) ? static_cast<int>(cp) : CP_ACP;
+		const int qlen = lstrlenW(query);
+		const int nq = WideCharToMultiByte(codepage, 0, query, qlen, nullptr, 0, nullptr, nullptr);
+		if (nq > 0) {
+			std::string needle(static_cast<size_t>(nq), '\0');
+			WideCharToMultiByte(codepage, 0, query, qlen, &needle[0], nq, nullptr, nullptr);
+			const Sci_Position lineStart = SciCall_PositionFromLine(targetLine);
+			const Sci_Position lineEnd = SciCall_GetLineEndPosition(targetLine);
+			Sci_Position from = lineStart;
+			const int wanted = (occ > 0) ? occ : 0;
+			int seen = 0;
+			while (from <= lineEnd && nq > 0) {
+				Sci_TextToFindFull ttf = { { from, lineEnd }, needle.c_str(), static_cast<Sci_PositionU>(needle.size()), { 0, 0 } };
+				const Sci_Position pos = SciCall_FindTextFull(0, &ttf);
+				if (pos < 0) {
+					break;
+				}
+				if (seen >= wanted) {
+					SciCall_SetSel(pos + static_cast<Sci_Position>(needle.size()), pos);
+					SciCall_EnsureVisibleEnforcePolicy(targetLine);
+					selected = true;
+					break;
+				}
+				seen++;
+				from = pos + static_cast<Sci_Position>(needle.size());
+				if (from <= pos) {
+					from = pos + 1;
+				}
+			}
+		}
+	}
+	if (!selected) {
+		SciCall_EnsureVisibleEnforcePolicy(targetLine);
+	}
+}
+
 static void SearchOpenSelected() noexcept {
 	if (hwndSearchList == nullptr) {
 		return;
@@ -114,7 +327,22 @@ static void SearchOpenSelected() noexcept {
 		sel = 0;
 	}
 	const SearchHit hit = g_hits[static_cast<size_t>(sel)];
+	WCHAR query[256];
+	query[0] = L'\0';
+	if (hwndSearchEdit != nullptr) {
+		GetWindowTextW(hwndSearchEdit, query, COUNTOF(query));
+	}
 	SearchHide();
+
+	if (hit.bFile) {
+		if (FileLoad(FileLoadFlag_Default, hit.file.c_str())) {
+			SearchJumpCurrentDoc(hit.line, query, hit.occ);
+			if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
+				SetFocus(hwndEdit);
+			}
+		}
+		return;
+	}
 
 	// activate the tab that owns the document
 	if (!TabsActivateDoc(hit.doc)) {
@@ -133,6 +361,187 @@ static void SearchOpenSelected() noexcept {
 	}
 }
 
+static std::wstring SearchMakeSnippet(const std::string &hay, int codepage, size_t ls, size_t le) noexcept {
+	std::wstring snippet;
+	const int lineBytes = static_cast<int>(le - ls);
+	if (lineBytes > 0) {
+		const int wlen = MultiByteToWideChar(codepage, 0, hay.data() + ls, lineBytes, nullptr, 0);
+		if (wlen > 0) {
+			snippet.resize(static_cast<size_t>(wlen));
+			MultiByteToWideChar(codepage, 0, hay.data() + ls, lineBytes, &snippet[0], wlen);
+		}
+	}
+	for (WCHAR &c : snippet) {
+		if (c == L'\t') {
+			c = L' ';
+		}
+	}
+	size_t first = 0;
+	while (first < snippet.size() && (snippet[first] == L' ' || snippet[first] == L'\r')) {
+		first++;
+	}
+	if (first > 0) {
+		snippet.erase(0, first);
+	}
+	if (static_cast<int>(snippet.size()) > SEARCH_MAX_LINE_CHARS) {
+		snippet.resize(SEARCH_MAX_LINE_CHARS);
+		snippet += L"...";
+	}
+	return snippet;
+}
+
+static std::wstring SearchRelativePath(const std::wstring &full) noexcept {
+	if (!g_scopeFolder.empty() && full.size() > g_scopeFolder.size()
+		&& _wcsnicmp(full.c_str(), g_scopeFolder.c_str(), g_scopeFolder.size()) == 0
+		&& (full[g_scopeFolder.size()] == L'\\' || full[g_scopeFolder.size()] == L'/')) {
+		return full.substr(g_scopeFolder.size() + 1);
+	}
+	return full;
+}
+
+static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
+	g_hits.clear();
+	SendMessageW(hwndSearchList, LB_RESETCONTENT, 0, 0);
+
+	const bool bNewSearch = g_searchFresh;
+	g_searchFresh = false;
+	ResultsBegin(query, bNewSearch);
+
+	int nq = WideCharToMultiByte(CP_UTF8, 0, query, qlen, nullptr, 0, nullptr, nullptr);
+	if (nq <= 0) {
+		g_status = UiText(L"No matches", L"没有匹配");
+		ResultsFinish();
+		InvalidateRect(hwndSearch, nullptr, FALSE);
+		return;
+	}
+	std::string needle(static_cast<size_t>(nq), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, query, qlen, &needle[0], nq, nullptr, nullptr);
+	for (char &c : needle) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+
+	if (!g_folderFilesReady) {
+		SearchCollectFolderFiles();
+	}
+	const int totalFiles = static_cast<int>(g_folderFiles.size());
+	int filesScanned = 0;
+	int filesMatched = 0;
+	bool bLimitHit = false;
+	std::string hay;
+	for (size_t fi = 0; fi < g_folderFiles.size() && !bLimitHit; fi++) {
+		const std::wstring &fullPath = g_folderFiles[fi];
+		if (!SearchReadTextFile(fullPath.c_str(), hay)) {
+			continue;
+		}
+		filesScanned++;
+		std::string hayLower = hay;
+		for (char &c : hayLower) {
+			if (c >= 'A' && c <= 'Z') {
+				c = static_cast<char>(c - 'A' + 'a');
+			}
+		}
+		const std::wstring rel = SearchRelativePath(fullPath);
+		size_t from = 0;
+		int curLine = 1;
+		size_t lineScan = 0;
+		int prevMatchLine = -1;
+		int occ = 0;
+		bool bFileHit = false;
+		for (;;) {
+			const size_t pos = hayLower.find(needle, from);
+			if (pos == std::string::npos) {
+				break;
+			}
+			for (size_t k = lineScan; k < pos; k++) {
+				if (hay[k] == '\n') {
+					curLine++;
+				}
+			}
+			lineScan = pos;
+			size_t ls = hay.rfind('\n', pos);
+			ls = (ls == std::string::npos) ? 0 : (ls + 1);
+			size_t le = hay.find('\n', pos);
+			if (le == std::string::npos) {
+				le = hay.size();
+			}
+			while (le > ls && (hay[le - 1] == '\r' || hay[le - 1] == '\n')) {
+				le--;
+			}
+			if (curLine == prevMatchLine) {
+				occ++;
+			} else {
+				occ = 0;
+				prevMatchLine = curLine;
+			}
+			const std::wstring snippet = SearchMakeSnippet(hay, CP_UTF8, ls, le);
+			const int lineBytes = static_cast<int>(le - ls);
+
+			SearchHit hit;
+			hit.doc = nullptr;
+			hit.pos = 0;
+			hit.matchLen = static_cast<int>(needle.size());
+			hit.line = curLine;
+			hit.bFile = true;
+			hit.colBytes = static_cast<int>(pos - ls);
+			hit.lenBytes = static_cast<int>(needle.size());
+			hit.occ = occ;
+			hit.file = fullPath;
+			g_hits.push_back(hit);
+
+			WCHAR label[600];
+			wsprintfW(label, L"%s:%d  ", rel.c_str(), curLine);
+			std::wstring disp(label);
+			disp += snippet;
+			SendMessageW(hwndSearchList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(disp.c_str()));
+			ResultsAddFileMatch(fullPath.c_str(), curLine, occ, hit.colBytes, hit.lenBytes,
+				hay.data() + ls, lineBytes, CP_UTF8);
+
+			bFileHit = true;
+			if (static_cast<int>(g_hits.size()) >= SEARCH_MAX_RESULTS) {
+				bLimitHit = true;
+				break;
+			}
+			from = pos + 1;
+		}
+		if (bFileHit) {
+			filesMatched++;
+		}
+	}
+
+	WCHAR status[300];
+	const int nHits = static_cast<int>(g_hits.size());
+	const bool bChinese = UiIsChinese();
+	const WCHAR *limitSuffix = bLimitHit
+		? UiText(L" (first 500 shown)", L"（仅显示前 500 条）") : L"";
+	const WCHAR *scanSuffix = g_folderScanTruncated
+		? UiText(L" (first 8000 files scanned)", L"（仅扫描前 8000 个文件）") : L"";
+	if (bChinese) {
+		if (nHits == 0) {
+			wsprintfW(status, L"在 %d 个扫描文件中没有匹配%s%s", filesScanned, limitSuffix, scanSuffix);
+		} else {
+			wsprintfW(status, L"在 %d 个文件中找到 %d 处匹配（扫描 %d 个文件）%s%s",
+				filesMatched, nHits, filesScanned, limitSuffix, scanSuffix);
+		}
+	} else {
+		if (nHits == 0) {
+			wsprintfW(status, L"No matches in %d scanned files%s%s", filesScanned, limitSuffix, scanSuffix);
+		} else {
+			wsprintfW(status, L"%d match%s in %d file%s (scanned %d files)%s%s",
+				nHits, nHits == 1 ? L"" : L"es", filesMatched, filesMatched == 1 ? L"" : L"s",
+				filesScanned, limitSuffix, scanSuffix);
+		}
+	}
+	g_status = status;
+	if (nHits > 0) {
+		SendMessageW(hwndSearchList, LB_SETCURSEL, 0, 0);
+	}
+	(void)totalFiles;
+	ResultsFinish();
+	InvalidateRect(hwndSearch, nullptr, FALSE);
+}
+
 static void SearchRun() noexcept {
 	if (hwndSearchList == nullptr || hwndSearchEdit == nullptr) {
 		return;
@@ -144,8 +553,22 @@ static void SearchRun() noexcept {
 	GetWindowTextW(hwndSearchEdit, query, COUNTOF(query));
 	const int qlen = lstrlenW(query);
 	if (qlen == 0) {
-		g_status = UiText(L"Search text in the current file and all open tabs", L"在当前文件和所有打开的标签页中搜索文本");
+		if (!g_scopeFolder.empty()) {
+			WCHAR msg[600];
+			if (UiIsChinese()) {
+				wsprintfW(msg, L"在文件夹中搜索：%s", g_scopeFolder.c_str());
+			} else {
+				wsprintfW(msg, L"Search in folder: %s", g_scopeFolder.c_str());
+			}
+			g_status = msg;
+		} else {
+			g_status = UiText(L"Search text in the current file and all open tabs", L"在当前文件和所有打开的标签页中搜索文本");
+		}
 		InvalidateRect(hwndSearch, nullptr, FALSE);
+		return;
+	}
+	if (!g_scopeFolder.empty()) {
+		SearchRunFolder(query, qlen);
 		return;
 	}
 
@@ -280,6 +703,10 @@ static void SearchRun() noexcept {
 			hit.pos = static_cast<Sci_Position>(pos);
 			hit.matchLen = static_cast<int>(needle.size());
 			hit.line = curLine;
+			hit.bFile = false;
+			hit.colBytes = 0;
+			hit.lenBytes = 0;
+			hit.occ = 0;
 			g_hits.push_back(hit);
 
 			WCHAR label[400];
@@ -463,6 +890,28 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 	return DefWindowProcW(hwnd, umsg, wParam, lParam);
 }
 
+static void SearchUpdateCue() noexcept {
+	if (hwndSearchEdit == nullptr) {
+		return;
+	}
+	WCHAR cue[600];
+	if (!g_scopeFolder.empty()) {
+		const WCHAR *name = PathFindFileNameW(g_scopeFolder.c_str());
+		if (name == nullptr || *name == L'\0') {
+			name = g_scopeFolder.c_str();
+		}
+		if (UiIsChinese()) {
+			wsprintfW(cue, L"在文件夹“%s”中搜索（回车跳转）", name);
+		} else {
+			wsprintfW(cue, L"Search in folder \"%s\" (Enter jumps)", name);
+		}
+	} else {
+		lstrcpynW(cue, UiText(L"Search text in current file and open tabs (Enter jumps)",
+			L"在当前文件和所有标签页中搜索（回车跳转）"), COUNTOF(cue));
+	}
+	SendMessageW(hwndSearchEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
+}
+
 static void SearchCreate(HWND hwndMain) noexcept {
 	HINSTANCE hInst = GetModuleHandleW(nullptr);
 	WNDCLASSEXW wc;
@@ -488,8 +937,7 @@ static void SearchCreate(HWND hwndMain) noexcept {
 	HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 	SendMessageW(hwndSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
 	SendMessageW(hwndSearchList, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
-	SendMessageW(hwndSearchEdit, EM_SETCUEBANNER, TRUE,
-		reinterpret_cast<LPARAM>(UiText(L"Search text in current file and open tabs (Enter jumps)", L"在当前文件和所有标签页中搜索（回车跳转）")));
+	SearchUpdateCue();
 	g_searchEditOldProc = reinterpret_cast<WNDPROC>(
 		SetWindowLongPtrW(hwndSearchEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SearchEditProc)));
 }
@@ -498,15 +946,7 @@ bool SearchIsOpen() noexcept {
 	return hwndSearch != nullptr && IsWindowVisible(hwndSearch) != 0;
 }
 
-void SearchShow(HWND hwndMain) noexcept {
-	if (SearchIsOpen()) {
-		SearchHide();
-		return;
-	}
-	if (hwndSearch == nullptr) {
-		SearchCreate(hwndMain);
-	}
-	g_searchPrevFocus = GetFocus();
+static void SearchPlaceAndFocus(HWND hwndMain) noexcept {
 	RECT rcMain;
 	GetWindowRect(hwndMain, &rcMain);
 	const int w = NcScale(820);
@@ -519,6 +959,50 @@ void SearchShow(HWND hwndMain) noexcept {
 	SetWindowPos(hwndSearch, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
 	SetForegroundWindow(hwndSearch);
 	SetFocus(hwndSearchEdit);
+}
+
+void SearchShow(HWND hwndMain) noexcept {
+	if (SearchIsOpen()) {
+		SearchHide();
+		return;
+	}
+	if (hwndSearch == nullptr) {
+		SearchCreate(hwndMain);
+	}
+	g_scopeFolder.clear();
+	g_folderFiles.clear();
+	g_folderFilesReady = false;
+	g_folderScanTruncated = false;
+	SearchUpdateCue();
+	g_searchPrevFocus = GetFocus();
+	SearchPlaceAndFocus(hwndMain);
+	SendMessageW(hwndSearchEdit, EM_SETSEL, 0, -1);
+	g_searchFresh = true;
+	SearchRun();
+}
+
+void SearchShowInFolder(HWND hwndMain, LPCWSTR folderPath) noexcept {
+	if (folderPath == nullptr || *folderPath == L'\0') {
+		return;
+	}
+	if (hwndSearch == nullptr) {
+		SearchCreate(hwndMain);
+	}
+	g_scopeFolder = folderPath;
+	while (g_scopeFolder.size() > 3 && (g_scopeFolder.back() == L'\\' || g_scopeFolder.back() == L'/')) {
+		g_scopeFolder.pop_back();
+	}
+	g_folderFiles.clear();
+	g_folderFilesReady = false;
+	g_folderScanTruncated = false;
+	SearchUpdateCue();
+	if (!SearchIsOpen()) {
+		g_searchPrevFocus = GetFocus();
+		SearchPlaceAndFocus(hwndMain);
+	} else {
+		SetForegroundWindow(hwndSearch);
+		SetFocus(hwndSearchEdit);
+	}
 	SendMessageW(hwndSearchEdit, EM_SETSEL, 0, -1);
 	g_searchFresh = true;
 	SearchRun();
