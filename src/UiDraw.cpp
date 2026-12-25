@@ -401,6 +401,22 @@ void DrawIcon(HDC dc, IconId icon, const RECT &rc, COLORREF color, int strokeWid
 					Line(6.5f, 4.5f, 10.0f, 8.0f);
 					Line(10.0f, 8.0f, 6.5f, 11.5f);
 					break;
+				case Icon_Search:
+					GP.startPathFigure(path);
+					GP.addPathArc(path, MapX(3.0f), MapY(3.0f), MapX(11.0f) - MapX(3.0f), MapY(11.0f) - MapY(3.0f), 0.0f, 359.0f);
+					GP.closePathFigure(path);
+					GP.startPathFigure(path);
+					Line(10.2f, 10.2f, 13.5f, 13.5f);
+					break;
+				case Icon_Folder:
+					GP.startPathFigure(path);
+					Line(2.0f, 4.5f, 6.2f, 4.5f);
+					Line(6.2f, 4.5f, 7.6f, 6.2f);
+					Line(7.6f, 6.2f, 14.0f, 6.2f);
+					Line(14.0f, 6.2f, 14.0f, 12.8f);
+					Line(14.0f, 12.8f, 2.0f, 12.8f);
+					Line(2.0f, 12.8f, 2.0f, 4.5f);
+					break;
 				}
 				GP.drawPath(graphics, pen, path);
 				GP.deletePath(path);
@@ -450,6 +466,22 @@ void DrawIcon(HDC dc, IconId icon, const RECT &rc, COLORREF color, int strokeWid
 	case Icon_ChevronRight:
 		Line(6.5f, 4.5f, 10.0f, 8.0f);
 		Line(10.0f, 8.0f, 6.5f, 11.5f);
+		break;
+	case Icon_Search: {
+		const HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+		Ellipse(dc, static_cast<int>(MapX(3.0f)), static_cast<int>(MapY(3.0f)),
+			static_cast<int>(MapX(11.0f)), static_cast<int>(MapY(11.0f)));
+		SelectObject(dc, oldBrush);
+		Line(10.2f, 10.2f, 13.5f, 13.5f);
+		break;
+	}
+	case Icon_Folder:
+		Line(2.0f, 4.5f, 6.2f, 4.5f);
+		Line(6.2f, 4.5f, 7.6f, 6.2f);
+		Line(7.6f, 6.2f, 14.0f, 6.2f);
+		Line(14.0f, 6.2f, 14.0f, 12.8f);
+		Line(14.0f, 12.8f, 2.0f, 12.8f);
+		Line(2.0f, 12.8f, 2.0f, 4.5f);
 		break;
 	}
 	SelectObject(dc, oldPen);

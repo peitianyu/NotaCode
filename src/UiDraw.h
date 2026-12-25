@@ -41,6 +41,8 @@ enum IconId {
 	Icon_Restore,
 	Icon_ChevronDown,
 	Icon_ChevronRight,
+	Icon_Search,
+	Icon_Folder,
 };
 
 // Draws a 16x16 vector icon centered in rc, colored with color.
