@@ -73,7 +73,7 @@ Electron-based editors ship a browser runtime, Node services, extension hosts an
 
 ### Workspace & editing
 
-- Multi-tab editing, left/right split view, quick open and cross-tab search.
+- Multi-tab editing, left/right split view, quick open and cross-tab search. Right-click a folder in the file tree and choose "Search in Folder" to search text files recursively and open matches on click.
 - Lightweight file tree with compact icons, full-row selection, multi-select and `Ctrl+wheel` font zoom.
 - Context menu for new file/folder, rename, delete (to Recycle Bin) and copy path.
 - File system watcher: external add/delete/rename refreshes the tree and closes unmodified deleted tabs.
