@@ -272,6 +272,7 @@ RECT g_rcRightDiff = { 0, 0, 0, 0 };
 
 struct GitFonts {
 	UINT dpi = 0;
+	UINT gen = 0;
 	HFONT ui = nullptr;
 	HFONT bold = nullptr;
 	HFONT smallFont = nullptr;
@@ -283,12 +284,6 @@ struct GitFonts {
 GitFonts g_fonts;
 HDC g_measureDC = nullptr;
 
-HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
-	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-		DEFAULT_PITCH | FF_DONTCARE, face);
-}
-
 int FontHeight(HDC dc, HFONT font) noexcept {
 	const HGDIOBJ old = SelectObject(dc, font);
 	TEXTMETRICW tm;
@@ -298,25 +293,21 @@ int FontHeight(HDC dc, HFONT font) noexcept {
 }
 
 void DestroyFonts() noexcept {
-	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.mono, &g_fonts.monoBold }) {
-		if (*f != nullptr) {
-			DeleteObject(*f);
-			*f = nullptr;
-		}
-	}
-	g_fonts.dpi = 0;
+	g_fonts = GitFonts();
 }
 
 void EnsureFonts() noexcept {
-	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	const UINT gen = UiTheme_FontRevision();
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI && g_fonts.gen == gen) return;
 	DestroyFonts();
 	if (g_measureDC == nullptr) g_measureDC = CreateCompatibleDC(nullptr);
-	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
-	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
-	g_fonts.smallFont = MakeFont(11, false, L"Segoe UI");
-	g_fonts.mono = MakeFont(12, false, L"Consolas");
-	g_fonts.monoBold = MakeFont(12, true, L"Consolas");
+	g_fonts.ui = UiTheme_Font(UiFont_Body);
+	g_fonts.bold = UiTheme_Font(UiFont_BodyBold);
+	g_fonts.smallFont = UiTheme_Font(UiFont_Small);
+	g_fonts.mono = UiTheme_Font(UiFont_Mono);
+	g_fonts.monoBold = UiTheme_Font(UiFont_MonoBold);
 	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.gen = gen;
 	g_fonts.hUI = FontHeight(g_measureDC, g_fonts.ui);
 	g_fonts.hSmall = FontHeight(g_measureDC, g_fonts.smallFont);
 	g_fonts.hMono = FontHeight(g_measureDC, g_fonts.mono);
@@ -1585,6 +1576,12 @@ void RefreshKeepSelection() noexcept {
 //----------------------------------------------------------------------
 
 LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		EnsureFonts();
+		Layout();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_CREATE: {
 		EnsureFonts();

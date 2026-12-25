@@ -32,8 +32,8 @@ extern HWND hwndEdit;
 // sizes in px at 96 DPI
 static const int kTitleH = 30;
 static const int kSummaryH = 24;
-static const int kGroupH = 24;
-static const int kMatchH = 22;
+static const int kGroupH = 26;
+static const int kMatchH = 24;
 static const int kPadX = 10;
 static const int kPanelH = 250;
 static const int kMaxMatches = 5000;	// rows stored in the panel
@@ -65,17 +65,10 @@ static int g_searchCount;
 static int g_scroll;
 static int g_sel = -1;
 static int g_lastGroup = -1;
-static HFONT g_fontBold;
 static bool g_bVisible;
 
 static HFONT ResultsBoldFont() noexcept {
-	if (g_fontBold == nullptr) {
-		LOGFONT lf;
-		GetObject(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf);
-		lf.lfWeight = FW_BOLD;
-		g_fontBold = CreateFontIndirectW(&lf);
-	}
-	return g_fontBold;
+	return UiTheme_Font(UiFont_BodyBold);
 }
 
 // ---------------------------------------------------------------- geometry

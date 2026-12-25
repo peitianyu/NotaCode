@@ -516,16 +516,19 @@ void ViewerStartAnimation() noexcept {
 }
 
 LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		g_viewer.titleFont = UiTheme_Font(UiFont_BodyBold);
+		g_viewer.smallFont = UiTheme_Font(UiFont_Small);
+		ViewerUpdateRects();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_CREATE: {
 		g_viewer.hwnd = hwnd;
 		g_viewer.headerH = NcScale(38);
-		g_viewer.titleFont = CreateFontW(-NcScale(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-			DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-		g_viewer.smallFont = CreateFontW(-NcScale(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-			DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+		g_viewer.titleFont = UiTheme_Font(UiFont_BodyBold);
+		g_viewer.smallFont = UiTheme_Font(UiFont_Small);
 		ViewerUpdateRects();
 		return 0;
 	}
@@ -648,14 +651,6 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPara
 		return 0;
 	case WM_DESTROY:
 		KillTimer(hwnd, IDT_VIEWER_ANIM);
-		if (g_viewer.titleFont != nullptr) {
-			DeleteObject(g_viewer.titleFont);
-			g_viewer.titleFont = nullptr;
-		}
-		if (g_viewer.smallFont != nullptr) {
-			DeleteObject(g_viewer.smallFont);
-			g_viewer.smallFont = nullptr;
-		}
 		g_viewer = ViewerState();
 		return 0;
 	default:

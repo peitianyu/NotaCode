@@ -25,6 +25,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "ImageViewer.h"
 #include "PdfRender.h"
 #include "ImagePreview.h"
@@ -64,14 +65,15 @@ double g_dragPanY = 0.0;
 bool g_visible = false;
 HFONT g_font = nullptr;
 UINT g_fontDpi = 0;
+UINT g_fontGen = 0;
 
 
 void EnsureFont() noexcept {
-	if (g_font != nullptr && g_fontDpi == g_uCurrentDPI) return;
-	if (g_font != nullptr) DeleteObject(g_font);
-	g_font = CreateFontW(-NcScale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+	const UINT gen = UiTheme_FontRevision();
+	if (g_font != nullptr && g_fontDpi == g_uCurrentDPI && g_fontGen == gen) return;
+	g_font = UiTheme_Font(UiFont_Body);
 	g_fontDpi = g_uCurrentDPI;
+	g_fontGen = gen;
 }
 
 int PadPx() noexcept {
@@ -489,6 +491,11 @@ void UpdateCursor(HWND hwnd) noexcept {
 }
 
 LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		EnsureFont();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_ERASEBKGND:
 		return 1;
@@ -719,7 +726,6 @@ void ImagePreviewDestroy() noexcept {
 	g_pdfPageCount = 0;
 	g_pdfError.clear();
 	if (g_font != nullptr) {
-		DeleteObject(g_font);
 		g_font = nullptr;
 		g_fontDpi = 0;
 	}

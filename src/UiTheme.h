@@ -59,6 +59,13 @@ enum UiFontRole {
 	UiFont_Headline,
 	UiFont_Mono,
 	UiFont_Icon,
+	UiFont_BaseCount,		// roles editable through [UiFonts]
+	// Derived roles reuse a base role's face/size with forced weight/slant.
+	UiFont_BodyBold = UiFont_BaseCount,
+	UiFont_BodyItalic,
+	UiFont_BodyBoldItalic,
+	UiFont_SmallBold,
+	UiFont_MonoBold,
 	UiFont_Count,
 };
 
@@ -93,6 +100,11 @@ int UiTheme_Density() noexcept;
 int UiTheme_Metric(UiMetric metric) noexcept;
 // Cached UI font for the role (never returns nullptr).
 HFONT UiTheme_Font(UiFontRole role) noexcept;
+// Logical pixel size (at 96 DPI) configured for a font role.
+int UiTheme_FontPx(UiFontRole role) noexcept;
+// Bumped whenever cached fonts are invalidated (DPI or theme reload).
+// Panels cache heights/pointers and must rebuild when this changes.
+UINT UiTheme_FontRevision() noexcept;
 
 // Blends overlay over base with the given overlay opacity in percent (0..100).
 COLORREF UiTheme_Blend(COLORREF base, COLORREF overlay, int percent) noexcept;

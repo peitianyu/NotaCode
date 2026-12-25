@@ -158,10 +158,11 @@ static HWND gHwndMain;
 static HINSTANCE hTermInst;
 static COLORREF gDefaultFg, gDefaultBg;
 static HFONT gFont;
-static int gFontPt = 10;
+static int gFontPt = 11;
 static int gCellW, gCellH;
 static void TermZoomBy(int delta) noexcept;
 static void TermApplyThemeColors() noexcept;
+static void TermUpdateFont() noexcept;
 static std::vector<TermSession *> gSessions;
 static std::vector<TermTab *> gTabs;
 static std::vector<LeafRect> gLeaves;
@@ -2781,6 +2782,15 @@ static void TermSendUtf8Char(TermSession *s, uint32_t cp) noexcept {
 
 // ------------------------------------------------------------------ window proc
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		TermApplyThemeColors();
+		if (gFont != nullptr) {
+			TermUpdateFont();
+			TermRelayout();
+		}
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_SIZE:
 		if (wParam != SIZE_MINIMIZED && gCellW > 0 && gCellH > 0) {
@@ -3376,7 +3386,12 @@ static void TermUpdateFont() noexcept {
 	lf.lfWeight = FW_NORMAL;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
-	lstrcpynW(lf.lfFaceName, L"Consolas", COUNTOF(lf.lfFaceName));
+	LOGFONTW base;
+	if (GetObjectW(UiTheme_Font(UiFont_Mono), sizeof(base), &base) != 0 && base.lfFaceName[0] != L'\0') {
+		lstrcpynW(lf.lfFaceName, base.lfFaceName, COUNTOF(lf.lfFaceName));
+	} else {
+		lstrcpynW(lf.lfFaceName, L"Consolas", COUNTOF(lf.lfFaceName));
+	}
 	gFont = CreateFontIndirectW(&lf);
 
 	HDC hdc = GetDC(nullptr);

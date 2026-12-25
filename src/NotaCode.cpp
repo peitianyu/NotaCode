@@ -6099,7 +6099,7 @@ void LoadSettings() noexcept {
 		ShellFoldersAppend(value);
 	}
 	TerminalSetShell(section.GetValue(L"TerminalShell"));
-	TerminalSetFontSize(section.GetInt(L"TerminalFontSize", 10));
+	TerminalSetFontSize(section.GetInt(L"TerminalFontSize", 11));
   UpdateStatusBarCache(StatusItem_Terminal);
 
 	iValue = section.GetInt(L"FullScreenMode", FullScreenMode_Default);
@@ -6354,7 +6354,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 		section.SetString(key, ShellFoldersGet(i));
 	}
 	section.SetString(L"TerminalShell", TerminalGetShell());
-	section.SetIntEx(L"TerminalFontSize", TerminalGetFontSize(), 10);
+	section.SetIntEx(L"TerminalFontSize", TerminalGetFontSize(), 11);
 	section.SetIntEx(L"FullScreenMode", iFullScreenMode, FullScreenMode_Default);
 
 	SaveIniSection(INI_SECTION_NAME_SETTINGS, pIniSectionBuf);

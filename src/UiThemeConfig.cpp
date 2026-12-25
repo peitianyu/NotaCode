@@ -28,7 +28,7 @@ namespace {
 
 const int kColorRowCount = 15;
 const int kFontRowStart = kColorRowCount;
-const int kDensityRow = kFontRowStart + UiFont_Count;
+const int kDensityRow = kFontRowStart + UiFont_BaseCount;
 const int kRowCount = kDensityRow + 1;
 
 const WCHAR *const kColorKeys[kColorRowCount] = {
@@ -79,11 +79,11 @@ const WCHAR *const kColorUsageZh[kColorRowCount] = {
 	L"成功与新增",
 };
 
-const WCHAR *const kFontKeys[UiFont_Count] = {
+const WCHAR *const kFontKeys[UiFont_BaseCount] = {
 	L"ui", L"small", L"headline", L"mono", L"icon",
 };
 
-const WCHAR *const kFontUsageEn[UiFont_Count] = {
+const WCHAR *const kFontUsageEn[UiFont_BaseCount] = {
 	L"Body text: tabs, lists, dialogs, menus",
 	L"Small text: status bar, panel titles, metadata",
 	L"Headline text: empty states, headings",
@@ -91,7 +91,7 @@ const WCHAR *const kFontUsageEn[UiFont_Count] = {
 	L"Icon glyphs: uses Segoe Fluent Icons / MDL2 on Windows",
 };
 
-const WCHAR *const kFontUsageZh[UiFont_Count] = {
+const WCHAR *const kFontUsageZh[UiFont_BaseCount] = {
 	L"正文：标签、列表、对话框、菜单",
 	L"小字：状态栏、面板标题、元信息",
 	L"标题：空状态、大标题",
@@ -101,7 +101,7 @@ const WCHAR *const kFontUsageZh[UiFont_Count] = {
 
 struct ThemeDlgState {
 	UiColors colors;
-	WCHAR fontSpec[UiFont_Count][128];
+	WCHAR fontSpec[UiFont_BaseCount][128];
 	int density;
 	bool dark;
 	HBRUSH listBrush;
@@ -300,7 +300,7 @@ void ResetAll(HWND dlg) noexcept {
 	ThemeDlgState *st = StateOf(dlg);
 	if (st == nullptr) return;
 	st->colors = UiTheme_DefaultColors(st->dark);
-	for (int role = 0; role < UiFont_Count; ++role) {
+	for (int role = 0; role < UiFont_BaseCount; ++role) {
 		lstrcpynW(st->fontSpec[role], UiTheme_DefaultFontSpec(static_cast<UiFontRole>(role)), COUNTOF(st->fontSpec[role]));
 	}
 	st->density = 0;
@@ -319,7 +319,7 @@ void SaveTheme(HWND dlg) noexcept {
 		FormatColor(col, hex, COUNTOF(hex));
 		WritePrivateProfileStringW(L"UiTheme", kColorKeys[i], hex, path);
 	}
-	for (int i = 0; i < UiFont_Count; ++i) {
+	for (int i = 0; i < UiFont_BaseCount; ++i) {
 		WritePrivateProfileStringW(L"UiFonts", kFontKeys[i], st->fontSpec[i], path);
 	}
 	WritePrivateProfileStringW(L"UiMetrics", L"density", DensityName(st->density), path);
@@ -333,7 +333,7 @@ INT_PTR CALLBACK UiThemeDlgProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		DarkMode_InitDialog(hwnd);
 		ThemeDlgState *st = new ThemeDlgState();
 		st->colors = UiTheme_Colors();
-		for (int i = 0; i < UiFont_Count; ++i) {
+		for (int i = 0; i < UiFont_BaseCount; ++i) {
 			lstrcpynW(st->fontSpec[i], UiTheme_FontSpec(static_cast<UiFontRole>(i)), COUNTOF(st->fontSpec[i]));
 		}
 		st->density = UiTheme_Density();

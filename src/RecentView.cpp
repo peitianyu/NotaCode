@@ -136,17 +136,12 @@ bool g_trackingMouse = false;
 
 struct Fonts {
 	UINT dpi = 0;
+	UINT gen = 0;
 	HFONT heading = nullptr, ui = nullptr, bold = nullptr, smallFont = nullptr, badge = nullptr;
 	int hHeading = 26, hUI = 17, hSmall = 15;
 };
 Fonts g_fonts;
 HDC g_measure = nullptr;
-
-HFONT MakeFont(int px, bool bold, const WCHAR *face) noexcept {
-	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
-		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-		DEFAULT_PITCH | FF_DONTCARE, face);
-}
 
 int FontHeight(HDC dc, HFONT font) noexcept {
 	const HGDIOBJ old = SelectObject(dc, font);
@@ -157,25 +152,21 @@ int FontHeight(HDC dc, HFONT font) noexcept {
 }
 
 void DestroyFonts() noexcept {
-	for (HFONT *f : { &g_fonts.heading, &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.badge }) {
-		if (*f != nullptr) {
-			DeleteObject(*f);
-			*f = nullptr;
-		}
-	}
-	g_fonts.dpi = 0;
+	g_fonts = Fonts();
 }
 
 void EnsureFonts() noexcept {
-	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	const UINT gen = UiTheme_FontRevision();
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI && g_fonts.gen == gen) return;
 	DestroyFonts();
 	if (g_measure == nullptr) g_measure = CreateCompatibleDC(nullptr);
-	g_fonts.heading = MakeFont(20, true, L"Segoe UI");
-	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
-	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
-	g_fonts.smallFont = MakeFont(11, false, L"Segoe UI");
-	g_fonts.badge = MakeFont(11, true, L"Consolas");
+	g_fonts.heading = UiTheme_Font(UiFont_Headline);
+	g_fonts.ui = UiTheme_Font(UiFont_Body);
+	g_fonts.bold = UiTheme_Font(UiFont_BodyBold);
+	g_fonts.smallFont = UiTheme_Font(UiFont_Small);
+	g_fonts.badge = UiTheme_Font(UiFont_SmallBold);
 	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.gen = gen;
 	g_fonts.hHeading = FontHeight(g_measure, g_fonts.heading);
 	g_fonts.hUI = FontHeight(g_measure, g_fonts.ui);
 	g_fonts.hSmall = FontHeight(g_measure, g_fonts.smallFont);
@@ -202,7 +193,7 @@ Palette GetPal() noexcept {
 }
 
 int RowHeight() noexcept {
-	return NcScale(52);
+	return NcScale(58);
 }
 
 int RowGap() noexcept {
@@ -474,6 +465,11 @@ void PositionOverEdit() noexcept {
 }
 
 LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		EnsureFonts();
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_ERASEBKGND:
 		return 1;

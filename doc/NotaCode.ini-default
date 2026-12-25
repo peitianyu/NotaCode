@@ -1438,11 +1438,11 @@ danger=#CD3131
 warn=#BF8803
 ok=#098658
 [UiFonts]
-ui=font:Segoe UI Variable Text; size:13
-small=font:Segoe UI Variable Text; size:11
-headline=font:Segoe UI Variable Display; size:15; bold
-mono=font:$(Code); size:13
-icon=font:Segoe Fluent Icons; size:16
+ui=font:Segoe UI Variable Text; size:15
+small=font:Segoe UI Variable Text; size:13
+headline=font:Segoe UI Variable Display; size:17; bold
+mono=font:$(Code); size:15
+icon=font:Segoe Fluent Icons; size:18
 [UiMetrics]
 density=default
 [TerminalColors]

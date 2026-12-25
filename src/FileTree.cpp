@@ -53,7 +53,7 @@ static void TreeApplySelectionVisuals() noexcept;
 static HANDLE g_watchThread;
 static HANDLE g_watchStopEvent;
 static HFONT g_treeFont;
-static int g_treeFontPt = 9;
+static int g_treeFontScale = 100;	// percent of the UiTheme body font
 static void TreeStopWatcher() noexcept;
 static void TreeStartWatcher(LPCWSTR root) noexcept;
 static bool g_treeDragging = false;
@@ -1147,10 +1147,17 @@ static void TreeApplyFont() noexcept {
 		DeleteObject(g_treeFont);
 		g_treeFont = nullptr;
 	}
-	const UINT dpi = g_uCurrentDPI ? g_uCurrentDPI : USER_DEFAULT_SCREEN_DPI;
-	const int px = MulDiv(g_treeFontPt, static_cast<int>(dpi), 72);
-	g_treeFont = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+	LOGFONTW lf;
+	if (GetObjectW(UiTheme_Font(UiFont_Body), sizeof(lf), &lf) == 0) {
+		memset(&lf, 0, sizeof(lf));
+		lf.lfHeight = -NcScale(15);
+		lf.lfWeight = FW_NORMAL;
+		lf.lfCharSet = DEFAULT_CHARSET;
+		lf.lfQuality = CLEARTYPE_QUALITY;
+		lstrcpynW(lf.lfFaceName, L"Segoe UI", COUNTOF(lf.lfFaceName));
+	}
+	lf.lfHeight = MulDiv(lf.lfHeight, g_treeFontScale, 100);
+	g_treeFont = CreateFontIndirectW(&lf);
 	if (g_treeFont != nullptr) {
 		SendMessageW(hwndTree, WM_SETFONT, reinterpret_cast<WPARAM>(g_treeFont), TRUE);
 		SendMessageW(hwndTree, TVM_SETITEMHEIGHT, static_cast<WPARAM>(UiTheme_Metric(UiMetric_TreeRowHeight)), 0);
@@ -1393,9 +1400,9 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 	if (umsg == WM_MOUSEWHEEL && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
 		const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		if (delta != 0) {
-			const int next = std::max(6, std::min(20, g_treeFontPt + (delta > 0 ? 1 : -1)));
-			if (next != g_treeFontPt) {
-				g_treeFontPt = next;
+			const int next = std::max(70, std::min(200, g_treeFontScale + (delta > 0 ? 10 : -10)));
+			if (next != g_treeFontScale) {
+				g_treeFontScale = next;
 				TreeApplyFont();
 			}
 		}
@@ -1469,6 +1476,7 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		if (hwndTree != nullptr) {
 			TreeView_SetBkColor(hwndTree, UiTheme_Colors().surface);
 			TreeView_SetTextColor(hwndTree, UiTheme_Colors().text);
+			TreeApplyFont();
 			InvalidateRect(hwndTree, nullptr, TRUE);
 		}
 		InvalidateRect(hwnd, nullptr, TRUE);

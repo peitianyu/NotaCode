@@ -221,6 +221,7 @@ struct Entry {
 
 struct Fonts {
 	UINT dpi = 0;
+	UINT gen = 0;
 	HFONT ui = nullptr, bold = nullptr, smallFont = nullptr, mono = nullptr;
 	HFONT title = nullptr, heading = nullptr, icon = nullptr, send = nullptr;
 	HFONT uiItalic = nullptr, boldItalic = nullptr;
@@ -391,12 +392,6 @@ static void ActivateConversation(int slot, bool saveDraft) noexcept;
 // fonts
 //----------------------------------------------------------------------
 
-static HFONT MakeFont(int px, bool bold, const WCHAR *face, bool italic = false) noexcept {
-	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
-		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-		DEFAULT_PITCH | FF_DONTCARE, face);
-}
-
 static int MeasureFontHeight(HDC dc, HFONT font) noexcept {
 	const HGDIOBJ old = SelectObject(dc, font);
 	TEXTMETRICW tm;
@@ -405,35 +400,31 @@ static int MeasureFontHeight(HDC dc, HFONT font) noexcept {
 	return tm.tmHeight + tm.tmExternalLeading;
 }
 
+// Fonts are owned and invalidated by UiTheme; the panel only caches
+// pointers and measured heights.
 static void DestroyFonts() noexcept {
-	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.smallFont, &g_fonts.mono,
-		&g_fonts.title, &g_fonts.heading, &g_fonts.icon, &g_fonts.send,
-		&g_fonts.uiItalic, &g_fonts.boldItalic }) {
-		if (*f != nullptr) {
-			DeleteObject(*f);
-			*f = nullptr;
-		}
-	}
-	g_fonts.dpi = 0;
+	g_fonts = Fonts();
 }
 
 static void EnsureFonts() noexcept {
-	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	const UINT gen = UiTheme_FontRevision();
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI && g_fonts.gen == gen) return;
 	DestroyFonts();
 	if (g_layoutDC == nullptr) {
 		g_layoutDC = CreateCompatibleDC(nullptr);
 	}
-	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
-	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
-	g_fonts.smallFont = MakeFont(11, false, L"Segoe UI");
-	g_fonts.mono = MakeFont(12, false, L"Consolas");
-	g_fonts.title = MakeFont(12, true, L"Segoe UI");
-	g_fonts.heading = MakeFont(15, true, L"Segoe UI");
-	g_fonts.icon = MakeFont(17, false, L"Segoe UI Symbol");
-	g_fonts.send = MakeFont(14, true, L"Segoe UI");
-	g_fonts.uiItalic = MakeFont(13, false, L"Segoe UI", true);
-	g_fonts.boldItalic = MakeFont(13, true, L"Segoe UI", true);
+	g_fonts.ui = UiTheme_Font(UiFont_Body);
+	g_fonts.bold = UiTheme_Font(UiFont_BodyBold);
+	g_fonts.smallFont = UiTheme_Font(UiFont_Small);
+	g_fonts.mono = UiTheme_Font(UiFont_Mono);
+	g_fonts.title = UiTheme_Font(UiFont_SmallBold);
+	g_fonts.heading = UiTheme_Font(UiFont_Headline);
+	g_fonts.icon = UiTheme_Font(UiFont_Icon);
+	g_fonts.send = UiTheme_Font(UiFont_BodyBold);
+	g_fonts.uiItalic = UiTheme_Font(UiFont_BodyItalic);
+	g_fonts.boldItalic = UiTheme_Font(UiFont_BodyBoldItalic);
 	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.gen = gen;
 	g_fonts.hUI = MeasureFontHeight(g_layoutDC, g_fonts.ui);
 	g_fonts.hSmall = MeasureFontHeight(g_layoutDC, g_fonts.smallFont);
 	g_fonts.hMono = MeasureFontHeight(g_layoutDC, g_fonts.mono);
@@ -3153,8 +3144,20 @@ static void RebuildLayout() noexcept {
 				for (VisLine &vl : e.vis) {
 					int lh = g_fonts.hUI;
 					FontForStyle(g_fonts, vl.style, &lh);
-					if (vl.style == ST_CODE_PAD) lh = NcScale(5);
-					if (vl.style == ST_TABLE_RULE) lh = NcScale(9);
+					// breathing room between wrapped lines so prose does not look cramped
+					if (vl.style == ST_CODE_PAD) {
+						lh = NcScale(6);
+					} else if (vl.style == ST_TABLE_RULE) {
+						lh = NcScale(9);
+					} else if (vl.tableBg != 0) {
+						lh += NcScale(2);
+					} else if (vl.style == ST_CODE) {
+						lh += NcScale(3);
+					} else if (vl.style == ST_HEADING) {
+						lh += NcScale(8);
+					} else {
+						lh += NcScale(5);
+					}
 					vl.x = margin + ((vl.style == ST_CODE && vl.text.empty() == false) ? NcScale(8) : 0);
 					vl.y = cur;
 					vl.w = contentW - NcScale(8);
@@ -4094,6 +4097,21 @@ static LRESULT CALLBACK AgentEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 //----------------------------------------------------------------------
 
 static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		EnsureFonts();
+		for (int ci = 0; ci < AGENT_MAX_CONVERSATIONS; ci++) {
+			for (Entry &e : g_convs[ci].entries) e.dirty = true;
+		}
+		if (g_brEdit != nullptr) {
+			DeleteObject(g_brEdit);
+			g_brEdit = nullptr;
+		}
+		AdjustEditHeight();
+		PositionEdit();
+		g_needLayout = true;
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_CREATE: {
 		EnsureFonts();

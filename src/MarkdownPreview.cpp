@@ -133,6 +133,7 @@ bool g_dirty = true;
 
 struct MdFonts {
 	UINT dpi = 0;
+	UINT gen = 0;
 	HFONT ui = nullptr, bold = nullptr, italic = nullptr, boldItalic = nullptr, mono = nullptr;
 	HFONT monoBold = nullptr;
 	HFONT h1 = nullptr, h2 = nullptr, h3 = nullptr, h4 = nullptr;
@@ -141,12 +142,6 @@ struct MdFonts {
 
 MdFonts g_fonts;
 HDC g_measure = nullptr;
-
-HFONT MakeFont(int px, bool bold, const WCHAR *face, bool italic = false) noexcept {
-	return CreateFontW(-NcScale(px), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, italic ? TRUE : FALSE,
-		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-		DEFAULT_PITCH | FF_DONTCARE, face);
-}
 
 int FontHeight(HDC dc, HFONT font) noexcept {
 	const HGDIOBJ old = SelectObject(dc, font);
@@ -157,31 +152,42 @@ int FontHeight(HDC dc, HFONT font) noexcept {
 }
 
 void DestroyFonts() noexcept {
-	for (HFONT *f : { &g_fonts.ui, &g_fonts.bold, &g_fonts.italic, &g_fonts.boldItalic, &g_fonts.mono,
-		&g_fonts.monoBold, &g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 }) {
+	for (HFONT *f : { &g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 }) {
 		if (*f != nullptr) {
 			DeleteObject(*f);
-			*f = nullptr;
 		}
 	}
-	g_fonts.dpi = 0;
+	g_fonts = MdFonts();
 }
 
 void EnsureFonts() noexcept {
-	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI) return;
+	const UINT gen = UiTheme_FontRevision();
+	if (g_fonts.ui != nullptr && g_fonts.dpi == g_uCurrentDPI && g_fonts.gen == gen) return;
 	DestroyFonts();
 	if (g_measure == nullptr) g_measure = CreateCompatibleDC(nullptr);
-	g_fonts.ui = MakeFont(13, false, L"Segoe UI");
-	g_fonts.bold = MakeFont(13, true, L"Segoe UI");
-	g_fonts.italic = MakeFont(13, false, L"Segoe UI", true);
-	g_fonts.boldItalic = MakeFont(13, true, L"Segoe UI", true);
-	g_fonts.mono = MakeFont(12, false, L"Consolas");
-	g_fonts.monoBold = MakeFont(12, true, L"Consolas");
-	g_fonts.h1 = MakeFont(24, true, L"Segoe UI");
-	g_fonts.h2 = MakeFont(20, true, L"Segoe UI");
-	g_fonts.h3 = MakeFont(16, true, L"Segoe UI");
-	g_fonts.h4 = MakeFont(14, true, L"Segoe UI");
+	g_fonts.ui = UiTheme_Font(UiFont_Body);
+	g_fonts.bold = UiTheme_Font(UiFont_BodyBold);
+	g_fonts.italic = UiTheme_Font(UiFont_BodyItalic);
+	g_fonts.boldItalic = UiTheme_Font(UiFont_BodyBoldItalic);
+	g_fonts.mono = UiTheme_Font(UiFont_Mono);
+	g_fonts.monoBold = UiTheme_Font(UiFont_MonoBold);
+	const int bodyPx = UiTheme_FontPx(UiFont_Body);
+	const HFONT headBase = UiTheme_Font(UiFont_Headline);
+	const int headPx[4] = {
+		MulDiv(bodyPx, 18, 10),
+		MulDiv(bodyPx, 15, 10),
+		MulDiv(bodyPx, 12, 10),
+		bodyPx + 1,
+	};
+	HFONT *headFont[4] = { &g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 };
+	for (int i = 0; i < 4; ++i) {
+		LOGFONTW lf;
+		GetObjectW(headBase, sizeof(lf), &lf);
+		lf.lfHeight = -NcScale(headPx[i]);
+		*headFont[i] = CreateFontIndirectW(&lf);
+	}
 	g_fonts.dpi = g_uCurrentDPI;
+	g_fonts.gen = gen;
 	g_fonts.hUI = FontHeight(g_measure, g_fonts.ui);
 	g_fonts.hMono = FontHeight(g_measure, g_fonts.mono);
 	g_fonts.hH1 = FontHeight(g_measure, g_fonts.h1);
@@ -915,9 +921,9 @@ void WrapRuns(const MdLogical &bl, int maxW, int lineStyle, int x, int &y,
 		vl.x = x;
 		vl.y = y;
 		vl.w = maxW;
-		vl.h = lineH;
+		vl.h = lineH + NcScale(4);
 		vis.push_back(std::move(vl));
-		y += lineH;
+		y += vl.h;
 	};
 	for (size_t i = 0; i < chars.size();) {
 		const int cw = MeasureChar(chars[i], styles[i]);
@@ -1362,6 +1368,14 @@ void ScrollBy(int delta) noexcept {
 }
 
 LRESULT CALLBACK MdWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		DestroyFonts();
+		EnsureFonts();
+		g_dirty = true;
+		RebuildLayout();
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_CREATE:
 		g_hwnd = hwnd;

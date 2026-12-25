@@ -108,21 +108,23 @@ enum {
 	MetricRow_Count,
 };
 
+// Font sizes are aligned with the editor's default 11 pt (15 logical px at 96 DPI)
+// so file tree, editor, terminal and agent text share one type size at startup.
 static const int kMetrics[3][MetricRow_Count] = {
-	{ 30, 32, 24, 6, 10, 4, 8 },	// default
-	{ 26, 28, 21, 6, 10, 4, 8 },	// compact
-	{ 34, 36, 28, 6, 10, 4, 8 },	// comfortable
+	{ 30, 32, 26, 6, 10, 4, 8 },	// default
+	{ 26, 28, 22, 6, 10, 4, 8 },	// compact
+	{ 34, 36, 30, 6, 10, 4, 8 },	// comfortable
 };
 
-static const WCHAR *const kDefaultFontSpec[UiFont_Count] = {
+static const WCHAR *const kDefaultFontSpec[UiFont_BaseCount] = {
+	L"font:Segoe UI Variable Text; size:15",
 	L"font:Segoe UI Variable Text; size:13",
-	L"font:Segoe UI Variable Text; size:11",
-	L"font:Segoe UI Variable Display; size:15; bold",
-	L"font:$(Code); size:13",
-	L"font:Segoe Fluent Icons; size:16",
+	L"font:Segoe UI Variable Display; size:17; bold",
+	L"font:$(Code); size:15",
+	L"font:Segoe Fluent Icons; size:18",
 };
 
-static const WCHAR *const kFontKeys[UiFont_Count] = {
+static const WCHAR *const kFontKeys[UiFont_BaseCount] = {
 	L"ui", L"small", L"headline", L"mono", L"icon",
 };
 
@@ -130,11 +132,27 @@ static UiColors s_colors = kDarkColors;
 static UiTerminalColors s_termColors = kDarkTerminal;
 static UiGitColors s_gitColors = kDarkGit;
 static int s_density = 0;
-static WCHAR s_fontSpec[UiFont_Count][128];
+static WCHAR s_fontSpec[UiFont_BaseCount][128];
 static HFONT s_fonts[UiFont_Count] = {};
 static bool s_fontsValid = false;
+static UINT s_fontRevision = 1;
 static UINT s_themeMsg = 0;
 static LPCWSTR ThemeFilePath() noexcept;
+
+static UiFontRole BaseFontRole(UiFontRole role) noexcept {
+	switch (role) {
+	case UiFont_BodyBold:
+	case UiFont_BodyItalic:
+	case UiFont_BodyBoldItalic:
+		return UiFont_Body;
+	case UiFont_SmallBold:
+		return UiFont_Small;
+	case UiFont_MonoBold:
+		return UiFont_Mono;
+	default:
+		return (role >= 0 && role < UiFont_BaseCount) ? role : UiFont_Body;
+	}
+}
 
 bool UiTheme_IsDark() noexcept {
 	return DarkMode_IsActive() != 0;
@@ -164,10 +182,7 @@ int UiTheme_Density() noexcept {
 }
 
 LPCWSTR UiTheme_FontSpec(UiFontRole role) noexcept {
-	if (role < 0 || role >= UiFont_Count) {
-		role = UiFont_Body;
-	}
-	return s_fontSpec[role];
+	return s_fontSpec[BaseFontRole(role)];
 }
 
 const UiColors &UiTheme_DefaultColors(bool dark) noexcept {
@@ -175,10 +190,11 @@ const UiColors &UiTheme_DefaultColors(bool dark) noexcept {
 }
 
 LPCWSTR UiTheme_DefaultFontSpec(UiFontRole role) noexcept {
-	if (role < 0 || role >= UiFont_Count) {
-		role = UiFont_Body;
-	}
-	return kDefaultFontSpec[role];
+	return kDefaultFontSpec[BaseFontRole(role)];
+}
+
+UINT UiTheme_FontRevision() noexcept {
+	return s_fontRevision;
 }
 
 LPCWSTR UiTheme_ActiveThemeFilePath() noexcept {
@@ -215,22 +231,21 @@ static void ReadColor(LPCWSTR section, LPCWSTR key, COLORREF *target, LPCWSTR pa
 }
 
 static void LoadFontSpecs(LPCWSTR path) noexcept {
-	for (int i = 0; i < UiFont_Count; ++i) {
+	for (int i = 0; i < UiFont_BaseCount; ++i) {
 		GetPrivateProfileStringW(L"UiFonts", kFontKeys[i], kDefaultFontSpec[i],
 			s_fontSpec[i], COUNTOF(s_fontSpec[i]), path);
 	}
 }
 
 void UiTheme_InvalidateFonts() noexcept {
-	if (s_fontsValid) {
-		for (int i = 0; i < UiFont_Count; ++i) {
-			if (s_fonts[i] != nullptr) {
-				DeleteObject(s_fonts[i]);
-				s_fonts[i] = nullptr;
-			}
+	for (int i = 0; i < UiFont_Count; ++i) {
+		if (s_fonts[i] != nullptr) {
+			DeleteObject(s_fonts[i]);
+			s_fonts[i] = nullptr;
 		}
-		s_fontsValid = false;
 	}
+	s_fontsValid = false;
+	++s_fontRevision;
 }
 
 void UiTheme_Load() noexcept {
@@ -297,7 +312,7 @@ void UiTheme_Load() noexcept {
 		}
 		LoadFontSpecs(path);
 	} else {
-		for (int i = 0; i < UiFont_Count; ++i) {
+		for (int i = 0; i < UiFont_BaseCount; ++i) {
 			lstrcpynW(s_fontSpec[i], kDefaultFontSpec[i], COUNTOF(s_fontSpec[i]));
 		}
 	}
@@ -357,12 +372,12 @@ static bool FontFamilyExists(LPCWSTR face) noexcept {
 
 static int DefaultFontSize(int role) noexcept {
 	switch (role) {
-	case UiFont_Body: return 13;
-	case UiFont_Small: return 11;
-	case UiFont_Headline: return 15;
-	case UiFont_Mono: return 13;
-	case UiFont_Icon: return 16;
-	default: return 13;
+	case UiFont_Body: return 15;
+	case UiFont_Small: return 13;
+	case UiFont_Headline: return 17;
+	case UiFont_Mono: return 15;
+	case UiFont_Icon: return 18;
+	default: return 15;
 	}
 }
 
@@ -435,14 +450,42 @@ static void ParseFontValue(LPCWSTR spec, LPWSTR face, int cchFace, int *px, bool
 	}
 }
 
+int UiTheme_FontPx(UiFontRole role) noexcept {
+	const UiFontRole base = BaseFontRole(role);
+	WCHAR face[LF_FACESIZE];
+	int px = 0;
+	bool bold = false;
+	bool italic = false;
+	ParseFontValue(s_fontSpec[base], face, COUNTOF(face), &px, &bold, &italic);
+	if (px <= 0) px = DefaultFontSize(base);
+	return px;
+}
+
 static HFONT BuildFont(int role) noexcept {
 	WCHAR face[LF_FACESIZE];
 	int px = 0;
 	bool bold = false;
 	bool italic = false;
-	LPCWSTR spec = (role >= 0 && role < UiFont_Count) ? s_fontSpec[role] : L"";
+	const UiFontRole base = BaseFontRole(static_cast<UiFontRole>(role));
+	LPCWSTR spec = s_fontSpec[base];
 	ParseFontValue(spec, face, COUNTOF(face), &px, &bold, &italic);
-	if (px <= 0) px = DefaultFontSize(role);
+	if (px <= 0) px = DefaultFontSize(base);
+	switch (role) {
+	case UiFont_BodyBold:
+	case UiFont_SmallBold:
+	case UiFont_MonoBold:
+		bold = true;
+		break;
+	case UiFont_BodyItalic:
+		italic = true;
+		break;
+	case UiFont_BodyBoldItalic:
+		bold = true;
+		italic = true;
+		break;
+	default:
+		break;
+	}
 
 	if (face[0] == L'$') {
 		WCHAR resolved[LF_FACESIZE] = L"";
