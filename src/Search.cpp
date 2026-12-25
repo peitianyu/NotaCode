@@ -8,7 +8,8 @@
 //  popup to a folder and recursively scans text files inside it (UTF-8,
 //  ANSI and UTF-16; binary files, .git and node_modules are skipped).
 //
-//  Typing filters live (case-insensitive ASCII); click a row or press
+//  Typing filters live; the Aa / ab toggles next to the field switch to
+//  case-sensitive and whole-word matching (Alt+C / Alt+W), like VS Code; click a row or press
 //  Enter to jump to the match, activating the owning tab or opening the
 //  file from disk. Up/Down, PgUp/PgDn, mouse wheel and Esc are supported.
 //======================================================================
@@ -34,7 +35,6 @@
 #include "Workspace.h"
 #include "NotaCode.h"
 #include "Tabs.h"
-#include "Results.h"
 #include "Search.h"
 
 #define SEARCH_CLASS_NAME		L"NP4Search"
@@ -88,6 +88,10 @@ static int g_winW = 0;
 static int g_winH = 0;
 static RECT g_editRect = {};
 static RECT g_pillRect = {};
+static RECT g_caseRect = {};
+static RECT g_wordRect = {};
+static bool g_matchCase = false;			// "Aa": case-sensitive plain text match
+static bool g_wholeWord = false;			// "ab": whole-word match only
 static std::wstring g_scopeFolder;			// empty = current file + open tabs
 static std::vector<std::wstring> g_folderFiles;
 static bool g_folderFilesReady = false;
@@ -426,6 +430,18 @@ static void SearchUpdateGeometry(bool reposition) noexcept {
 		editRight = g_pillRect.left - NcScale(10);
 	}
 
+	// Aa (match case) and ab (whole word) toggles, VS Code style.
+	const int toggleH = NcScale(26);
+	const int toggleW = NcScale(30);
+	const int toggleGap = NcScale(4);
+	const int toggleTop = (inputH - toggleH) / 2;
+	const int toggleRight = (!g_scopeFolder.empty() && g_pillRect.right > g_pillRect.left)
+		? (g_pillRect.left - NcScale(8))
+		: (newW - NcScale(14));
+	g_wordRect = { toggleRight - toggleW, toggleTop, toggleRight, toggleTop + toggleH };
+	g_caseRect = { g_wordRect.left - toggleGap - toggleW, toggleTop, g_wordRect.left - toggleGap, toggleTop + toggleH };
+	editRight = g_caseRect.left - NcScale(8);
+
 	int editH = NcScale(28);
 	HDC hdc = GetDC(hwndSearch);
 	const HGDIOBJ oldFont = SelectObject(hdc, UiTheme_Font(UiFont_Body));
@@ -508,8 +524,9 @@ static void SearchJumpCurrentDoc(int line, LPCWSTR query, int occ) noexcept {
 			const int wanted = (occ > 0) ? occ : 0;
 			int seen = 0;
 			while (from <= lineEnd && nq > 0) {
+				const UINT findFlags = (g_matchCase ? SCFIND_MATCHCASE : 0) | (g_wholeWord ? SCFIND_WHOLEWORD : 0);
 				Sci_TextToFindFull ttf = { { from, lineEnd }, needle.c_str(), static_cast<Sci_PositionU>(needle.size()), { 0, 0 } };
-				const Sci_Position pos = SciCall_FindTextFull(0, &ttf);
+				const Sci_Position pos = SciCall_FindTextFull(findFlags, &ttf);
 				if (pos < 0) {
 					break;
 				}
@@ -878,6 +895,27 @@ static void SearchPaintWindow(HWND hwnd) noexcept {
 		SelectObject(dc, UiTheme_Font(UiFont_Body));
 	}
 
+	// Match case ("Aa") / whole word ("ab") toggles.
+	{
+		SelectObject(dc, UiTheme_Font(UiFont_Small));
+		const RECT toggleRects[2] = { g_caseRect, g_wordRect };
+		const WCHAR *const toggleLabels[2] = { L"Aa", L"ab" };
+		const bool toggleOn[2] = { g_matchCase, g_wholeWord };
+		for (int t = 0; t < 2; t++) {
+			if (toggleRects[t].right <= toggleRects[t].left) {
+				continue;
+			}
+			UiDraw::FillRoundRect(dc, toggleRects[t], NcScale(6),
+				toggleOn[t] ? UiTheme_Blend(c.elevated, c.accent, 26) : c.elevated,
+				toggleOn[t] ? c.accent : c.borderSubtle);
+			SetTextColor(dc, toggleOn[t] ? c.text : c.textMuted);
+			RECT textRc = toggleRects[t];
+			DrawTextW(dc, toggleLabels[t], -1, &textRc,
+				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		}
+		SelectObject(dc, UiTheme_Font(UiFont_Body));
+	}
+
 	if (g_hits.empty()) {
 		SearchDrawEmptyList(dc, w, listTop, listH);
 	} else {
@@ -936,29 +974,48 @@ static void SearchPaintWindow(HWND hwnd) noexcept {
 	EndPaint(hwnd, &ps);
 }
 
+static bool SearchIsWordByte(char ch) noexcept {
+	const unsigned char c = static_cast<unsigned char>(ch);
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		|| c == '_' || c >= 0x80;
+}
+
+// Whole-word check for a match at [pos, pos + len) in the haystack.
+static bool SearchIsWholeWord(const std::string &hay, size_t pos, size_t len) noexcept {
+	if (!g_wholeWord) {
+		return true;
+	}
+	if (pos > 0 && SearchIsWordByte(hay[pos - 1])) {
+		return false;
+	}
+	if (pos + len < hay.size() && SearchIsWordByte(hay[pos + len])) {
+		return false;
+	}
+	return true;
+}
+
 static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 	g_hits.clear();
 	g_sel = -1;
 	g_scroll = 0;
 	g_hover = -1;
 
-	const bool bNewSearch = g_searchFresh;
 	g_searchFresh = false;
-	ResultsBegin(query, bNewSearch);
 
 	int nq = WideCharToMultiByte(CP_UTF8, 0, query, qlen, nullptr, 0, nullptr, nullptr);
 	if (nq <= 0) {
 		g_status = UiText(L"No matches", L"没有匹配");
-		ResultsFinish();
 		SearchUpdateGeometry(false);
 		InvalidateRect(hwndSearch, nullptr, FALSE);
 		return;
 	}
 	std::string needle(static_cast<size_t>(nq), '\0');
 	WideCharToMultiByte(CP_UTF8, 0, query, qlen, &needle[0], nq, nullptr, nullptr);
-	for (char &c : needle) {
-		if (c >= 'A' && c <= 'Z') {
-			c = static_cast<char>(c - 'A' + 'a');
+	if (!g_matchCase) {
+		for (char &c : needle) {
+			if (c >= 'A' && c <= 'Z') {
+				c = static_cast<char>(c - 'A' + 'a');
+			}
 		}
 	}
 
@@ -977,9 +1034,11 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 		}
 		filesScanned++;
 		std::string hayLower = hay;
-		for (char &c : hayLower) {
-			if (c >= 'A' && c <= 'Z') {
-				c = static_cast<char>(c - 'A' + 'a');
+		if (!g_matchCase) {
+			for (char &c : hayLower) {
+				if (c >= 'A' && c <= 'Z') {
+					c = static_cast<char>(c - 'A' + 'a');
+				}
 			}
 		}
 		const std::wstring rel = SearchRelativePath(fullPath);
@@ -993,6 +1052,10 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 			const size_t pos = hayLower.find(needle, from);
 			if (pos == std::string::npos) {
 				break;
+			}
+			if (!SearchIsWholeWord(hayLower, pos, needle.size())) {
+				from = pos + 1;
+				continue;
 			}
 			for (size_t k = lineScan; k < pos; k++) {
 				if (hay[k] == '\n') {
@@ -1029,9 +1092,6 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 			hit.file = fullPath;
 			SearchFillHitDisplay(hit, hay, CP_UTF8, ls, le, pos, needle.size(), rel);
 			g_hits.push_back(hit);
-
-			ResultsAddFileMatch(fullPath.c_str(), curLine, occ, hit.colBytes, hit.lenBytes,
-				hay.data() + ls, lineBytes, CP_UTF8);
 
 			bFileHit = true;
 			if (static_cast<int>(g_hits.size()) >= SEARCH_MAX_RESULTS) {
@@ -1074,7 +1134,6 @@ static void SearchRunFolder(const WCHAR *query, int qlen) noexcept {
 	g_scroll = 0;
 	g_hover = -1;
 	(void)totalFiles;
-	ResultsFinish();
 	SearchUpdateGeometry(false);
 	InvalidateRect(hwndSearch, nullptr, FALSE);
 }
@@ -1117,10 +1176,7 @@ static void SearchRun() noexcept {
 	const Sci_Line saveVis = SciCall_GetFirstVisibleLine();
 	bool bSwitched = false;
 
-	// the docked results panel mirrors this search
-	const bool bNewSearch = g_searchFresh;
 	g_searchFresh = false;
-	ResultsBegin(query, bNewSearch);
 
 	int filesMatched = 0;
 	bool bLimitHit = false;
@@ -1161,16 +1217,20 @@ static void SearchRun() noexcept {
 		if (needle.empty()) {
 			continue;
 		}
-		for (char &c : needle) {
-			if (c >= 'A' && c <= 'Z') {
-				c = static_cast<char>(c - 'A' + 'a');
+		if (!g_matchCase) {
+			for (char &c : needle) {
+				if (c >= 'A' && c <= 'Z') {
+					c = static_cast<char>(c - 'A' + 'a');
+				}
 			}
 		}
 		std::string hay(buf.data(), static_cast<size_t>(got));
 		std::string hayLower = hay;
-		for (char &c : hayLower) {
-			if (c >= 'A' && c <= 'Z') {
-				c = static_cast<char>(c - 'A' + 'a');
+		if (!g_matchCase) {
+			for (char &c : hayLower) {
+				if (c >= 'A' && c <= 'Z') {
+					c = static_cast<char>(c - 'A' + 'a');
+				}
 			}
 		}
 
@@ -1183,6 +1243,10 @@ static void SearchRun() noexcept {
 			const size_t pos = hayLower.find(needle, from);
 			if (pos == std::string::npos) {
 				break;
+			}
+			if (!SearchIsWholeWord(hayLower, pos, needle.size())) {
+				from = pos + 1;
+				continue;
 			}
 			for (size_t k = lineScan; k < pos; k++) {
 				if (hay[k] == '\n') {
@@ -1202,7 +1266,6 @@ static void SearchRun() noexcept {
 				le--;
 			}
 
-			const int lineBytes = static_cast<int>(le - ls);
 			SearchHit hit;
 			hit.doc = doc;
 			hit.pos = static_cast<Sci_Position>(pos);
@@ -1214,10 +1277,6 @@ static void SearchRun() noexcept {
 			hit.occ = 0;
 			SearchFillHitDisplay(hit, hay, codepage, ls, le, pos, needle.size(), displayPath);
 			g_hits.push_back(hit);
-
-			ResultsAddMatch(doc, tabs[t].file, curLine, static_cast<intptr_t>(pos),
-				static_cast<int>(pos - ls), static_cast<int>(needle.size()),
-				hay.data() + ls, lineBytes, static_cast<UINT>(codepage));
 
 			bFileHit = true;
 			if (static_cast<int>(g_hits.size()) >= SEARCH_MAX_RESULTS) {
@@ -1262,12 +1321,26 @@ static void SearchRun() noexcept {
 	g_sel = (nHits > 0) ? 0 : -1;
 	g_scroll = 0;
 	g_hover = -1;
-	ResultsFinish();
 	SearchUpdateGeometry(false);
 	InvalidateRect(hwndSearch, nullptr, FALSE);
 }
 
 static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_KEYDOWN || umsg == WM_SYSKEYDOWN) {
+		const UINT vk = static_cast<UINT>(wParam);
+		if ((GetKeyState(VK_MENU) & 0x8000) != 0 && (vk == 'C' || vk == 'W')) {
+			if (vk == 'C') {
+				g_matchCase = !g_matchCase;
+			} else {
+				g_wholeWord = !g_wholeWord;
+			}
+			SearchRun();
+			if (hwndSearch != nullptr) {
+				InvalidateRect(hwndSearch, nullptr, FALSE);
+			}
+			return 0;
+		}
+	}
 	if (umsg == WM_KEYDOWN) {
 		switch (wParam) {
 		case VK_ESCAPE:
@@ -1368,6 +1441,22 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		return 0;
 
 	case WM_LBUTTONDOWN: {
+		{
+			const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			if (PtInRect(&g_caseRect, pt) || PtInRect(&g_wordRect, pt)) {
+				if (PtInRect(&g_caseRect, pt)) {
+					g_matchCase = !g_matchCase;
+				} else {
+					g_wholeWord = !g_wholeWord;
+				}
+				SearchRun();
+				InvalidateRect(hwnd, nullptr, FALSE);
+				if (hwndSearchEdit != nullptr) {
+					SetFocus(hwndSearchEdit);
+				}
+				return 0;
+			}
+		}
 		const int row = SearchRowFromPoint(GET_Y_LPARAM(lParam));
 		if (row >= 0) {
 			g_sel = row;
