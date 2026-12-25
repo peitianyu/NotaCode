@@ -1007,11 +1007,43 @@ void Style_Save() noexcept {
 
 //=============================================================================
 //
+// UI theme sections (imported/exported together with the editor styles)
+//
+static const WCHAR *const kUiThemeSections[] = {
+	L"UiTheme", L"UiFonts", L"UiMetrics", L"TerminalColors", L"GitColors",
+};
+static LPWSTR g_uiImportSections[COUNTOF(kUiThemeSections)] = {};
+static bool g_hasImportedUiTheme = false;
+
+static void ClearImportedUiTheme() noexcept {
+	for (LPWSTR &data : g_uiImportSections) {
+		if (data != nullptr) {
+			NP2HeapFree(data);
+			data = nullptr;
+		}
+	}
+	g_hasImportedUiTheme = false;
+}
+
+//=============================================================================
+//
 // Style_Import()
 //
 bool Style_Import(HWND hwnd) {
 	FileDialog dialog {nullptr, IDS_FILTER_INI, 0, FileDialogType_OpenParseFilter, FileDialog_OpenFile, L"ini"};
 	if (LPWSTR szFile = dialog.Show(hwnd, nullptr, nullptr)) {
+		ClearImportedUiTheme();
+		for (size_t i = 0; i < COUNTOF(kUiThemeSections); ++i) {
+			constexpr DWORD cchUiSection = 32768;
+			LPWSTR buf = static_cast<LPWSTR>(NP2HeapAlloc(cchUiSection * sizeof(WCHAR)));
+			buf[0] = L'\0';
+			if (GetPrivateProfileSectionW(kUiThemeSections[i], buf, cchUiSection, szFile) > 0) {
+				g_uiImportSections[i] = buf;
+				g_hasImportedUiTheme = true;
+			} else {
+				NP2HeapFree(buf);
+			}
+		}
 		IniSectionParser section;
 		constexpr DWORD cchIniSection = MAX_INI_SECTION_SIZE_STYLES;
 		WCHAR * const pIniSectionBuf = section.Init(128, cchIniSection);
@@ -1091,6 +1123,24 @@ bool Style_Export(HWND hwnd) {
 			}
 			if (!WritePrivateProfileSection(pLex->pszName, pIniSectionBuf, szFile)) {
 				dwError = GetLastError();
+			}
+		}
+		// carry the UI theme sections over as well so an exported file is a
+		// complete, shareable theme (editor styles + interface tokens/fonts)
+		{
+			const LPCWSTR srcTheme = UiTheme_ActiveThemeFilePath();
+			if (srcTheme != nullptr && srcTheme[0] != L'\0') {
+				constexpr DWORD cchUiSection = 32768;
+				LPWSTR buf = static_cast<LPWSTR>(NP2HeapAlloc(cchUiSection * sizeof(WCHAR)));
+				for (size_t i = 0; i < COUNTOF(kUiThemeSections); ++i) {
+					buf[0] = L'\0';
+					if (GetPrivateProfileSectionW(kUiThemeSections[i], buf, cchUiSection, srcTheme) > 0) {
+						if (!WritePrivateProfileSectionW(kUiThemeSections[i], buf, szFile)) {
+							dwError = GetLastError();
+						}
+					}
+				}
+				NP2HeapFree(buf);
 			}
 		}
 		NP2HeapFree(pIniSectionBuf);
@@ -4742,6 +4792,7 @@ void Style_ConfigDlg(HWND hwndOwner) noexcept {
 	StyleConfigDlgParam param;
 
 	Style_LoadAll(StyleLoadFlag_Default);
+	ClearImportedUiTheme();
 	// Backup Styles
 	param.hFontTitle = nullptr;
 	param.bApply = false;
@@ -4773,7 +4824,21 @@ void Style_ConfigDlg(HWND hwndOwner) noexcept {
 			PEDITLEXER pLex = pLexArray[iLexer];
 			memcpy(pLex->szStyleBuf, param.styleBackup[iLexer], EDITSTYLE_BufferSize(pLex->iStyleCount));
 		}
+		ClearImportedUiTheme();
 	} else {
+		if (g_hasImportedUiTheme) {
+			const LPCWSTR themePath = UiTheme_ActiveThemeFilePath();
+			if (themePath != nullptr && themePath[0] != L'\0') {
+				for (size_t i = 0; i < COUNTOF(kUiThemeSections); ++i) {
+					if (g_uiImportSections[i] != nullptr) {
+						if (!WritePrivateProfileSectionW(kUiThemeSections[i], g_uiImportSections[i], themePath)) {
+							dwLastIOError = GetLastError();
+						}
+					}
+				}
+			}
+			ClearImportedUiTheme();
+		}
 		if (!(fStylesModified & STYLESMODIFIED_FILE_EXT)) {
 			if (memcmp(param.extBackup, g_AllFileExtensions, ALL_FILE_EXTENSIONS_BYTE_SIZE) != 0) {
 				fStylesModified |= STYLESMODIFIED_FILE_EXT;
@@ -4813,6 +4878,7 @@ void Style_ConfigDlg(HWND hwndOwner) noexcept {
 		}
 	}
 
+	ClearImportedUiTheme();
 	NP2HeapFree(param.extBackup);
 	for (UINT iLexer = 0; iLexer < ALL_LEXER_COUNT; iLexer++) {
 		NP2HeapFree(param.styleBackup[iLexer]);

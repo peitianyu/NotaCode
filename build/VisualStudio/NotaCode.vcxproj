@@ -591,6 +591,7 @@
     <ClCompile Include="..\..\src\UiDraw.cpp" />
     <ClCompile Include="..\..\src\UiChrome.cpp" />
     <ClCompile Include="..\..\src\CommandPalette.cpp" />
+    <ClCompile Include="..\..\src\UiStatusBar.cpp" />
     <ClCompile Include="..\..\src\UiThemeConfig.cpp" />
     <ClCompile Include="..\..\src\Panel.cpp" />
     <ClCompile Include="..\..\src\Workspace.cpp" />
@@ -798,6 +799,7 @@
     <ClInclude Include="..\..\src\UiDraw.h" />
     <ClInclude Include="..\..\src\UiChrome.h" />
     <ClInclude Include="..\..\src\CommandPalette.h" />
+    <ClInclude Include="..\..\src\UiStatusBar.h" />
     <ClInclude Include="..\..\src\UiThemeConfig.h" />
     <ClInclude Include="..\..\src\RecentView.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />

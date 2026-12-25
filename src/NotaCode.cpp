@@ -58,6 +58,7 @@
 #include "UiTheme.h"
 #include "UiChrome.h"
 #include "CommandPalette.h"
+#include "UiStatusBar.h"
 #include "UiThemeConfig.h"
 #include "resource.h"
 
@@ -223,6 +224,7 @@ static bool bUseInlineIME;
 static int iBidirectional;
 static bool bShowMenu;
 static bool bShowToolbar;
+static bool bUseNativeStatusbar;
 static int iAutoScaleToolbar;
 static bool bShowStatusbar;
 static bool bInFullScreenMode;
@@ -2305,7 +2307,15 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 		cachedStatusItem.pszRemoteButton = cachedStatusItem.tchRemoteButton;
 	}
 	const DWORD dwStatusbarStyle = bShowStatusbar ? (WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE) : (WS_CHILD | WS_CLIPSIBLINGS);
-	hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
+	UiStatusBar_Init(hInstance);
+	if (bUseNativeStatusbar) {
+		hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
+	} else {
+		hwndStatus = UiStatusBar_Create(hwnd, IDC_STATUSBAR, bShowStatusbar);
+		if (hwndStatus == nullptr) {
+			hwndStatus = CreateStatusWindow(dwStatusbarStyle, nullptr, hwnd, IDC_STATUSBAR);
+		}
+	}
 
 	// Create ReBar and add Toolbar
 	const DWORD dwReBarStyle = bShowToolbar ? (WS_REBAR | WS_VISIBLE) : WS_REBAR;
@@ -6079,6 +6089,7 @@ void LoadSettings() noexcept {
 	bShowToolbar = section.GetBool(L"ShowToolbar", false);
 	iAutoScaleToolbar = section.GetInt(L"AutoScaleToolbar", USER_DEFAULT_SCREEN_DPI);
 	bShowStatusbar = section.GetBool(L"ShowStatusbar", true);
+	bUseNativeStatusbar = section.GetBool(L"UseNativeStatusbar", false);
 	TabsSetShown(section.GetBool(L"ShowTabs", true));
 
 	PanelSetVisible(PanelSlot_Sidebar, section.GetBool(L"SidebarVisible", false));
@@ -6340,6 +6351,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"ShowToolbar", bShowToolbar, false);
 	section.SetIntEx(L"AutoScaleToolbar", iAutoScaleToolbar, USER_DEFAULT_SCREEN_DPI);
 	section.SetBoolEx(L"ShowStatusbar", bShowStatusbar, true);
+	section.SetBoolEx(L"UseNativeStatusbar", bUseNativeStatusbar, false);
 	section.SetBoolEx(L"ShowTabs", TabsIsShown(), true);
 	section.SetBoolEx(L"SidebarVisible", PanelIsVisible(PanelSlot_Sidebar), false);
 	section.SetIntEx(L"SidebarWidth", PanelGetSize(PanelSlot_Sidebar), 260);

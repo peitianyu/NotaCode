@@ -26,6 +26,7 @@ https://github.com/zufuliu/notepad4-test/tree/main/darkmode
 #include "Helpers.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
+#include "UiStatusBar.h"
 #include "NotaCode.h"
 #include "Dialogs.h"
 #include "Styles.h"
@@ -1709,7 +1710,7 @@ void DarkMode_ApplyToBars(HWND hwndToolbar, HWND hwndReBar, HWND hwndStatus) noe
 			SetWindowTheme(AsPointer<HWND>(hwndCtrl), L"DarkMode_Explorer", nullptr);
 		}
 	}
-	if (hwndStatus != nullptr) {
+	if (hwndStatus != nullptr && !UiStatusBar_IsCustom(hwndStatus)) {
 		// the flat token-based status bar painting is used for both themes
 		auto * const paint = static_cast<BufferedPaint *>(NP2HeapAlloc(sizeof(BufferedPaint)));
 		SetWindowSubclass(hwndStatus, StatusBarSubclass, 0, AsInteger<DWORD_PTR>(paint));
