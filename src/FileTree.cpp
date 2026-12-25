@@ -60,8 +60,7 @@ static void TreeStartWatcher(LPCWSTR root) noexcept;
 static bool g_treeDragging = false;
 static HTREEITEM g_treeDragDropTarget = nullptr;
 static std::vector<std::wstring> g_treeDragPaths;
-static HTREEITEM g_treeClickItem = nullptr;	// row pressed by the last WM_LBUTTONDOWN
-static POINT g_treeClickPt = { 0, 0 };
+
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
@@ -881,6 +880,11 @@ static void TreeHandleLeftClick() noexcept {
 		g_treeAnchor = path;
 	}
 	TreeApplySelectionVisuals();
+	if (!shift && !ctrl && !alt && TreeIsDir(path.c_str())) {
+		// single click on a folder opens or closes it
+		const UINT state = TreeView_GetItemState(hwndTree, h, TVIS_EXPANDED);
+		TreeView_Expand(hwndTree, h, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
+	}
 }
 
 static void TreeSyncSelectionFromControl() noexcept {
@@ -1329,7 +1333,6 @@ static bool TreeStartInternalDrag(HTREEITEM hItem) noexcept {
 	}
 	g_treeDragging = true;
 	g_treeDragDropTarget = nullptr;
-	g_treeClickItem = nullptr;
 	SetCapture(hwndTree);
 	return true;
 }
@@ -1462,14 +1465,8 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 		if (TreeChevronHitTest(hwnd, pt, &hChevron)) {
 			const UINT state = TreeView_GetItemState(hwnd, hChevron, TVIS_EXPANDED);
 			TreeView_Expand(hwnd, hChevron, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
-			g_treeClickItem = nullptr;
 			return 0;
 		}
-		TVHITTESTINFO ht;
-		memset(&ht, 0, sizeof(ht));
-		ht.pt = pt;
-		g_treeClickItem = TreeView_HitTest(hwnd, &ht);
-		g_treeClickPt = pt;
 	}
 	if (umsg == WM_LBUTTONDBLCLK) {
 		// folders open on the first click already; swallow the double-click so the
@@ -1481,35 +1478,8 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 		HTREEITEM hHit = TreeView_HitTest(hwnd, &ht);
 		std::wstring hitPath;
 		if (hHit != nullptr && TreeItemPath(hHit, hitPath) && TreeIsDir(hitPath.c_str())) {
-			g_treeClickItem = nullptr;
 			return 0;
 		}
-	}
-	if (umsg == WM_LBUTTONUP) {
-		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		const HTREEITEM hPressed = g_treeClickItem;
-		const POINT pressedAt = g_treeClickPt;
-		g_treeClickItem = nullptr;
-		const LRESULT r = CallWindowProcW(g_treeOldProc, hwnd, umsg, wParam, lParam);
-		const bool plain = (GetKeyState(VK_SHIFT) & 0x8000) == 0
-			&& (GetKeyState(VK_CONTROL) & 0x8000) == 0
-			&& (GetKeyState(VK_MENU) & 0x8000) == 0;
-		if (hPressed != nullptr && plain
-			&& std::abs(pt.x - pressedAt.x) <= GetSystemMetrics(SM_CXDRAG)
-			&& std::abs(pt.y - pressedAt.y) <= GetSystemMetrics(SM_CYDRAG)) {
-			TVHITTESTINFO ht;
-			memset(&ht, 0, sizeof(ht));
-			ht.pt = pt;
-			if (TreeView_HitTest(hwnd, &ht) == hPressed) {
-				std::wstring hitPath;
-				if (TreeItemPath(hPressed, hitPath) && TreeIsDir(hitPath.c_str())) {
-					// single click opens/closes a folder
-					const UINT state = TreeView_GetItemState(hwnd, hPressed, TVIS_EXPANDED);
-					TreeView_Expand(hwnd, hPressed, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
-				}
-			}
-		}
-		return r;
 	}
 	if (umsg == WM_KEYDOWN) {
 		if (wParam == VK_DELETE) {
@@ -1543,6 +1513,101 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 		return 0;
 	}
 	return CallWindowProcW(g_treeOldProc, hwnd, umsg, wParam, lParam);
+}
+
+// Paints one tree row (background, icon slot, label) with the theme tokens so the
+// selection uses our palette instead of the system highlight and focus frame.
+static void TreeDrawRow(NMTVCUSTOMDRAW *cd) noexcept {
+	HTREEITEM hItem = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
+	std::wstring path;
+	if (hItem == nullptr || !TreeItemPath(hItem, path)) {
+		return;
+	}
+	RECT rcLabel;
+	if (!TreeView_GetItemRect(hwndTree, hItem, &rcLabel, TRUE)) {
+		return;
+	}
+	RECT rcClient;
+	GetClientRect(hwndTree, &rcClient);
+	const HDC hdc = cd->nmcd.hdc;
+	const UiColors &colors = UiTheme_Colors();
+	const bool selected = (TreeView_GetItemState(hwndTree, hItem, TVIS_SELECTED) & TVIS_SELECTED) != 0
+		|| TreePathSelected(path);
+	const COLORREF bg = selected ? UiTheme_Blend(colors.surface, colors.accent, 24) : colors.surface;
+
+	const RECT row = { rcClient.left, rcLabel.top, rcClient.right, rcLabel.bottom };
+	const HBRUSH br = CreateSolidBrush(bg);
+	FillRect(hdc, &row, br);
+	DeleteObject(br);
+
+	const int iconW = TreeIconWidth();
+	const int gap = NcScale(4);
+	RECT slot;
+	slot.right = static_cast<LONG>(rcLabel.left) - gap;
+	slot.left = slot.right - iconW;
+	if (slot.left < 0) {
+		slot.left = 0;
+		slot.right = iconW;
+	}
+	const int cy = static_cast<int>(rcLabel.top + rcLabel.bottom) / 2;
+	slot.top = cy - iconW / 2;
+	slot.bottom = slot.top + iconW;
+
+	const bool isDir = TreeIsDir(path.c_str());
+	bool hasChildren = false;
+	bool expanded = false;
+	if (isDir) {
+		TVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = TVIF_CHILDREN | TVIF_STATE;
+		it.stateMask = TVIS_EXPANDED;
+		it.hItem = hItem;
+		if (TreeView_GetItem(hwndTree, &it)) {
+			hasChildren = it.cChildren != 0;
+			expanded = (it.state & TVIS_EXPANDED) != 0;
+		}
+	}
+	UiDraw::Surface surf;
+	if (UiDraw::Begin(hdc, slot, bg, &surf)) {
+		const RECT local = { 0, 0, iconW, iconW };
+		if (isDir) {
+			if (hasChildren) {
+				const COLORREF ink = selected ? colors.text : colors.textMuted;
+				UiDraw::DrawIcon(surf.dc,
+					expanded ? UiDraw::Icon_ChevronDown : UiDraw::Icon_ChevronRight,
+					local, ink);
+			}
+		} else if (himlTree != nullptr) {
+			ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
+				surf.dc, 0, 0, ILD_TRANSPARENT);
+		}
+		UiDraw::End(&surf);
+	}
+
+	WCHAR text[MAX_PATH];
+	text[0] = L'\0';
+	TVITEMW ti;
+	memset(&ti, 0, sizeof(ti));
+	ti.mask = TVIF_TEXT;
+	ti.hItem = hItem;
+	ti.pszText = text;
+	ti.cchTextMax = COUNTOF(text);
+	if (TreeView_GetItem(hwndTree, &ti) && text[0] != L'\0') {
+		const HFONT hFont = reinterpret_cast<HFONT>(SendMessageW(hwndTree, WM_GETFONT, 0, 0));
+		const HGDIOBJ oldFont = (hFont != nullptr) ? SelectObject(hdc, hFont) : nullptr;
+		SetBkMode(hdc, TRANSPARENT);
+		SetTextColor(hdc, colors.text);
+		RECT textRc = rcLabel;
+		textRc.right = rcClient.right - NcScale(4);
+		if (textRc.right < textRc.left) {
+			textRc.right = textRc.left;
+		}
+		DrawTextW(hdc, text, -1, &textRc,
+			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+		if (oldFont != nullptr) {
+			SelectObject(hdc, oldFont);
+		}
+	}
 }
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
@@ -1608,82 +1673,11 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 					return CDRF_NOTIFYITEMDRAW;
 				}
 				if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-					const UiColors &colors = UiTheme_Colors();
-					const bool selected = (cd->nmcd.uItemState & (CDIS_SELECTED | CDIS_FOCUS)) != 0;
-					// Suppress the default selection/focus overlay (grey fill + bright
-					// accent focus frame in dark mode) and use the token colors instead.
-					cd->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
-					cd->clrText = colors.text;
-					cd->clrTextBk = selected
-						? UiTheme_Blend(colors.surface, colors.accent, 24)
-						: colors.surface;
-					return CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT;
-				}
-				if (cd->nmcd.dwDrawStage == (CDDS_ITEM | CDDS_POSTPAINT)) {
-					// The icon column shows only a chevron for folders and the shell icon
-					// for files. Paint it on a small buffer filled with the row background
-					// so the blank spacer image underneath never shows and the GDI+
-					// anti-aliased chevron blends against the real background color.
-					HTREEITEM hItem = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
-					std::wstring path;
-					if (hItem != nullptr && TreeItemPath(hItem, path)) {
-						RECT rc;
-						if (TreeView_GetItemRect(hwndTree, hItem, &rc, TRUE)) {
-							const int iconW = TreeIconWidth();
-							const int gap = NcScale(4);
-							RECT slot;
-							slot.right = static_cast<LONG>(rc.left) - gap;
-							slot.left = slot.right - iconW;
-							if (slot.left < 0) {
-								slot.left = 0;
-								slot.right = iconW;
-							}
-							const int cy = static_cast<int>(rc.top + rc.bottom) / 2;
-							slot.top = cy - iconW / 2;
-							slot.bottom = slot.top + iconW;
-
-							const UiColors &colors = UiTheme_Colors();
-							const UINT selState = TreeView_GetItemState(hwndTree, hItem, TVIS_SELECTED);
-							const bool selected = (selState & TVIS_SELECTED) != 0;
-							const COLORREF bg = selected ? UiTheme_Blend(colors.surface, colors.accent, 24) : colors.surface;
-							const bool isDir = TreeIsDir(path.c_str());
-							bool hasChildren = false;
-							bool expanded = false;
-							if (isDir) {
-								TVITEMW it;
-								memset(&it, 0, sizeof(it));
-								it.mask = TVIF_CHILDREN | TVIF_STATE;
-								it.stateMask = TVIS_EXPANDED;
-								it.hItem = hItem;
-								if (TreeView_GetItem(hwndTree, &it)) {
-									hasChildren = it.cChildren != 0;
-									expanded = (it.state & TVIS_EXPANDED) != 0;
-								}
-							}
-
-							UiDraw::Surface surf;
-							if (UiDraw::Begin(cd->nmcd.hdc, slot, bg, &surf)) {
-								const RECT local = { 0, 0, iconW, iconW };
-								if (isDir) {
-									if (hasChildren) {
-										const COLORREF ink = selected ? colors.text : colors.textMuted;
-										UiDraw::DrawIcon(surf.dc,
-											expanded ? UiDraw::Icon_ChevronDown : UiDraw::Icon_ChevronRight,
-											local, ink);
-									}
-								} else if (himlTree != nullptr) {
-									ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
-										surf.dc, 0, 0, ILD_TRANSPARENT);
-								}
-								UiDraw::End(&surf);
-							}
-						}
-					}
-					return CDRF_DODEFAULT;
+					TreeDrawRow(cd);
+					return CDRF_SKIPDEFAULT;
 				}
 				return CDRF_DODEFAULT;
-			}
-			if (code == static_cast<int>(TVN_ITEMEXPANDINGW)) {
+			}			if (code == static_cast<int>(TVN_ITEMEXPANDINGW)) {
 				const NMTREEVIEWW *nmtv = reinterpret_cast<const NMTREEVIEWW *>(lParam);
 				if (nmtv->action == TVE_EXPAND && TreeView_GetChild(hwndTree, nmtv->itemNew.hItem) == nullptr) {
 					TVITEMW item;
