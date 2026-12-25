@@ -28,6 +28,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "NotaCode.h"
 #include "Tabs.h"
 #include "Results.h"
@@ -59,14 +60,20 @@ static std::vector<SearchHit> g_hits;
 static std::wstring g_status;
 static bool g_searchFresh = true;
 static HBRUSH g_brushDark;
+static COLORREF g_brushDarkColor = CLR_INVALID;
 static int g_statusHeight;
 
 static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
 static HBRUSH SearchDarkBrush() noexcept {
-	if (g_brushDark == nullptr) {
-		g_brushDark = CreateSolidBrush(RGB(30, 30, 30));
+	const COLORREF color = UiTheme_IsDark() ? UiTheme_Colors().surface : GetSysColor(COLOR_WINDOW);
+	if (g_brushDark == nullptr || g_brushDarkColor != color) {
+		if (g_brushDark != nullptr) {
+			DeleteObject(g_brushDark);
+		}
+		g_brushDark = CreateSolidBrush(color);
+		g_brushDarkColor = color;
 	}
 	return g_brushDark;
 }
@@ -360,6 +367,10 @@ static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 }
 
 static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		InvalidateRect(hwnd, nullptr, TRUE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_SIZE:
 		SearchLayout(LOWORD(lParam), HIWORD(lParam));
@@ -373,9 +384,9 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		HDC hdc = BeginPaint(hwnd, &ps);
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		const bool bDark = DarkMode_IsActive() != 0;
-		const COLORREF crBack = bDark ? RGB(37, 37, 38) : RGB(240, 240, 240);
-		const COLORREF crText = bDark ? RGB(190, 190, 190) : RGB(70, 70, 70);
+		const UiColors &uiColors = UiTheme_Colors();
+		const COLORREF crBack = uiColors.window;
+		const COLORREF crText = uiColors.textMuted;
 		const HBRUSH hbr = CreateSolidBrush(crBack);
 		FillRect(hdc, &rc, hbr);
 		DeleteObject(hbr);
@@ -385,12 +396,12 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 		if (rcS.top < 0) {
 			rcS.top = 0;
 		}
-		const HBRUSH hbrLine = CreateSolidBrush(bDark ? RGB(63, 63, 70) : RGB(200, 200, 200));
+		const HBRUSH hbrLine = CreateSolidBrush(uiColors.border);
 		RECT rcLine = { rcS.left, rcS.top, rcS.right, rcS.top + 1 };
 		FillRect(hdc, &rcLine, hbrLine);
 		DeleteObject(hbrLine);
 
-		const HGDIOBJ hOldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+		const HGDIOBJ hOldFont = SelectObject(hdc, UiTheme_Font(UiFont_Small));
 		SetBkMode(hdc, TRANSPARENT);
 		SetTextColor(hdc, crText);
 		RECT rcText = rcS;
@@ -406,8 +417,8 @@ static LRESULT CALLBACK SearchWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 	case WM_CTLCOLORLISTBOX: {
 		HDC hdc = reinterpret_cast<HDC>(wParam);
 		if (DarkMode_IsActive()) {
-			SetTextColor(hdc, RGB(225, 225, 225));
-			SetBkColor(hdc, RGB(30, 30, 30));
+			SetTextColor(hdc, UiTheme_Colors().text);
+			SetBkColor(hdc, UiTheme_Colors().surface);
 			return reinterpret_cast<LRESULT>(SearchDarkBrush());
 		}
 		SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));

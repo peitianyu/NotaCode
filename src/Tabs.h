@@ -44,6 +44,7 @@ bool TabsIsShown() noexcept;
 void TabsSetShown(bool bShow) noexcept;
 int  TabsBarHeight() noexcept;
 void TabsBarLayout(int x, int y, int cx) noexcept;
+HWND TabsBarWindow() noexcept;
 void TabsRefresh() noexcept;
 void TabsBeforeNewDocument() noexcept;
 bool TabsBeforeOpenFile(LPCWSTR path) noexcept;

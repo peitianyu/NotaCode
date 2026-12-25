@@ -38,6 +38,7 @@
 #include "Edit.h"
 #include "Styles.h"
 #include "Dialogs.h"
+#include "UiTheme.h"
 #include "resource.h"
 
 extern EDITLEXER lexGlobal;
@@ -855,6 +856,7 @@ void Style_Load() noexcept {
 
 	FindSystemDefaultCodeFont();
 	FindSystemDefaultTextFont();
+	UiTheme_Load();
 
 	section.Free();
 }
@@ -1198,6 +1200,7 @@ void Style_OnStyleThemeChanged(HWND hwndOwner, int theme) noexcept {
 			SaveSettingsNow(true, true);
 		}
 		styleThemeActive = theme;
+		UiTheme_Load();
 		bCustomColorLoaded = false;
 		// Apply the editor colors before the window-wide dark-mode redraw so
 		// the middle editor and surrounding panels switch together.
@@ -1206,6 +1209,7 @@ void Style_OnStyleThemeChanged(HWND hwndOwner, int theme) noexcept {
 	if (previous != g_DarkModeStatus) {
 		DarkMode_OnDarkModeChange(hwndOwner);
 	}
+	UiTheme_Refresh(hwndOwner);
 }
 
 void Style_UpdateCaret() noexcept {

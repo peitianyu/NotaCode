@@ -19,6 +19,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "NotaCode.h"
 #include "Tabs.h"
 #include "Results.h"
@@ -218,22 +219,22 @@ static void ResultsDraw(HDC hdc, int w, int h) noexcept {
 	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
 	const HGDIOBJ hOldBmp = SelectObject(mem, bmp);
 
-	const bool bDark = DarkMode_IsActive() != 0;
-	const COLORREF crBack = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
-	const COLORREF crTitleBack = bDark ? RGB(45, 45, 48) : RGB(240, 240, 240);
-	const COLORREF crText = bDark ? RGB(225, 225, 225) : RGB(30, 30, 30);
-	const COLORREF crDim = bDark ? RGB(170, 170, 170) : RGB(70, 70, 70);
-	const COLORREF crLine = bDark ? RGB(63, 63, 70) : RGB(205, 205, 205);
-	const COLORREF crLineNo = bDark ? RGB(214, 158, 82) : RGB(176, 112, 48);
-	const COLORREF crMatch = bDark ? RGB(255, 104, 104) : RGB(224, 32, 32);
-	const COLORREF crSelBack = bDark ? RGB(38, 58, 88) : RGB(218, 234, 254);
+	const UiColors &uiColors = UiTheme_Colors();
+	const COLORREF crBack = uiColors.surface;
+	const COLORREF crTitleBack = uiColors.window;
+	const COLORREF crText = uiColors.text;
+	const COLORREF crDim = uiColors.textMuted;
+	const COLORREF crLine = uiColors.border;
+	const COLORREF crLineNo = uiColors.warn;
+	const COLORREF crMatch = uiColors.danger;
+	const COLORREF crSelBack = UiTheme_Blend(uiColors.surface, uiColors.accent, 24);
 
 	HBRUSH hbr = CreateSolidBrush(crBack);
 	RECT rcClient = { 0, 0, w, h };
 	FillRect(mem, &rcClient, hbr);
 	DeleteObject(hbr);
 
-	const HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+	const HFONT hFont = UiTheme_Font(UiFont_Body);
 	HFONT hFontBold = ResultsBoldFont();
 	if (hFontBold == nullptr) {
 		hFontBold = hFont;

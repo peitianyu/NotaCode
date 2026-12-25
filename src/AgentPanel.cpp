@@ -26,6 +26,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "Workspace.h"
 #include "Panel.h"
 #include "Terminal.h"
@@ -233,47 +234,27 @@ struct Palette {
 };
 
 static Palette GetPalette() noexcept {
-	const bool dark = DarkMode_IsActive() != 0;
+	const UiColors &c = UiTheme_Colors();
 	Palette p;
-	if (dark) {
-		p.bg = RGB(30, 30, 32);
-		p.header = RGB(37, 37, 40);
-		p.border = RGB(62, 62, 66);
-		p.text = RGB(220, 220, 224);
-		p.muted = RGB(145, 145, 152);
-		p.accent = RGB(46, 125, 200);
-		p.accentText = RGB(255, 255, 255);
-		p.bubbleBg = RGB(38, 79, 120);
-		p.bubbleText = RGB(236, 244, 252);
-		p.cardBg = RGB(45, 45, 48);
-		p.codeBg = RGB(40, 40, 44);
-		p.codeText = RGB(210, 210, 214);
-		p.error = RGB(240, 110, 110);
-		p.success = RGB(115, 200, 130);
-		p.warn = RGB(225, 180, 90);
-		p.editBg = RGB(37, 37, 39);
-		p.tableHeaderBg = RGB(46, 46, 51);
-		p.tableAltBg = RGB(38, 38, 42);
-	} else {
-		p.bg = RGB(249, 249, 249);
-		p.header = RGB(243, 243, 243);
-		p.border = RGB(214, 214, 214);
-		p.text = RGB(30, 30, 30);
-		p.muted = RGB(110, 110, 115);
-		p.accent = RGB(0, 122, 204);
-		p.accentText = RGB(255, 255, 255);
-		p.bubbleBg = RGB(219, 232, 247);
-		p.bubbleText = RGB(20, 40, 70);
-		p.cardBg = RGB(240, 240, 243);
-		p.codeBg = RGB(238, 238, 242);
-		p.codeText = RGB(40, 40, 45);
-		p.error = RGB(190, 45, 45);
-		p.success = RGB(30, 130, 60);
-		p.warn = RGB(160, 100, 15);
-		p.editBg = RGB(255, 255, 255);
-		p.tableHeaderBg = RGB(238, 241, 245);
-		p.tableAltBg = RGB(247, 248, 250);
-	}
+	p.bg = c.surface;
+	p.header = c.window;
+	p.border = c.border;
+	p.text = c.text;
+	p.muted = c.textMuted;
+	p.accent = c.accent;
+	p.accentText = c.accentFg;
+	// Quiet card instead of a saturated bubble: matches the Zed style.
+	p.bubbleBg = c.elevated;
+	p.bubbleText = c.text;
+	p.cardBg = c.elevated;
+	p.codeBg = c.elevated;
+	p.codeText = c.text;
+	p.error = c.danger;
+	p.success = c.ok;
+	p.warn = c.warn;
+	p.editBg = c.elevated;
+	p.tableHeaderBg = c.elevated;
+	p.tableAltBg = c.surface;
 	return p;
 }
 
@@ -2209,9 +2190,15 @@ static int AttachStripHeight() noexcept {
 	return g_attachments.empty() ? 0 : NcScale(44);
 }
 
+// Single-row composer: top padding + input row + bottom padding (+ attachment strip).
 static int ComposerHeight(int h) noexcept {
 	UNREFERENCED_PARAMETER(h);
-	return g_editH + NcScale(58) + AttachStripHeight();
+	return g_editH + NcScale(16) + AttachStripHeight();
+}
+
+// Width reserved inside the input box at the right end for the send arrow.
+static int SendAreaWidth() noexcept {
+	return NcScale(34);
 }
 
 static int ComposerTop(int h) noexcept {
@@ -2249,8 +2236,6 @@ static void AdjustEditHeight() noexcept {
 	if (lines < 1) lines = 1;
 	if (lines > 5) lines = 5;
 	const int lineH = EditLineHeight();
-	// one line of text plus the edit's vertical padding: a single line fits
-	// exactly, no phantom second line for an empty composer
 	g_editH = lines * lineH + 2 * EditPadY();
 }
 
@@ -2272,13 +2257,10 @@ static void PositionEdit() noexcept {
 	GetClientRect(g_hwnd, &rc);
 	const int pad = NcScale(10);
 	const int compTop = ComposerTop(rc.bottom);
-	const int oldH = g_editH;
-	MoveWindow(g_hwndEdit, pad, compTop + NcScale(8), rc.right - 2 * pad, g_editH, TRUE);
-	// the width changed, so soft-wrapped line count may have changed too
 	AdjustEditHeight();
-	if (g_editH != oldH) {
-		MoveWindow(g_hwndEdit, pad, compTop + NcScale(8), rc.right - 2 * pad, g_editH, TRUE);
-	}
+	int editW = rc.right - 2 * pad - SendAreaWidth();
+	if (editW < NcScale(24)) editW = NcScale(24);
+	MoveWindow(g_hwndEdit, pad, compTop + NcScale(8), editW, g_editH, TRUE);
 	UpdateEditRect();
 }
 
@@ -3931,42 +3913,30 @@ static void PaintAgent(HDC hdc) noexcept {
 		DeleteObject(brComp);
 		DeleteObject(brBdr);
 	}
-	// edit border around the child edit control
+	// input row: border around edit + inline send arrow area
+	const int editTop = compTop + NcScale(8);
+	const int editW = (w - 2 * pad) - SendAreaWidth() > NcScale(24) ? (w - 2 * pad) - SendAreaWidth() : NcScale(24);
 	{
-		RECT er = { pad - 1, compTop + NcScale(8) - 1, w - pad + 1, compTop + NcScale(8) + g_editH + 1 };
+		// arrow area background (the edit control only covers its own narrower rect)
+		RECT ar = { pad + editW, editTop, w - pad, editTop + g_editH };
+		const HBRUSH brEditBg = CreateSolidBrush(pal.editBg);
+		FillRect(mem, &ar, brEditBg);
+		DeleteObject(brEditBg);
+		RECT er = { pad - 1, editTop - 1, w - pad + 1, editTop + g_editH + 1 };
 		const HBRUSH brBdr = CreateSolidBrush(pal.border);
 		FrameRect(mem, &er, brBdr);
 		DeleteObject(brBdr);
 	}
 	// attachment chips (pasted images folded into thumbnails)
 	DrawAttachChips(mem, w, compTop, pal);
-	// footer: status/hint + send button
+	// inline send arrow at the end (bottom-right) of the input box (no circle background)
 	{
-		const int footerTop = compTop + NcScale(8) + g_editH + NcScale(6) + AttachStripHeight();
-		const std::wstring hint = g_status.empty()
-			? U(L"Enter to send · Shift+Enter newline · Ctrl+V pastes images", L"Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴图片")
-			: g_status;
-		RECT hr = { pad, footerTop, w - NcScale(46), footerTop + NcScale(26) };
-		const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
-		SetBkMode(mem, TRANSPARENT);
-		SetTextColor(mem, pal.muted);
-		DrawTextW(mem, hint.c_str(), -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-		SelectObject(mem, oldFont);
-
-		const int btnSize = NcScale(28);
-		g_rcSend = { w - pad - btnSize, footerTop + NcScale(1), w - pad, footerTop + NcScale(1) + btnSize };
+		const int arrowH = NcScale(26);
+		g_rcSend = { w - pad - NcScale(30), editTop + g_editH - arrowH - NcScale(2),
+			w - pad - NcScale(2), editTop + g_editH - NcScale(2) };
 		const bool hasText = (g_hwndEdit != nullptr && GetWindowTextLengthW(g_hwndEdit) > 0) || !g_attachments.empty();
-		const COLORREF fill = g_busy ? pal.warn : ((g_inited && hasText) ? pal.accent : pal.border);
-		const HBRUSH brBtn = CreateSolidBrush(fill);
-		const HPEN penBtn = CreatePen(PS_NULL, 0, fill);
-		const HGDIOBJ ob = SelectObject(mem, brBtn);
-		const HGDIOBJ op = SelectObject(mem, penBtn);
-		Ellipse(mem, g_rcSend.left, g_rcSend.top, g_rcSend.right, g_rcSend.bottom);
-		SelectObject(mem, op);
-		SelectObject(mem, ob);
-		DeleteObject(penBtn);
-		DeleteObject(brBtn);
-		DrawCenteredText(mem, g_fonts.send, pal.accentText, g_rcSend, g_busy ? L"■" : L"↑");
+		const COLORREF arrowColor = g_busy ? pal.warn : ((g_inited && hasText) ? pal.accent : pal.muted);
+		DrawCenteredText(mem, g_fonts.send, arrowColor, g_rcSend, g_busy ? L"■" : L"↑");
 	}
 
 	BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);

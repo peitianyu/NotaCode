@@ -35,6 +35,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "Panel.h"
 #include "Workspace.h"
 #include "Terminal.h"
@@ -546,7 +547,9 @@ static COLORREF XtermColor(int idx) noexcept {
 		RGB(4, 81, 165), RGB(188, 5, 188), RGB(5, 152, 188), RGB(165, 165, 165),
 	};
 	if (idx < 0) idx = 0;
-	if (idx < 16) return (TermLightBackground() ? light16 : dark16)[idx];
+	if (idx < 16) return UiTheme_TerminalColors().ansi[idx];
+	(void)dark16;
+	(void)light16;
 	if (idx < 232) {
 		static const int lut[6] = { 0, 95, 135, 175, 215, 255 };
 		const int v = idx - 16;
@@ -2267,12 +2270,14 @@ static void TermPaint(HWND hwnd) noexcept {
 	SetBkMode(mem, TRANSPARENT);
 
 	const int barH = TermTabBarH();
-	const bool bDark = DarkMode_IsActive() != 0;
-	const COLORREF crBarBack = bDark ? RGB(45, 45, 48) : RGB(230, 230, 230);
-	const COLORREF crTabBack = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
-	const COLORREF crText = bDark ? RGB(225, 225, 225) : RGB(30, 30, 30);
-	const COLORREF crInactive = bDark ? RGB(145, 145, 145) : RGB(100, 100, 100);
-	const COLORREF crLine = bDark ? RGB(63, 63, 70) : RGB(200, 200, 200);
+	const UiColors &uiColors = UiTheme_Colors();
+	const bool bDark = UiTheme_IsDark();
+	(void)bDark;
+	const COLORREF crBarBack = uiColors.window;
+	const COLORREF crTabBack = uiColors.surface;
+	const COLORREF crText = uiColors.text;
+	const COLORREF crInactive = uiColors.textMuted;
+	const COLORREF crLine = uiColors.border;
 
 	// content area background
 	RECT rcContent = { 0, barH, w, h };
@@ -2332,10 +2337,10 @@ static void TermPaint(HWND hwnd) noexcept {
 		box.top = NcScale(2);
 		box.bottom = barH - NcScale(3);
 		if (box.left < 0) box.left = 0;
-		const HBRUSH hbrBox = CreateSolidBrush(bDark ? RGB(37, 37, 38) : RGB(255, 255, 255));
+		const HBRUSH hbrBox = CreateSolidBrush(uiColors.elevated);
 		FillRect(mem, &box, hbrBox);
 		DeleteObject(hbrBox);
-		const HBRUSH hbrBorder = CreateSolidBrush(RGB(0, 122, 204));
+		const HBRUSH hbrBorder = CreateSolidBrush(uiColors.accent);
 		FrameRect(mem, &box, hbrBorder);
 		DeleteObject(hbrBorder);
 		WCHAR counter[48];
@@ -2368,10 +2373,10 @@ static void TermPaint(HWND hwnd) noexcept {
 	TermTab *tab = TermActiveTab();
 	if (tab != nullptr) {
 		const bool bMultiPane = (TermCountLeaves(tab->root) > 1);
-		const COLORREF crActiveBorder = bDark ? RGB(0, 122, 204) : RGB(0, 102, 204);
-		const COLORREF crSelBg = bDark ? RGB(38, 79, 120) : RGB(173, 214, 255);
-		const COLORREF crFindBg = bDark ? RGB(97, 78, 24) : RGB(255, 232, 130);
-		const COLORREF crFindCurBg = bDark ? RGB(140, 100, 20) : RGB(255, 190, 70);
+		const COLORREF crActiveBorder = uiColors.accent;
+		const COLORREF crSelBg = UiTheme_TerminalColors().selection;
+		const COLORREF crFindBg = UiTheme_Blend(uiColors.surface, uiColors.warn, 34);
+		const COLORREF crFindCurBg = UiTheme_Blend(uiColors.surface, uiColors.warn, 58);
 		for (const LeafRect &lr : gLeaves) {
 			TermSession *s = TermSessionById(lr.node->sessionId);
 			if (s == nullptr) continue;
@@ -2470,7 +2475,7 @@ static void TermPaint(HWND hwnd) noexcept {
 					r.top = cy;
 					r.right = cx + gCellW;
 					r.bottom = cy + gCellH;
-					const HBRUSH hbr = CreateSolidBrush(bDark ? RGB(204, 204, 204) : RGB(30, 30, 30));
+					const HBRUSH hbr = CreateSolidBrush(UiTheme_TerminalColors().cursor);
 					FillRect(mem, &r, hbr);
 					DeleteObject(hbr);
 					const TermCell &cell = TermRowAt(s, s->curY)[s->curX];
@@ -2493,8 +2498,8 @@ static void TermPaint(HWND hwnd) noexcept {
 
 		// dividers between split panes: a clear bar with a handle line (draggable)
 		if (!gSplits.empty()) {
-			const COLORREF crDiv = bDark ? RGB(60, 60, 64) : RGB(214, 214, 214);
-			const COLORREF crDivLine = bDark ? RGB(118, 118, 124) : RGB(150, 150, 150);
+			const COLORREF crDiv = uiColors.surface;
+			const COLORREF crDivLine = uiColors.border;
 			for (const SplitRect &sr : gSplits) {
 				HBRUSH hbr = CreateSolidBrush(crDiv);
 				FillRect(mem, &sr.rc, hbr);
@@ -3448,11 +3453,11 @@ bool TerminalIsCreated() noexcept {
 }
 
 static void TermApplyThemeColors() noexcept {
-	const bool bDark = DarkMode_IsActive() != 0;
+	const UiTerminalColors &termColors = UiTheme_TerminalColors();
 	const COLORREF oldFg = gDefaultFg;
 	const COLORREF oldBg = gDefaultBg;
-	gDefaultFg = bDark ? RGB(204, 204, 204) : RGB(16, 16, 16);
-	gDefaultBg = bDark ? RGB(30, 30, 30) : RGB(255, 255, 255);
+	gDefaultFg = termColors.fore;
+	gDefaultBg = termColors.back;
 	if (oldFg == gDefaultFg && oldBg == gDefaultBg) return;
 	for (TermSession *s : gSessions) {
 		if (s == nullptr) continue;

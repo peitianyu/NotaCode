@@ -587,6 +587,11 @@
     <ClCompile Include="..\..\src\Bridge.cpp" />
     <ClCompile Include="..\..\src\DarkMode.cpp" />
     <ClCompile Include="..\..\src\Dialogs.cpp" />
+    <ClCompile Include="..\..\src\UiTheme.cpp" />
+    <ClCompile Include="..\..\src\UiDraw.cpp" />
+    <ClCompile Include="..\..\src\UiChrome.cpp" />
+    <ClCompile Include="..\..\src\CommandPalette.cpp" />
+    <ClCompile Include="..\..\src\UiThemeConfig.cpp" />
     <ClCompile Include="..\..\src\Panel.cpp" />
     <ClCompile Include="..\..\src\Workspace.cpp" />
     <ClCompile Include="..\..\src\ShellMenu.cpp" />
@@ -789,6 +794,11 @@
     <ClInclude Include="..\..\src\RemoteControl.h" />
     <ClInclude Include="..\..\src\QrCode.h" />
     <ClInclude Include="..\..\src\NotaUtil.h" />
+    <ClInclude Include="..\..\src\UiTheme.h" />
+    <ClInclude Include="..\..\src\UiDraw.h" />
+    <ClInclude Include="..\..\src\UiChrome.h" />
+    <ClInclude Include="..\..\src\CommandPalette.h" />
+    <ClInclude Include="..\..\src\UiThemeConfig.h" />
     <ClInclude Include="..\..\src\RecentView.h" />
     <ClInclude Include="..\..\src\Dlapi.h" />
     <ClInclude Include="..\..\src\Edit.h" />

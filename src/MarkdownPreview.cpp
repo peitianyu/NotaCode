@@ -29,6 +29,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "MarkdownPreview.h"
 #include "ImageViewer.h"
 
@@ -219,32 +220,19 @@ struct MdPal {
 };
 
 MdPal GetPal() noexcept {
+	const UiColors &c = UiTheme_Colors();
 	MdPal p = {};
-	if (DarkMode_IsActive() != 0) {
-		p.bg = RGB(30, 30, 32);
-		p.text = RGB(220, 220, 224);
-		p.muted = RGB(145, 145, 152);
-		p.accent = RGB(64, 140, 220);
-		p.heading = RGB(124, 182, 242);
-		p.codeBg = RGB(44, 44, 48);
-		p.codeText = RGB(214, 200, 170);
-		p.border = RGB(70, 70, 76);
-		p.link = RGB(96, 160, 235);
-		p.tableHeaderBg = RGB(45, 45, 50);
-		p.tableAltBg = RGB(37, 37, 41);
-	} else {
-		p.bg = RGB(255, 255, 255);
-		p.text = RGB(32, 32, 36);
-		p.muted = RGB(115, 115, 120);
-		p.accent = RGB(0, 122, 204);
-		p.heading = RGB(20, 70, 130);
-		p.codeBg = RGB(244, 244, 247);
-		p.codeText = RGB(150, 70, 20);
-		p.border = RGB(214, 214, 218);
-		p.link = RGB(0, 100, 190);
-		p.tableHeaderBg = RGB(238, 241, 245);
-		p.tableAltBg = RGB(247, 248, 250);
-	}
+	p.bg = c.surface;
+	p.text = c.text;
+	p.muted = c.textMuted;
+	p.accent = c.accent;
+	p.heading = UiTheme_Blend(c.text, c.accent, 55);
+	p.codeBg = c.elevated;
+	p.codeText = c.text;
+	p.border = c.border;
+	p.link = c.accent;
+	p.tableHeaderBg = c.elevated;
+	p.tableAltBg = c.window;
 	return p;
 }
 

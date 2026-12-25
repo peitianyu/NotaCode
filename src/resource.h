@@ -354,6 +354,14 @@
 #define IDC_AUTOSAVE_OPENFOLDER			106
 // CSV Options
 #define IDD_CSV_OPTIONS					133
+// UI Theme dialog
+#define IDD_UITHEME					134
+#define IDC_UITHEME_LIST				100
+#define IDC_UITHEME_INFO				101
+#define IDC_UITHEME_EDIT				102
+#define IDC_UITHEME_RESET				103
+#define IDC_UITHEME_RESETALL			104
+#define IDC_UITHEME_NOTE				105
 #define IDC_CSV_DELIMITER_COMMA			100
 #define IDC_CSV_DELIMITER_SEMICOLON		101
 #define IDC_CSV_DELIMITER_TAB			102
@@ -773,6 +781,9 @@
 #define IDM_TERM_NEW_LOCAL				40599	// new tab with the local shell (cmd/pwsh)
 #define IDM_TERM_NEW_WSL_DISTRO			40510	// new WSL tab, choose distribution
 #define IDM_FILE_SHELLMENU				40511	// Explorer right-click: Open with NotaCode
+#define IDM_VIEW_COMMAND_PALETTE		40512	// Ctrl+P
+#define IDM_VIEW_COMMAND_PALETTE_CMD	40513	// Ctrl+Shift+P
+#define IDM_VIEW_UI_THEME				40514	// Customize Interface dialog
 
 #define CMD_ESCAPE						40550	// Esc					None/Min To Tray/Exit
 #define CMD_SHIFTESC					40551	// Shift+Esc			Exit

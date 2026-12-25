@@ -19,6 +19,8 @@
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "Panel.h"
+#include "UiTheme.h"
+#include "UiDraw.h"
 
 #define PANEL_CLASS_NAME	L"NP4Panel"
 #define SPLIT_CLASS_NAME	L"NP4Splitter"
@@ -26,7 +28,7 @@
 // Child window ID base; child id = kPanelSlotIdBase + slot.
 static const int kPanelSlotIdBase = 0x7A00;
 
-static const int kSplitterSize = 4;		// px at 96 DPI
+static const int kSplitterSize = 6;		// px at 96 DPI (1px visible line)
 static const int kMinPanelSize = 80;	// px at 96 DPI
 static const int kEditorMinSize = 160;	// keep at least this much for the editor
 
@@ -37,6 +39,8 @@ static HWND hwndSlotContent[PanelSlot_Count] = { nullptr, nullptr, nullptr };
 static bool bPanelVisible[PanelSlot_Count] = { false, false, false };
 static int  iPanelSize[PanelSlot_Count] = { 260, 200, 380 };
 
+static bool bSplitHot[PanelSlot_Count] = { false, false, false };
+static bool bSplitTracking[PanelSlot_Count] = { false, false, false };
 static int  iDragSlot = -1;
 static POINT ptDragStart = { 0, 0 };
 static int  iDragStartSize = 0;
@@ -105,6 +109,10 @@ static int PanelClampSize(int size, int limit) noexcept {
 }
 
 static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_SIZE:
 		PanelFillChildren(hwnd);
@@ -119,20 +127,16 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		RECT rc;
 		GetClientRect(hwnd, &rc);
 
-		const bool bDark = DarkMode_IsActive() != 0;
-		const COLORREF crBack = bDark ? RGB(37, 37, 38) : GetSysColor(COLOR_BTNFACE);
-		const COLORREF crText = bDark ? RGB(140, 140, 140) : GetSysColor(COLOR_GRAYTEXT);
-		const HBRUSH hbr = CreateSolidBrush(crBack);
-		FillRect(hdc, &rc, hbr);
-		DeleteObject(hbr);
+		const UiColors &colors = UiTheme_Colors();
+		UiDraw::FillRect(hdc, rc, colors.surface);
 
 		const int slot = PanelSlotFromWindow(hwnd);
 		const WCHAR* psz = PanelPlaceholderText(slot);
 		// Only draw the placeholder while the slot has no content window.
 		if (psz != nullptr && *psz && GetWindow(hwnd, GW_CHILD) == nullptr) {
-			const HGDIOBJ hOldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+			const HGDIOBJ hOldFont = SelectObject(hdc, UiTheme_Font(UiFont_Small));
 			SetBkMode(hdc, TRANSPARENT);
-			SetTextColor(hdc, crText);
+			SetTextColor(hdc, colors.textMuted);
 			DrawTextW(hdc, psz, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 			SelectObject(hdc, hOldFont);
 		}
@@ -148,6 +152,10 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 
 static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	const int slot = PanelSlotFromWindow(hwnd);
+	if (umsg == UiTheme_Message()) {
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
 	switch (umsg) {
 	// The splitter has no class background brush: without painting it keeps
 	// whatever pixels were on screen before (stale editor text, half glyphs
@@ -155,10 +163,7 @@ static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 	case WM_ERASEBKGND: {
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		const bool bDark = DarkMode_IsActive() != 0;
-		const HBRUSH hbr = CreateSolidBrush(bDark ? RGB(37, 37, 38) : GetSysColor(COLOR_BTNFACE));
-		FillRect(reinterpret_cast<HDC>(wParam), &rc, hbr);
-		DeleteObject(hbr);
+		UiDraw::FillRect(reinterpret_cast<HDC>(wParam), rc, UiTheme_Colors().surface);
 		return 1;
 	}
 
@@ -167,11 +172,10 @@ static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		HDC hdc = BeginPaint(hwnd, &ps);
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		const bool bDark = DarkMode_IsActive() != 0;
-		const HBRUSH hbr = CreateSolidBrush(bDark ? RGB(37, 37, 38) : GetSysColor(COLOR_BTNFACE));
-		FillRect(hdc, &rc, hbr);
-		DeleteObject(hbr);
-		const HBRUSH hbrLine = CreateSolidBrush(bDark ? RGB(77, 77, 82) : RGB(180, 180, 180));
+		const UiColors &colors = UiTheme_Colors();
+		UiDraw::FillRect(hdc, rc, colors.surface);
+		const bool bActive = (slot >= 0 && slot < PanelSlot_Count) && (bSplitHot[slot] || iDragSlot == slot);
+		const COLORREF lineColor = bActive ? colors.accent : colors.border;
 		RECT r = rc;
 		if (slot == PanelSlot_Bottom) {
 			r.top = (rc.top + rc.bottom) / 2;
@@ -180,8 +184,7 @@ static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 			r.left = (rc.left + rc.right) / 2;
 			r.right = r.left + 1;
 		}
-		FillRect(hdc, &r, hbrLine);
-		DeleteObject(hbrLine);
+		UiDraw::FillRect(hdc, r, lineColor);
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
@@ -198,17 +201,15 @@ static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		}
 		break;
 
-	case WM_LBUTTONDOWN:
-		if (slot >= 0 && slot < PanelSlot_Count) {
-			iDragSlot = slot;
-			GetCursorPos(&ptDragStart);
-			iDragStartSize = iPanelSize[slot];
-			SetCapture(hwnd);
-			return 0;
+	case WM_MOUSEMOVE: {
+		if (slot >= 0 && slot < PanelSlot_Count && !bSplitHot[slot]) {
+			bSplitHot[slot] = true;
+			InvalidateRect(hwnd, nullptr, FALSE);
 		}
-		break;
-
-	case WM_MOUSEMOVE:
+		if (slot >= 0 && slot < PanelSlot_Count && !bSplitTracking[slot]) {
+			TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+			if (TrackMouseEvent(&tme)) bSplitTracking[slot] = true;
+		}
 		if (iDragSlot >= 0) {
 			POINT pt;
 			GetCursorPos(&pt);
@@ -236,11 +237,34 @@ static LRESULT CALLBACK SplitterWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 			return 0;
 		}
 		break;
+	}
+
+	case WM_MOUSELEAVE:
+		if (slot >= 0 && slot < PanelSlot_Count) {
+			bSplitTracking[slot] = false;
+			if (bSplitHot[slot]) {
+				bSplitHot[slot] = false;
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+		}
+		return 0;
+
+	case WM_LBUTTONDOWN:
+		if (slot >= 0 && slot < PanelSlot_Count) {
+			iDragSlot = slot;
+			GetCursorPos(&ptDragStart);
+			iDragStartSize = iPanelSize[slot];
+			SetCapture(hwnd);
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		break;
 
 	case WM_LBUTTONUP:
 		if (iDragSlot >= 0) {
 			iDragSlot = -1;
 			ReleaseCapture();
+			InvalidateRect(hwnd, nullptr, FALSE);
 			return 0;
 		}
 		break;

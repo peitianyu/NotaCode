@@ -55,6 +55,10 @@
 #include "GitView.h"
 #include "RemoteControl.h"
 #include "RecentView.h"
+#include "UiTheme.h"
+#include "UiChrome.h"
+#include "CommandPalette.h"
+#include "UiThemeConfig.h"
 #include "resource.h"
 
 //! show code folding level and state on line number margin
@@ -490,7 +494,8 @@ static void DispatchMessageMain(MSG *msg) noexcept {
 		}
 	}
 
-	if (TerminalEatsKey(msg) || QuickOpenEatsKey(msg) || SearchEatsKey(msg) || AgentPanelEatsKey(msg) || !TranslateAccelerator(hwndMain, hAccMain, msg)) {
+	if (TerminalEatsKey(msg) || QuickOpenEatsKey(msg) || SearchEatsKey(msg) || AgentPanelEatsKey(msg)
+		|| CommandPaletteEatsKey(msg) || !TranslateAccelerator(hwndMain, hAccMain, msg)) {
 		TranslateMessage(msg);
 		DispatchMessage(msg);
 	}
@@ -1171,14 +1176,94 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 	switch (umsg) {
 	// Quickly handle painting and sizing messages, found in ScintillaWin.cxx
 	// Cool idea, don't know if this has any effect... ;-)
+	case WM_NCCALCSIZE:
+		if (UiChrome_IsEnabled()) return UiChrome_NcCalcSize(hwnd, wParam, lParam);
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_NCHITTEST:
+		if (UiChrome_IsEnabled()) return UiChrome_NcHitTest(hwnd, lParam);
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_PAINT:
+		if (UiChrome_IsEnabled()) {
+			PAINTSTRUCT ps;
+			HDC hdc = BeginPaint(hwnd, &ps);
+			RECT rc;
+			GetClientRect(hwnd, &rc);
+			UiChrome_Paint(hwnd, hdc, rc.right, rc.bottom);
+			EndPaint(hwnd, &ps);
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_ERASEBKGND:
+		if (UiChrome_IsEnabled()) {
+			RECT rc;
+			GetClientRect(hwnd, &rc);
+			HBRUSH hbr = CreateSolidBrush(UiTheme_Colors().window);
+			FillRect(reinterpret_cast<HDC>(wParam), &rc, hbr);
+			DeleteObject(hbr);
+			return 1;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_MOUSEMOVE:
+		if (UiChrome_IsEnabled()) {
+			UiChrome_MouseMove(hwnd, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_MOUSELEAVE:
+		if (UiChrome_IsEnabled()) {
+			UiChrome_MouseLeave(hwnd);
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_NCMOUSEMOVE:
+		if (UiChrome_IsEnabled()) {
+			POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+			ScreenToClient(hwnd, &pt);
+			UiChrome_MouseMove(hwnd, pt.x, pt.y);
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_NCMOUSELEAVE:
+		if (UiChrome_IsEnabled()) {
+			UiChrome_MouseLeave(hwnd);
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_LBUTTONDOWN:
+		if (UiChrome_IsEnabled() && UiChrome_LButtonDown(hwnd, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) {
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_NCLBUTTONDOWN:
+		if (UiChrome_IsEnabled() && UiChrome_NcButton(hwnd, wParam)) {
+			return 0;
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
+	case WM_NCLBUTTONDBLCLK:
+		if (UiChrome_IsEnabled()) {
+			if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+				return 0;	// the first click already acted on the button
+			}
+			if (wParam == HTCAPTION) {
+				// toggle maximize/restore explicitly instead of relying on DefWindowProc
+				ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+				return 0;
+			}
+		}
+		return DefWindowProc(hwnd, umsg, wParam, lParam);
+
 	case WM_MOVE:
 	case WM_MOUSEACTIVATE:
-	case WM_NCHITTEST:
-	case WM_NCCALCSIZE:
-	case WM_PAINT:
-	case WM_ERASEBKGND:
-	case WM_NCMOUSEMOVE:
-	case WM_NCLBUTTONDOWN:
 	case WM_WINDOWPOSCHANGING:
 		return DefWindowProc(hwnd, umsg, wParam, lParam);
 
@@ -1242,6 +1327,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 			ImagePreviewDestroy();
 			MarkdownPreviewDestroy();
 			WelcomeViewDestroy();
+
+			// command palette popup
+			CommandPaletteDestroy();
 
 			// stop the AI agent worker and unload hax_core.dll
 			AgentPanelDestroy();
@@ -1511,9 +1599,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 		MsgInitMenu(hwnd, wParam, lParam);
 		break;
 
+	case WM_INITMENUPOPUP:
+		MsgInitMenu(hwnd, lParam, 0);
+		break;
+
 	case WM_ENTERMENULOOP:
 	case WM_EXITMENULOOP:
-		if (wParam == FALSE && !bShowMenu) { // main menu
+		if (!UiChrome_IsEnabled() && wParam == FALSE && !bShowMenu) { // main menu
 			const bool enter = umsg == WM_ENTERMENULOOP;
 			// printf("enter %d: menu: %p\n", enter, GetMenu(hwnd));
 			SetMenu(hwnd, enter ? hmenuMain : nullptr);
@@ -2085,6 +2177,17 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	// File MRU
 	const int flags = MRUFlags_FilePath | (static_cast<int>(flagRelativeFileMRU) * MRUFlags_RelativePath) | (static_cast<int>(flagPortableMyDocs) * MRUFlags_PortableMyDocs);
 	mruFile.Init(MRU_KEY_RECENT_FILES, iMaxRecentFiles, flags, false);
+
+	// Activate the custom title bar only after the edit control and docked
+	// panels exist: forcing a frame recalculation sends WM_SIZE/WINDOWPOSCHANGED
+	// synchronously.
+	UiChrome_Init(hwnd, hmenuMain);
+	if (UiChrome_IsEnabled()) {
+		// The custom title bar replaces the native menu bar; the menu is
+		// still reachable from the app menu button (and View > Show Menu).
+		SetMenu(hwnd, nullptr);
+		bShowMenu = false;
+	}
 	return 0;
 }
 
@@ -2285,6 +2388,7 @@ void MsgDPIChanged(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	SciCall_EnsureVisible(iDocTopLine);
 	UpdateToolbar();
 	UpdateStatusbar();
+	UiTheme_Refresh(hwnd);
 }
 
 //=============================================================================
@@ -2316,6 +2420,8 @@ void MsgThemeChanged(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	DarkMode_RefreshControls(hwnd);
 	TerminalRefreshTheme();
 	AgentPanelRefreshTheme();
+	UiTheme_Refresh(hwnd);
+	UiChrome_RefreshTheme(hwnd);
 
 	RECT rc;
 	GetClientRect(hwnd, &rc);
@@ -2340,6 +2446,16 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 
 	int cx = LOWORD(lParam);
 	int cy = HIWORD(lParam);
+
+	// custom title bar (tab bar lives inside it)
+	if (UiChrome_TitleBarHeight() > 0) {
+		UiChrome_Layout(hwnd, cx);
+		y += UiChrome_TitleBarHeight();
+		cy -= UiChrome_TitleBarHeight();
+		if (cy < 0) {
+			cy = 0;
+		}
+	}
 
 	if (bShowToolbar) {
 		/*
@@ -4130,6 +4246,10 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		Style_ConfigDlg(hwnd);
 		break;
 
+	case IDM_VIEW_UI_THEME:
+		UiThemeConfigDlg(hwnd);
+		break;
+
 	case IDM_VIEW_USEDEFAULT_CODESTYLE:
 		Style_ToggleUseDefaultCodeStyle();
 		break;
@@ -4463,6 +4583,14 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	case IDM_FILE_QUICKOPEN:
 		QuickOpenShow(hwnd);
+		break;
+
+	case IDM_VIEW_COMMAND_PALETTE:
+		CommandPaletteShow(hwnd, hmenuMain, false);
+		break;
+
+	case IDM_VIEW_COMMAND_PALETTE_CMD:
+		CommandPaletteShow(hwnd, hmenuMain, true);
 		break;
 
 	case IDM_FILE_SEARCH:

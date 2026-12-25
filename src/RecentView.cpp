@@ -19,6 +19,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "Workspace.h"
 #include "Panel.h"
 #include "Terminal.h"
@@ -185,30 +186,18 @@ struct Palette {
 };
 
 Palette GetPal() noexcept {
+	const UiColors &c = UiTheme_Colors();
 	Palette p = {};
-	if (DarkMode_IsActive() != 0) {
-		p.bg = RGB(30, 30, 32);
-		p.card = RGB(42, 42, 46);
-		p.cardBorder = RGB(64, 64, 70);
-		p.hover = RGB(52, 52, 58);
-		p.text = RGB(222, 222, 226);
-		p.muted = RGB(145, 145, 152);
-		p.accent = RGB(46, 125, 200);
-		p.accentText = RGB(255, 255, 255);
-		p.badgeBg = RGB(52, 78, 110);
-		p.badgeText = RGB(200, 224, 250);
-	} else {
-		p.bg = RGB(250, 250, 250);
-		p.card = RGB(255, 255, 255);
-		p.cardBorder = RGB(216, 216, 220);
-		p.hover = RGB(232, 240, 250);
-		p.text = RGB(30, 30, 32);
-		p.muted = RGB(112, 112, 118);
-		p.accent = RGB(0, 122, 204);
-		p.accentText = RGB(255, 255, 255);
-		p.badgeBg = RGB(214, 231, 248);
-		p.badgeText = RGB(18, 62, 108);
-	}
+	p.bg = c.surface;
+	p.card = c.elevated;
+	p.cardBorder = c.border;
+	p.hover = c.hover;
+	p.text = c.text;
+	p.muted = c.textMuted;
+	p.accent = c.accent;
+	p.accentText = c.accentFg;
+	p.badgeBg = UiTheme_Blend(c.surface, c.accent, 24);
+	p.badgeText = c.accent;
 	return p;
 }
 

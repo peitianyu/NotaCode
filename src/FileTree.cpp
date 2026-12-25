@@ -25,6 +25,8 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
+#include "UiDraw.h"
 #include "NotaCode.h"
 #include "Panel.h"
 #include "Workspace.h"
@@ -43,6 +45,7 @@ static HWND hwndTreeHost;		// container window (child of sidebar slot)
 static HWND hwndTree;			// SysTreeView32
 static WNDPROC g_treeOldProc;
 static HIMAGELIST himlTree;
+static HIMAGELIST g_treeBlankImages;	// blank spacer list: reserves the icon column for every row
 static std::vector<WCHAR*> g_treePaths;
 static std::vector<std::wstring> g_treeSel;
 static std::wstring g_treeAnchor;
@@ -58,6 +61,14 @@ static HTREEITEM g_treeDragDropTarget = nullptr;
 static std::vector<std::wstring> g_treeDragPaths;
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
+
+// The workspace root name is already shown in the title bar, so the tree shows the
+// root's children directly at the top level. TVI_ROOT is used as a sentinel parent
+// meaning "children of the workspace root" in the helpers below.
+static HTREEITEM TreeFirstChild(HTREEITEM hParent) noexcept {
+	if (hwndTree == nullptr) return nullptr;
+	return (hParent == TVI_ROOT) ? TreeView_GetRoot(hwndTree) : TreeView_GetChild(hwndTree, hParent);
+}
 
 static LPARAM TreeDupPath(LPCWSTR psz) {
 	const int len = lstrlen(psz);
@@ -121,6 +132,15 @@ static bool TreeResolvePath(LPCWSTR pszPath, std::wstring &out) noexcept {
 }
 
 // directory test that follows WSL symlinks (PathIsDirectoryW returns false for them)
+static int TreeIconWidth() noexcept {
+	int w = 16, h = 16;
+	if (himlTree != nullptr) {
+		ImageList_GetIconSize(himlTree, &w, &h);
+	}
+	if (w <= 0) w = 16;
+	return w;
+}
+
 static bool TreeIsDir(LPCWSTR pszPath, std::wstring *pResolved = nullptr) noexcept {
 	std::wstring resolved;
 	TreeResolvePath(pszPath, resolved);
@@ -176,7 +196,7 @@ static void TreeEnumerateDir(LPCWSTR pszDir, std::vector<TreeEntry> &dirs, std::
 
 static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 	// drop existing children first (refresh)
-	HTREEITEM hChild = TreeView_GetChild(hwndTree, hItem);
+	HTREEITEM hChild = TreeFirstChild(hItem);
 	while (hChild != nullptr) {
 		HTREEITEM hNext = TreeView_GetNextSibling(hwndTree, hChild);
 		TreeView_DeleteItem(hwndTree, hChild);
@@ -201,12 +221,17 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		tvi.hParent = hItem;
 		tvi.hInsertAfter = TVI_LAST;
 
+		// Every row uses a blank spacer image so the tree reserves the icon
+		// column and folder labels line up with file labels. Folder chevrons and
+		// file icons are painted in NM_CUSTOMDRAW POSTPAINT.
 		WCHAR text[MAX_PATH];
 		lstrcpynW(text, e.name.c_str(), COUNTOF(text));
 
-		tvi.item.mask = TVIF_TEXT | TVIF_PARAM;
+		tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
 		tvi.item.pszText = text;
 		tvi.item.lParam = TreeDupPath(full.c_str());
+		tvi.item.iImage = 0;
+		tvi.item.iSelectedImage = 0;
 		if (e.bDir) {
 			tvi.item.mask |= TVIF_CHILDREN;
 			std::wstring childDir;
@@ -223,13 +248,15 @@ static void TreePopulate(HTREEITEM hItem, LPCWSTR pszDir) {
 		insertOne(e);
 	}
 
-	// keep the expand button in sync (an empty folder has no children)
-	TVITEMW parentItem;
-	memset(&parentItem, 0, sizeof(parentItem));
-	parentItem.mask = TVIF_CHILDREN;
-	parentItem.hItem = hItem;
-	parentItem.cChildren = (dirs.empty() && files.empty()) ? 0 : 1;
-	TreeView_SetItem(hwndTree, &parentItem);
+	if (hItem != TVI_ROOT) {
+		// keep the expand button in sync (an empty folder has no children)
+		TVITEMW parentItem;
+		memset(&parentItem, 0, sizeof(parentItem));
+		parentItem.mask = TVIF_CHILDREN;
+		parentItem.hItem = hItem;
+		parentItem.cChildren = (dirs.empty() && files.empty()) ? 0 : 1;
+		TreeView_SetItem(hwndTree, &parentItem);
+	}
 }
 
 void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
@@ -243,28 +270,8 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 		return;
 	}
 
-	TVINSERTSTRUCTW tvi;
-	memset(&tvi, 0, sizeof(tvi));
-	tvi.hParent = TVI_ROOT;
-	tvi.hInsertAfter = TVI_LAST;
-
-	WCHAR text[MAX_PATH];
-	const WCHAR *pszName = PathFindFileNameW(lpszFolder);
-	if (pszName != nullptr && *pszName != L'\0') {
-		lstrcpynW(text, pszName, COUNTOF(text));
-	} else {
-		lstrcpynW(text, lpszFolder, COUNTOF(text));
-	}
-
-	tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
-	tvi.item.pszText = text;
-	tvi.item.lParam = TreeDupPath(lpszFolder);
-	tvi.item.cChildren = 1;
-
-	HTREEITEM hRoot = TreeView_InsertItem(hwndTree, &tvi);
-	if (hRoot != nullptr) {
-		TreeView_Expand(hwndTree, hRoot, TVE_EXPAND);
-	}
+	// No workspace-root row: its children are inserted at the top level.
+	TreePopulate(TVI_ROOT, lpszFolder);
 	TreeStartWatcher(lpszFolder);
 }
 
@@ -476,11 +483,18 @@ static bool TreeIsValidName(LPCWSTR lpszName) noexcept {
 }
 
 static void TreeRefreshDir(HTREEITEM hDirItem, bool bExpand) noexcept {
-	if (hDirItem == nullptr || hwndTree == nullptr) return;
+	if (hwndTree == nullptr) return;
 	WCHAR path[MAX_PATH];
+	if (hDirItem == TVI_ROOT) {
+		LPCWSTR ws = WorkspaceGetFolder();
+		if (ws == nullptr || *ws == L'\0') return;
+		TreePopulate(TVI_ROOT, ws);
+		return;
+	}
+	if (hDirItem == nullptr) return;
 	if (!TreeGetItemPath(hDirItem, path, COUNTOF(path))) return;
 	const bool bWasPopulated = (TreeView_GetChild(hwndTree, hDirItem) != nullptr);
-	if (bWasPopulated || bExpand || hDirItem == TreeView_GetRoot(hwndTree)) {
+	if (bWasPopulated || bExpand) {
 		TreePopulate(hDirItem, path);
 		if (bExpand) {
 			TreeView_Expand(hwndTree, hDirItem, TVE_EXPAND);
@@ -496,7 +510,7 @@ static void TreeRefreshDir(HTREEITEM hDirItem, bool bExpand) noexcept {
 }
 
 static void TreeCollectExpanded(HTREEITEM hItem, std::vector<std::wstring> &expanded) noexcept {
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		TVITEMW it;
 		memset(&it, 0, sizeof(it));
 		it.mask = TVIF_PARAM | TVIF_STATE;
@@ -517,7 +531,7 @@ static bool TreePathInList(const std::vector<std::wstring> &paths, LPCWSTR path)
 }
 
 static void TreeRestoreExpanded(HTREEITEM hParent, const std::vector<std::wstring> &expanded) noexcept {
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		WCHAR path[MAX_PATH];
 		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
 		if (TreePathInList(expanded, path) && TreeIsDir(path)) {
@@ -529,7 +543,7 @@ static void TreeRestoreExpanded(HTREEITEM hParent, const std::vector<std::wstrin
 }
 
 static HTREEITEM TreeFindItemByPath(HTREEITEM hParent, LPCWSTR lpszPath) noexcept {
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		WCHAR path[MAX_PATH];
 		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
 		if (_wcsicmp(path, lpszPath) == 0) return h;
@@ -551,7 +565,7 @@ static bool TreeDirChildrenMatchDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
 	std::wstring realDir;
 	TreeResolvePath(pszDir, realDir);
 	size_t index = 0;
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		if (index >= expected.size()) return false;
 		WCHAR path[MAX_PATH];
 		if (!TreeGetItemPath(h, path, COUNTOF(path))) return false;
@@ -566,7 +580,7 @@ static bool TreeDirChildrenMatchDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
 
 static bool TreeVisibleStructureMatchesDisk(HTREEITEM hItem, LPCWSTR pszDir) noexcept {
 	if (!TreeDirChildrenMatchDisk(hItem, pszDir)) return false;
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		TVITEMW it;
 		memset(&it, 0, sizeof(it));
 		it.mask = TVIF_PARAM | TVIF_STATE;
@@ -583,14 +597,13 @@ static bool TreeVisibleStructureMatchesDisk(HTREEITEM hItem, LPCWSTR pszDir) noe
 
 static void TreeRefreshFromDisk() noexcept {
 	if (hwndTree == nullptr) return;
-	HTREEITEM root = TreeView_GetRoot(hwndTree);
-	if (root == nullptr) return;
-	WCHAR rootPath[MAX_PATH];
-	if (!TreeGetItemPath(root, rootPath, COUNTOF(rootPath))) return;
-	if (TreeVisibleStructureMatchesDisk(root, rootPath)) return;
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws == nullptr || *ws == L'\0') return;
+	const std::wstring rootPath = ws;
+	if (TreeVisibleStructureMatchesDisk(TVI_ROOT, rootPath.c_str())) return;
 
 	std::vector<std::wstring> expanded;
-	TreeCollectExpanded(root, expanded);
+	TreeCollectExpanded(TVI_ROOT, expanded);
 	std::wstring selected;
 	HTREEITEM sel = TreeView_GetSelection(hwndTree);
 	if (sel != nullptr) {
@@ -599,16 +612,15 @@ static void TreeRefreshFromDisk() noexcept {
 	}
 
 	const size_t oldCount = g_treePaths.size();
-	TreePopulate(root, rootPath);
-	TreeView_Expand(hwndTree, root, TVE_EXPAND);
-	if (oldCount > 1) {
-		for (size_t i = 1; i < oldCount; ++i) delete[] g_treePaths[i];
-		g_treePaths.erase(g_treePaths.begin() + 1, g_treePaths.begin() + static_cast<ptrdiff_t>(oldCount));
+	TreePopulate(TVI_ROOT, rootPath.c_str());
+	if (oldCount > 0) {
+		for (size_t i = 0; i < oldCount; ++i) delete[] g_treePaths[i];
+		g_treePaths.erase(g_treePaths.begin(), g_treePaths.begin() + static_cast<ptrdiff_t>(oldCount));
 	}
-	TreeRestoreExpanded(root, expanded);
+	TreeRestoreExpanded(TVI_ROOT, expanded);
 	TreeApplySelectionVisuals();
 	if (!selected.empty()) {
-		HTREEITEM h = TreeFindItemByPath(root, selected.c_str());
+		HTREEITEM h = TreeFindItemByPath(TVI_ROOT, selected.c_str());
 		if (h != nullptr) {
 			TreeView_SelectItem(hwndTree, h);
 			TreeView_EnsureVisible(hwndTree, h);
@@ -678,7 +690,7 @@ static void TreeStartWatcher(LPCWSTR root) noexcept {
 }
 static void TreeSelectPath(HTREEITEM hDirItem, LPCWSTR lpszFullPath) noexcept {
 	if (hDirItem == nullptr || hwndTree == nullptr) return;
-	for (HTREEITEM h = TreeView_GetChild(hwndTree, hDirItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+	for (HTREEITEM h = TreeFirstChild(hDirItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		WCHAR path[MAX_PATH];
 		if (TreeGetItemPath(h, path, COUNTOF(path)) && _wcsicmp(path, lpszFullPath) == 0) {
 			TreeView_SelectItem(hwndTree, h);
@@ -690,11 +702,11 @@ static void TreeSelectPath(HTREEITEM hDirItem, LPCWSTR lpszFullPath) noexcept {
 
 static HTREEITEM TreeParentDirItem(HTREEITEM hItem) noexcept {
 	if (hwndTree == nullptr) return nullptr;
-	if (hItem == nullptr || hItem == TreeView_GetRoot(hwndTree)) {
-		return TreeView_GetRoot(hwndTree);
+	if (hItem == nullptr || hItem == TVI_ROOT) {
+		return TVI_ROOT;
 	}
 	HTREEITEM hParent = TreeView_GetParent(hwndTree, hItem);
-	return (hParent != nullptr) ? hParent : TreeView_GetRoot(hwndTree);
+	return (hParent != nullptr) ? hParent : TVI_ROOT;
 }
 
 static void TreeCmdNewFile(HTREEITEM hDirItem, LPCWSTR lpszDir) noexcept {
@@ -803,7 +815,9 @@ static void TreeCollectVisiblePaths(HTREEITEM hItem, std::vector<std::wstring> &
 static void TreeApplySelectionVisuals() noexcept {
 	if (hwndTree == nullptr) return;
 	std::vector<HTREEITEM> items;
-	TreeCollectAllItems(TreeView_GetRoot(hwndTree), items);
+	for (HTREEITEM top = TreeView_GetRoot(hwndTree); top != nullptr; top = TreeView_GetNextSibling(hwndTree, top)) {
+		TreeCollectAllItems(top, items);
+	}
 	for (HTREEITEM h : items) {
 		std::wstring path;
 		const bool selected = TreeItemPath(h, path) && TreePathSelected(path);
@@ -828,7 +842,9 @@ static void TreeHandleLeftClick() noexcept {
 	const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
 	if (shift && !g_treeAnchor.empty()) {
 		std::vector<std::wstring> visible;
-		TreeCollectVisiblePaths(TreeView_GetRoot(hwndTree), visible);
+		for (HTREEITEM top = TreeView_GetRoot(hwndTree); top != nullptr; top = TreeView_GetNextSibling(hwndTree, top)) {
+			TreeCollectVisiblePaths(top, visible);
+		}
 		int a = -1, b = -1;
 		for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
 			if (_wcsicmp(visible[static_cast<size_t>(i)].c_str(), g_treeAnchor.c_str()) == 0) a = i;
@@ -881,7 +897,9 @@ static void TreeSyncSelectionFromControl() noexcept {
 static void TreeSelectAllVisible() noexcept {
 	if (hwndTree == nullptr) return;
 	std::vector<std::wstring> visible;
-	TreeCollectVisiblePaths(TreeView_GetRoot(hwndTree), visible);
+	for (HTREEITEM top = TreeView_GetRoot(hwndTree); top != nullptr; top = TreeView_GetNextSibling(hwndTree, top)) {
+		TreeCollectVisiblePaths(top, visible);
+	}
 	LPCWSTR root = WorkspaceGetFolder();
 	g_treeSel.clear();
 	for (const std::wstring &p : visible) {
@@ -1004,7 +1022,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	if (hItem == nullptr) {
 		// empty area: act on the workspace root
 		lstrcpynW(path, WorkspaceGetFolder(), COUNTOF(path));
-		hItem = TreeView_GetRoot(hwndTree);
+		hItem = TVI_ROOT;
 	} else {
 		TreeGetItemPath(hItem, path, COUNTOF(path));
 	}
@@ -1012,7 +1030,7 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	std::wstring resolvedPath;
 	const bool bIsDir = TreeIsDir(path, &resolvedPath);
 	const bool bIsLink = resolvedPath != path;
-	const bool bRoot = (hItem != nullptr && hItem == TreeView_GetRoot(hwndTree));
+	const bool bRoot = (hItem == TVI_ROOT);
 	HTREEITEM hDirItem = bIsDir ? hItem : TreeParentDirItem(hItem);
 	WCHAR dirPath[MAX_PATH];
 	if (bIsDir) {
@@ -1135,7 +1153,7 @@ static void TreeApplyFont() noexcept {
 		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 	if (g_treeFont != nullptr) {
 		SendMessageW(hwndTree, WM_SETFONT, reinterpret_cast<WPARAM>(g_treeFont), TRUE);
-		SendMessageW(hwndTree, TVM_SETITEMHEIGHT, static_cast<WPARAM>(-1), 0);
+		SendMessageW(hwndTree, TVM_SETITEMHEIGHT, static_cast<WPARAM>(UiTheme_Metric(UiMetric_TreeRowHeight)), 0);
 		InvalidateRect(hwndTree, nullptr, TRUE);
 	}
 }
@@ -1155,24 +1173,29 @@ static std::wstring TreeNormalizeDir(const std::wstring &path) noexcept {
 
 static HTREEITEM TreeDropTargetFromPoint(POINT pt) noexcept {
 	if (hwndTree == nullptr) return nullptr;
-	HTREEITEM root = TreeView_GetRoot(hwndTree);
 	TVHITTESTINFO ht;
 	memset(&ht, 0, sizeof(ht));
 	ht.pt = pt;
 	HTREEITEM h = TreeView_HitTest(hwndTree, &ht);
-	if (h == nullptr) return root;
+	if (h == nullptr) return TVI_ROOT;
 	std::wstring path;
-	if (!TreeItemPath(h, path)) return root;
+	if (!TreeItemPath(h, path)) return TVI_ROOT;
 	std::wstring resolved;
 	if (TreeIsDir(path.c_str(), &resolved)) return h;
 	HTREEITEM parent = TreeView_GetParent(hwndTree, h);
-	return (parent != nullptr) ? parent : root;
+	return (parent != nullptr) ? parent : TVI_ROOT;
 }
 
 static bool TreeDropTargetDir(HTREEITEM hItem, std::wstring &dir, std::wstring &itemPath) noexcept {
 	if (hItem == nullptr) return false;
 	std::wstring path;
-	if (!TreeItemPath(hItem, path)) return false;
+	if (hItem == TVI_ROOT) {
+		LPCWSTR ws = WorkspaceGetFolder();
+		if (ws == nullptr || *ws == L'\0') return false;
+		path = ws;
+	} else if (!TreeItemPath(hItem, path)) {
+		return false;
+	}
 	std::wstring resolved;
 	if (!TreeIsDir(path.c_str(), &resolved)) return false;
 	dir = resolved.empty() ? path : resolved;
@@ -1245,17 +1268,12 @@ static bool TreePerformTransfer(std::vector<std::wstring> sources, LPCWSTR pszDe
 static void TreeRefreshAfterTransfer(LPCWSTR targetItemPath) noexcept {
 	if (hwndTree == nullptr) return;
 	TreeRefreshFromDisk();
-	HTREEITEM root = TreeView_GetRoot(hwndTree);
-	if (root == nullptr) return;
-	HTREEITEM hTarget = nullptr;
-	if (targetItemPath != nullptr && *targetItemPath != L'\0') {
-		WCHAR rootPath[MAX_PATH];
-		if (TreeGetItemPath(root, rootPath, COUNTOF(rootPath)) && _wcsicmp(rootPath, targetItemPath) == 0) {
-			hTarget = root;
-		} else {
-			hTarget = TreeFindItemByPath(root, targetItemPath);
-		}
+	if (targetItemPath == nullptr || *targetItemPath == L'\0') return;
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws != nullptr && _wcsicmp(ws, targetItemPath) == 0) {
+		return;	// dropped on the workspace root: top level was already refreshed
 	}
+	HTREEITEM hTarget = TreeFindItemByPath(TVI_ROOT, targetItemPath);
 	if (hTarget != nullptr) {
 		TreeRefreshDir(hTarget, true);
 		TreeView_EnsureVisible(hwndTree, hTarget);
@@ -1275,8 +1293,6 @@ static void TreeCancelInternalDrag() noexcept {
 
 static bool TreeStartInternalDrag(HTREEITEM hItem) noexcept {
 	if (hwndTree == nullptr || hItem == nullptr) return false;
-	HTREEITEM root = TreeView_GetRoot(hwndTree);
-	if (hItem == root) return false;
 	std::wstring path;
 	if (!TreeItemPath(hItem, path)) return false;
 	g_treeDragPaths.clear();
@@ -1341,7 +1357,7 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 			HTREEITEM hTarget = TreeDropTargetFromPoint(pt);
 			if (hTarget != g_treeDragDropTarget) {
 				g_treeDragDropTarget = hTarget;
-				TreeView_SelectDropTarget(hwnd, hTarget);
+				TreeView_SelectDropTarget(hwnd, hTarget == TVI_ROOT ? nullptr : hTarget);
 			}
 			return 0;
 		}
@@ -1385,6 +1401,35 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 		}
 		return 0;
 	}
+	if (umsg == WM_LBUTTONDOWN) {
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		TVHITTESTINFO ht;
+		memset(&ht, 0, sizeof(ht));
+		ht.pt = pt;
+		HTREEITEM hHit = TreeView_HitTest(hwnd, &ht);
+		std::wstring hitPath;
+		if (hHit != nullptr && TreeItemPath(hHit, hitPath) && TreeIsDir(hitPath.c_str())) {
+			RECT rc;
+			if (TreeView_GetItemRect(hwnd, hHit, &rc, TRUE)) {
+				const int iconW = TreeIconWidth();
+				const int gap = NcScale(4);
+				const int slack = NcScale(2);
+				const int left = static_cast<int>(rc.left) - gap - iconW - slack;
+				const int right = static_cast<int>(rc.left) - gap + slack;
+				if (pt.x >= left && pt.x <= right && pt.y >= rc.top - slack && pt.y <= rc.bottom + slack) {
+					TVITEMW it;
+					memset(&it, 0, sizeof(it));
+					it.mask = TVIF_CHILDREN;
+					it.hItem = hHit;
+					if (TreeView_GetItem(hwnd, &it) && it.cChildren != 0) {
+						const UINT state = TreeView_GetItemState(hwnd, hHit, TVIS_EXPANDED);
+						TreeView_Expand(hwnd, hHit, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
+						return 0;
+					}
+				}
+			}
+		}
+	}
 	if (umsg == WM_KEYDOWN) {
 		if (wParam == VK_DELETE) {
 			TreeDeleteSelected();
@@ -1420,6 +1465,15 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 }
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == UiTheme_Message()) {
+		if (hwndTree != nullptr) {
+			TreeView_SetBkColor(hwndTree, UiTheme_Colors().surface);
+			TreeView_SetTextColor(hwndTree, UiTheme_Colors().text);
+			InvalidateRect(hwndTree, nullptr, TRUE);
+		}
+		InvalidateRect(hwnd, nullptr, TRUE);
+		return 0;
+	}
 	switch (umsg) {
 	case WM_SIZE:
 		if (hwndTree != nullptr) {
@@ -1432,7 +1486,7 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 	case WM_ERASEBKGND: {
 		RECT rc;
 		GetClientRect(hwnd, &rc);
-		const COLORREF bg = DarkMode_IsActive() ? RGB(30, 30, 30) : GetSysColor(COLOR_WINDOW);
+		const COLORREF bg = UiTheme_Colors().surface;
 		const HBRUSH br = CreateSolidBrush(bg);
 		FillRect(reinterpret_cast<HDC>(wParam), &rc, br);
 		DeleteObject(br);
@@ -1452,6 +1506,10 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 
 	case WM_DESTROY:
 		TreeStopWatcher();
+		if (g_treeBlankImages != nullptr) {
+			ImageList_Destroy(g_treeBlankImages);
+			g_treeBlankImages = nullptr;
+		}
 		if (g_treeFont != nullptr) {
 			DeleteObject(g_treeFont);
 			g_treeFont = nullptr;
@@ -1468,20 +1526,75 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 					return CDRF_NOTIFYITEMDRAW;
 				}
 				if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-					return CDRF_NOTIFYPOSTPAINT;
+					const UiColors &colors = UiTheme_Colors();
+					const bool selected = (cd->nmcd.uItemState & (CDIS_SELECTED | CDIS_FOCUS)) != 0;
+					// Suppress the default selection/focus overlay (grey fill + bright
+					// accent focus frame in dark mode) and use the token colors instead.
+					cd->nmcd.uItemState &= ~(CDIS_SELECTED | CDIS_FOCUS);
+					cd->clrText = colors.text;
+					cd->clrTextBk = selected
+						? UiTheme_Blend(colors.surface, colors.accent, 24)
+						: colors.surface;
+					return CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT;
 				}
 				if (cd->nmcd.dwDrawStage == (CDDS_ITEM | CDDS_POSTPAINT)) {
+					// The icon column shows only a chevron for folders and the shell icon
+					// for files. Paint it on a small buffer filled with the row background
+					// so the blank spacer image underneath never shows and the GDI+
+					// anti-aliased chevron blends against the real background color.
 					HTREEITEM hItem = reinterpret_cast<HTREEITEM>(cd->nmcd.dwItemSpec);
 					std::wstring path;
-					if (himlTree != nullptr && hItem != nullptr && TreeItemPath(hItem, path) && !TreeIsDir(path.c_str())) {
+					if (hItem != nullptr && TreeItemPath(hItem, path)) {
 						RECT rc;
 						if (TreeView_GetItemRect(hwndTree, hItem, &rc, TRUE)) {
-							int iconW = 16, iconH = 16;
-							ImageList_GetIconSize(himlTree, &iconW, &iconH);
-							const int x = std::max(0, static_cast<int>(rc.left) - iconW);
-							const int y = rc.top + ((rc.bottom - rc.top) - iconH) / 2;
-							ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
-								cd->nmcd.hdc, x, y, ILD_TRANSPARENT);
+							const int iconW = TreeIconWidth();
+							const int gap = NcScale(4);
+							RECT slot;
+							slot.right = static_cast<LONG>(rc.left) - gap;
+							slot.left = slot.right - iconW;
+							if (slot.left < 0) {
+								slot.left = 0;
+								slot.right = iconW;
+							}
+							const int cy = static_cast<int>(rc.top + rc.bottom) / 2;
+							slot.top = cy - iconW / 2;
+							slot.bottom = slot.top + iconW;
+
+							const UiColors &colors = UiTheme_Colors();
+							const UINT selState = TreeView_GetItemState(hwndTree, hItem, TVIS_SELECTED);
+							const bool selected = (selState & TVIS_SELECTED) != 0;
+							const COLORREF bg = selected ? UiTheme_Blend(colors.surface, colors.accent, 24) : colors.surface;
+							const bool isDir = TreeIsDir(path.c_str());
+							bool hasChildren = false;
+							bool expanded = false;
+							if (isDir) {
+								TVITEMW it;
+								memset(&it, 0, sizeof(it));
+								it.mask = TVIF_CHILDREN | TVIF_STATE;
+								it.stateMask = TVIS_EXPANDED;
+								it.hItem = hItem;
+								if (TreeView_GetItem(hwndTree, &it)) {
+									hasChildren = it.cChildren != 0;
+									expanded = (it.state & TVIS_EXPANDED) != 0;
+								}
+							}
+
+							UiDraw::Surface surf;
+							if (UiDraw::Begin(cd->nmcd.hdc, slot, bg, &surf)) {
+								const RECT local = { 0, 0, iconW, iconW };
+								if (isDir) {
+									if (hasChildren) {
+										const COLORREF ink = selected ? colors.text : colors.textMuted;
+										UiDraw::DrawIcon(surf.dc,
+											expanded ? UiDraw::Icon_ChevronDown : UiDraw::Icon_ChevronRight,
+											local, ink);
+									}
+								} else if (himlTree != nullptr) {
+									ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
+										surf.dc, 0, 0, ILD_TRANSPARENT);
+								}
+								UiDraw::End(&surf);
+							}
 						}
 					}
 					return CDRF_DODEFAULT;
@@ -1568,7 +1681,7 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 	}
 
 	hwndTree = CreateWindowExW(0, WC_TREEVIEWW, nullptr,
-		WS_CHILD | WS_VISIBLE | TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT,
+		WS_CHILD | WS_VISIBLE | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT,
 		0, 0, 0, 0, hwndTreeHost, nullptr, GetModuleHandleW(nullptr), nullptr);
 	if (hwndTree != nullptr) {
 		g_treeOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndTree, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreeSubclassProc)));
@@ -1576,16 +1689,51 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 		TreeApplyFont();
 	}
 
-	if (DarkMode_IsActive()) {
-		TreeView_SetBkColor(hwndTree, RGB(37, 37, 38));
-		TreeView_SetTextColor(hwndTree, RGB(220, 220, 220));
-	}
 	DarkMode_InitTreeView(hwndTree);
+	TreeView_SetBkColor(hwndTree, UiTheme_Colors().surface);
+	TreeView_SetTextColor(hwndTree, UiTheme_Colors().text);
 
 	SHFILEINFOW sfi;
 	memset(&sfi, 0, sizeof(sfi));
 	himlTree = reinterpret_cast<HIMAGELIST>(SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON));
 
+	// Attach a fully masked (transparent) spacer image list of the shell icon size
+	// so the tree reserves the icon column for both folders and files (labels
+	// aligned) without drawing anything; icons/chevrons are painted in POSTPAINT.
+	if (hwndTree != nullptr) {
+		const int iw = TreeIconWidth();
+		g_treeBlankImages = ImageList_Create(iw, iw, ILC_COLOR24 | ILC_MASK, 1, 1);
+		if (g_treeBlankImages != nullptr) {
+			HBITMAP mask = CreateBitmap(iw, iw, 1, 1, nullptr);
+			if (mask != nullptr) {
+				HDC mem = CreateCompatibleDC(nullptr);
+				if (mem != nullptr) {
+					const HGDIOBJ old = SelectObject(mem, mask);
+					const RECT r = { 0, 0, iw, iw };
+					FillRect(mem, &r, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+					SelectObject(mem, old);
+					DeleteDC(mem);
+				}
+			}
+			BITMAPINFO bi;
+			memset(&bi, 0, sizeof(bi));
+			bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			bi.bmiHeader.biWidth = iw;
+			bi.bmiHeader.biHeight = -iw;
+			bi.bmiHeader.biPlanes = 1;
+			bi.bmiHeader.biBitCount = 24;
+			bi.bmiHeader.biCompression = BI_RGB;
+			void *bits = nullptr;
+			HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+			if (bmp != nullptr) {
+				if (bits != nullptr) memset(bits, 0, static_cast<size_t>(iw) * iw * 3);
+				ImageList_Add(g_treeBlankImages, bmp, mask);
+				DeleteObject(bmp);
+			}
+			if (mask != nullptr) DeleteObject(mask);
+			TreeView_SetImageList(hwndTree, g_treeBlankImages, TVSIL_NORMAL);
+		}
+	}
 
 	PanelSetSlotContent(PanelSlot_Sidebar, hwndTreeHost);
 	FileTreeSetRoot(WorkspaceGetFolder());
@@ -1593,10 +1741,8 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 
 void FileTreeNewFileInWorkspace() noexcept {
 	LPCWSTR folder = WorkspaceGetFolder();
-	if (folder == nullptr || *folder == L'\0') return;
-	HTREEITEM root = (hwndTree != nullptr) ? TreeView_GetRoot(hwndTree) : nullptr;
-	if (root != nullptr) TreeView_SelectItem(hwndTree, root);
-	TreeCmdNewFile(root, folder);
+	if (folder == nullptr || *folder == L'\0' || hwndTree == nullptr) return;
+	TreeCmdNewFile(TVI_ROOT, folder);
 }
 
 void FileTreeFocus() noexcept {

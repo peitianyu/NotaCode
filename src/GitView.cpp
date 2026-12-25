@@ -28,6 +28,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "Workspace.h"
 #include "GitView.h"
 
@@ -328,55 +329,27 @@ struct Palette {
 };
 
 Palette GetPalette() noexcept {
-	const bool dark = DarkMode_IsActive() != 0;
+	const UiColors &c = UiTheme_Colors();
+	const UiGitColors &g = UiTheme_GitColors();
 	Palette p = {};
-	if (dark) {
-		p.bg = RGB(30, 30, 32);
-		p.panel = RGB(37, 37, 40);
-		p.head = RGB(43, 43, 47);
-		p.border = RGB(62, 62, 66);
-		p.text = RGB(220, 220, 224);
-		p.muted = RGB(145, 145, 152);
-		p.accent = RGB(64, 140, 220);
-		p.accentText = RGB(255, 255, 255);
-		p.selection = RGB(52, 78, 112);
-		p.hover = RGB(50, 50, 55);
-		p.add = RGB(110, 200, 125);
-		p.del = RGB(235, 110, 110);
-		p.hunk = RGB(110, 160, 225);
-		p.addBg = RGB(34, 58, 40);
-		p.delBg = RGB(66, 38, 40);
-		p.badgeBg = RGB(58, 82, 112);
-		p.badgeText = RGB(205, 228, 255);
-		const COLORREF lanes[10] = {
-			RGB(88, 166, 255), RGB(247, 129, 102), RGB(63, 185, 80), RGB(210, 153, 34), RGB(188, 140, 255),
-			RGB(57, 197, 207), RGB(219, 97, 162), RGB(227, 179, 65), RGB(126, 231, 135), RGB(121, 192, 255),
-		};
-		for (int i = 0; i < 10; ++i) p.lanes[i] = lanes[i];
-	} else {
-		p.bg = RGB(250, 250, 250);
-		p.panel = RGB(243, 243, 245);
-		p.head = RGB(238, 238, 241);
-		p.border = RGB(212, 212, 216);
-		p.text = RGB(30, 30, 32);
-		p.muted = RGB(108, 108, 114);
-		p.accent = RGB(0, 122, 204);
-		p.accentText = RGB(255, 255, 255);
-		p.selection = RGB(204, 228, 250);
-		p.hover = RGB(234, 234, 238);
-		p.add = RGB(22, 130, 60);
-		p.del = RGB(190, 45, 45);
-		p.hunk = RGB(0, 105, 180);
-		p.addBg = RGB(226, 245, 230);
-		p.delBg = RGB(252, 228, 228);
-		p.badgeBg = RGB(214, 231, 248);
-		p.badgeText = RGB(18, 62, 108);
-		const COLORREF lanes[10] = {
-			RGB(9, 105, 218), RGB(207, 34, 46), RGB(26, 127, 55), RGB(154, 103, 0), RGB(130, 80, 223),
-			RGB(27, 124, 131), RGB(191, 57, 137), RGB(149, 56, 0), RGB(17, 99, 41), RGB(5, 80, 174),
-		};
-		for (int i = 0; i < 10; ++i) p.lanes[i] = lanes[i];
-	}
+	p.bg = c.surface;
+	p.panel = c.window;
+	p.head = c.elevated;
+	p.border = c.border;
+	p.text = c.text;
+	p.muted = c.textMuted;
+	p.accent = c.accent;
+	p.accentText = c.accentFg;
+	p.selection = UiTheme_Blend(c.surface, c.accent, 26);
+	p.hover = c.hover;
+	p.add = g.added;
+	p.del = g.deleted;
+	p.hunk = g.header;
+	p.addBg = UiTheme_Blend(c.surface, g.added, 20);
+	p.delBg = UiTheme_Blend(c.surface, g.deleted, 20);
+	p.badgeBg = UiTheme_Blend(c.surface, c.accent, 24);
+	p.badgeText = c.accent;
+	for (int i = 0; i < 10; ++i) p.lanes[i] = g.lane[i % 8];
 	return p;
 }
 

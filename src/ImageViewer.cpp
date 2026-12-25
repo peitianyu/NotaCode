@@ -26,6 +26,7 @@
 #include "Helpers.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "ImageViewer.h"
 
 namespace {
@@ -290,21 +291,14 @@ struct ViewerColors {
 };
 
 ViewerColors ViewerPalette() noexcept {
+	const UiColors &ui = UiTheme_Colors();
 	ViewerColors c;
 	c.closeHotBg = RGB(196, 43, 28);
-	if (DarkMode_IsActive() != 0) {
-		c.bg = RGB(24, 24, 26);
-		c.header = RGB(37, 37, 40);
-		c.border = RGB(62, 62, 66);
-		c.text = RGB(225, 225, 230);
-		c.muted = RGB(150, 150, 158);
-	} else {
-		c.bg = RGB(240, 240, 242);
-		c.header = RGB(250, 250, 250);
-		c.border = RGB(214, 214, 214);
-		c.text = RGB(30, 30, 30);
-		c.muted = RGB(110, 110, 115);
-	}
+	c.bg = ui.surface;
+	c.header = ui.window;
+	c.border = ui.border;
+	c.text = ui.text;
+	c.muted = ui.textMuted;
 	return c;
 }
 

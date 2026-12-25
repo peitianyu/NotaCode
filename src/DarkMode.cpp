@@ -25,6 +25,7 @@ https://github.com/zufuliu/notepad4-test/tree/main/darkmode
 #include "Sci_Position.h"
 #include "Helpers.h"
 #include "DarkMode.h"
+#include "UiTheme.h"
 #include "NotaCode.h"
 #include "Dialogs.h"
 #include "Styles.h"
@@ -840,13 +841,20 @@ void paintStatusBar(HWND hwnd, HDC hdc, RECT &rcClient) noexcept {
 
 	SendMessage(hwnd, SB_GETBORDERS, 0, AsInteger<LPARAM>(&borders));
 
-	const auto oldPen = SelectPen(hdc, GetDarkPen(DarkPen_EdgePen));
 	const auto hFont = GetWindowFont(hwnd);
 	const auto hOldFont = SelectFont(hdc, hFont);
 
+	const UiColors &uiColors = UiTheme_Colors();
 	SetBkMode(hdc, TRANSPARENT);
-	SetTextColor(hdc, DarkColor_TextColor);
-	FillRect(hdc, &rcClient, GetDarkBrush(DarkBrush_BackgroundBrush));
+	SetTextColor(hdc, uiColors.textMuted);
+	HBRUSH hbrBack = CreateSolidBrush(uiColors.window);
+	FillRect(hdc, &rcClient, hbrBack);
+	DeleteObject(hbrBack);
+	// subtle separator between the editor/panels and the status bar
+	RECT rcTop = { rcClient.left, rcClient.top, rcClient.right, rcClient.top + 1 };
+	HBRUSH hbrTop = CreateSolidBrush(uiColors.border);
+	FillRect(hdc, &rcTop, hbrTop);
+	DeleteObject(hbrTop);
 
 	const bool hasSizeGrip = !IsZoomed(hwndMain);
 	const bool isSimple = SendMessage(hwnd, SB_ISSIMPLE, 0, 0) != FALSE;
@@ -880,13 +888,9 @@ void paintStatusBar(HWND hwnd, HDC hdc, RECT &rcClient) noexcept {
 			continue;
 		}
 
-		if (drawEdge && (i < iLastDiv)) {
-			const POINT edges[] = {
-				{ rcPart.right - borders.between, rcPart.top + 1 },
-				{ rcPart.right - borders.between, rcPart.bottom - 3 }
-			};
-			Polyline(hdc, edges, COUNTOF(edges));
-		}
+		(void)drawEdge;
+		(void)iLastDiv;
+		// Zed-style status bar: no per-item divider lines.
 
 		rcPart.left += borders.between;
 		rcPart.right -= borders.vertical;
@@ -917,7 +921,6 @@ void paintStatusBar(HWND hwnd, HDC hdc, RECT &rcClient) noexcept {
 		CloseThemeData(hTheme);
 	}
 
-	SelectPen(hdc, oldPen);
 	SelectFont(hdc, hOldFont);
 }
 
@@ -944,12 +947,14 @@ LRESULT CALLBACK StatusBarSubclass(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM l
 		RemoveWindowSubclass(hwnd, StatusBarSubclass, uIdSubclass);
 		paint->releaseBuffer();
 		NP2HeapFree(paint);
-	} else if (DarkMode_IsActive()) {
+	} else {
 		switch (umsg) {
 		case WM_ERASEBKGND: {
 			RECT rc{};
 			GetClientRect(hwnd, &rc);
-			FillRect(AsPointer<HDC>(wParam), &rc, GetDarkBrush(DarkBrush_BackgroundBrush));
+			HBRUSH hbr = CreateSolidBrush(UiTheme_Colors().window);
+			FillRect(AsPointer<HDC>(wParam), &rc, hbr);
+			DeleteObject(hbr);
 			return TRUE;
 		}
 
@@ -1703,6 +1708,9 @@ void DarkMode_ApplyToBars(HWND hwndToolbar, HWND hwndReBar, HWND hwndStatus) noe
 		if (auto hwndCtrl = SendMessage(hwndToolbar, TB_GETTOOLTIPS, 0, 0)) {
 			SetWindowTheme(AsPointer<HWND>(hwndCtrl), L"DarkMode_Explorer", nullptr);
 		}
+	}
+	if (hwndStatus != nullptr) {
+		// the flat token-based status bar painting is used for both themes
 		auto * const paint = static_cast<BufferedPaint *>(NP2HeapAlloc(sizeof(BufferedPaint)));
 		SetWindowSubclass(hwndStatus, StatusBarSubclass, 0, AsInteger<DWORD_PTR>(paint));
 	}
