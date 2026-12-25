@@ -46,7 +46,6 @@
 #include "QuickOpen.h"
 #include "Search.h"
 #include "Tabs.h"
-#include "Results.h"
 #include "ShellMenu.h"
 #include "Update.h"
 #include "AgentPanel.h"
@@ -2160,7 +2159,6 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	}
 
 	TabsInit(hwnd);
-	ResultsInit(hwnd);
 
 	// Window Initialization
 
@@ -2504,27 +2502,6 @@ void MsgSize(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	// docked panels (sidebar / bottom / chat) shrink the edit area
 	PanelLayout(hwnd, &x, &y, &cx, &cy);
 
-	// search results panel sits at the bottom of the editor area
-	{
-		int resH = ResultsHeight();
-		if (resH > 0) {
-			const int minEditor = MulDiv(120, static_cast<int>(g_uCurrentDPI), USER_DEFAULT_SCREEN_DPI);
-			const int maxH = cy - minEditor;
-			if (maxH <= 0) {
-				resH = 0;
-			} else if (resH > maxH) {
-				resH = maxH;
-			}
-		} else {
-			resH = 0;
-		}
-		if (resH > 0) {
-			cy -= resH;
-			ResultsLayout(x, y + cy, cx, resH);
-		} else if (ResultsIsVisible()) {
-			ResultsLayout(x, y + cy, cx, 0);
-		}
-	}
 
 	// document tab bar above the editor
 	if (TabsIsShown()) {
@@ -3007,7 +2984,7 @@ void MsgInitMenu(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	CheckCmd(hmenu, IDM_VIEW_CHAT, PanelIsVisible(PanelSlot_Chat));
 	CheckCmd(hmenu, IDM_VIEW_TABBAR, TabsIsShown());
 	CheckCmd(hmenu, IDM_VIEW_SPLITEDITOR, TabsIsSplit());
-	CheckCmd(hmenu, IDM_VIEW_RESULTS, ResultsIsVisible());
+
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	CheckMenuRadioItem(hmenu, IDM_LANG_USER_DEFAULT, IDM_LANG_LAST_LANGUAGE, languageMenu, MF_BYCOMMAND);
 #endif
@@ -4160,8 +4137,11 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		break;
 
 	case IDT_EDIT_FIND:
-	case IDT_EDIT_REPLACE:
 	case IDM_EDIT_FIND:
+		SearchShow(hwnd);
+		break;
+
+	case IDT_EDIT_REPLACE:
 	case IDM_EDIT_REPLACE: {
 		const bool bReplace = (LOWORD(wParam) == IDM_EDIT_REPLACE) || (LOWORD(wParam) == IDT_EDIT_REPLACE);
 		if (hDlgFindReplace == nullptr) {
@@ -4718,9 +4698,6 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		if (hwndEdit != nullptr) SetFocus(hwndEdit);
 		break;
 
-	case IDM_VIEW_RESULTS:
-		ResultsToggle();
-		break;
 
 	case IDM_VIEW_SIDEBAR:
 		PanelToggle(PanelSlot_Sidebar, hwnd);

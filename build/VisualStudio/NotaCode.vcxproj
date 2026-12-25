@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="AVX2Debug|x64">
@@ -602,7 +602,6 @@
     <ClCompile Include="..\..\src\Terminal.cpp" />
     <ClCompile Include="..\..\src\QuickOpen.cpp" />
     <ClCompile Include="..\..\src\Search.cpp" />
-    <ClCompile Include="..\..\src\Results.cpp" />
     <ClCompile Include="..\..\src\Tabs.cpp" />
     <ClCompile Include="..\..\src\Update.cpp" />
     <ClCompile Include="..\..\src\AgentPanel.cpp" />
@@ -785,7 +784,6 @@
     <ClInclude Include="..\..\src\Terminal.h" />
     <ClInclude Include="..\..\src\QuickOpen.h" />
     <ClInclude Include="..\..\src\Search.h" />
-    <ClInclude Include="..\..\src\Results.h" />
     <ClInclude Include="..\..\src\Tabs.h" />
     <ClInclude Include="..\..\src\Update.h" />
     <ClInclude Include="..\..\src\AgentPanel.h" />

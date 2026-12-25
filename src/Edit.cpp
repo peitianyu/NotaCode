@@ -41,7 +41,6 @@
 #include "Styles.h"
 #include "Dialogs.h"
 #include "Tabs.h"
-#include "Results.h"
 #include "resource.h"
 
 extern HWND hwndMain;
@@ -5490,7 +5489,6 @@ void EditMarkAll::Reset(UINT findFlag, Sci_Position iSelCount, LPSTR text) noexc
 
 	pending = false;
 	ignoreSelectionUpdate = false;
-	collectResults = false;
 	markFlag = findFlag;
 	incrementSize = 1;
 	textLength = iSelCount;
@@ -5504,8 +5502,7 @@ void EditMarkAll::Reset(UINT findFlag, Sci_Position iSelCount, LPSTR text) noexc
 }
 
 void EditMarkAll::Start(BOOL bChanged, UINT findFlag, Sci_Position iSelCount, LPSTR text) noexcept {
-	const bool bCollect = ((findFlag & NP2_FromFindAll) != 0) && ((findFlag & NP2_MarkAllSelectAll) == 0);
-	if (!bChanged && !bCollect && (findFlag == (markFlag & (NP2_SearchForLineEnd - 1))
+	if (!bChanged && (findFlag == (markFlag & (NP2_SearchForLineEnd - 1))
 		&& iSelCount == textLength
 		// _stricmp() is not safe for DBCS string.
 		&& memcmp(text, pszText, iSelCount) == 0)) {
@@ -5514,19 +5511,6 @@ void EditMarkAll::Start(BOOL bChanged, UINT findFlag, Sci_Position iSelCount, LP
 	}
 
 	Reset(findFlag, iSelCount, text);
-	collectResults = bCollect;
-	if (bCollect) {
-		WCHAR wszFind[300];
-		wszFind[0] = L'\0';
-		if (iSelCount > 0) {
-			const UINT cp = SciCall_GetCodePage();
-			const int n = MultiByteToWideChar((cp != 0) ? cp : CP_ACP, 0, text, static_cast<int>(iSelCount), wszFind, COUNTOF(wszFind) - 1);
-			if (n > 0) {
-				wszFind[n] = L'\0';
-			}
-		}
-		ResultsBegin(wszFind, true);
-	}
 	if ((findFlag & SCFIND_REGEXP) && iSelCount == 1) {
 		const char ch = *text;
 		if (ch == '^' || ch == '$') {
@@ -5651,31 +5635,6 @@ void EditMarkAll::Continue(HANDLE timer) noexcept {
 			continue;
 		}
 
-		if (collectResults) {
-			// feed the search results panel
-			const Sci_Line iLine = SciCall_LineFromPosition(iPos);
-			const Sci_Position iLineStart = SciCall_PositionFromLine(iLine);
-			const Sci_Position iLineEnd = SciCall_GetLineEndPosition(iLine);
-			int lineLen = static_cast<int>(iLineEnd - iLineStart);
-			if (lineLen > 1200) {
-				lineLen = 1200;
-			}
-			char lineBuf[1204];
-			lineBuf[0] = '\0';
-			if (lineLen > 0) {
-				Sci_TextRangeFull tr;
-				tr.chrg.cpMin = iLineStart;
-				tr.chrg.cpMax = iLineStart + lineLen;
-				tr.lpstrText = lineBuf;
-				SciCall_GetTextRangeFull(&tr);
-				lineBuf[lineLen] = '\0';
-				lineLen = static_cast<int>(strlen(lineBuf));
-			}
-			const HANDLE hDoc = reinterpret_cast<HANDLE>(static_cast<INT_PTR>(SciCall(SCI_GETDOCPOINTER, 0, 0)));
-			ResultsAddMatch(hDoc, TabBridgeCurrentFile(), static_cast<int>(iLine) + 1, static_cast<intptr_t>(iPos),
-				static_cast<int>(iPos - iLineStart), static_cast<int>(iSelCount),
-				lineBuf, lineLen, SciCall_GetCodePage());
-		}
 
 		if (index != 0 && iPos == cpMin && (findFlag & (NP2_MarkAllSelectAll | NP2_SearchForLineEnd)) == 0) {
 			// TODO: avoid merge adjacent indicator ranges when they are not on same line.
@@ -5715,9 +5674,6 @@ void EditMarkAll::Continue(HANDLE timer) noexcept {
 	lastMatchPos = cpMin;
 	prevStopPos = iStartPos;
 	prevBookmarkLine = bookmarkLine;
-	if (collectResults && !pending) {
-		ResultsFinish();
-	}
 	if (!pending || matchCount_ != matchCount) {
 		matchCount = matchCount_;
 		UpdateStatusBarCache(StatusItem_Find);

@@ -623,7 +623,6 @@ BEGIN
 			MENUITEM "Show &Chat Panel\tCtrl+Alt+A",	IDM_VIEW_CHAT
 		MENUITEM "Show Tab &Bar",			IDM_VIEW_TABBAR
 		MENUITEM "Split Editor &Right",		IDM_VIEW_SPLITEDITOR
-		MENUITEM "Show Search &Results",	IDM_VIEW_RESULTS
 			MENUITEM SEPARATOR
 			MENUITEM "&Transparent Mode\tCtrl+0",	IDM_VIEW_TRANSPARENT
 			MENUITEM "Transparent on Los&ing Focus",IDM_VIEW_TRANSPARENT_INACTIVE
