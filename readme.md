@@ -4,13 +4,21 @@
 
 **NotaCode 是一款面向 Windows 的原生代码编辑器：免安装、启动快，常驻内存通常只有几十 MB，却内置工作区文件树、分屏编辑、集成终端、Git 图谱、Markdown 与图片预览、AI Agent，以及用手机远程操控 Agent 的能力。相比 VS Code 这类基于 Electron 的编辑器，它没有 Chromium / Node 的庞大开销，在内存占用和启动速度上轻量得多。**
 
-它基于经典的 [Notepad2⨯2 / Notepad2++](https://github.com/zufuliu/notepad4) 打造，保留了 Notepad2 家族「小、快、纯 Win32」的灵魂，同时补齐了现代开发者在日常编码中真正离不开的工作流。压缩包还附带了基于 metapath 的 `matepath` 文件浏览器插件。
+它基于经典的 [Notepad4 / Notepad2++](https://github.com/zufuliu/notepad4) 打造，保留了 Notepad2 家族「小、快、纯 Win32」的灵魂，同时补齐了现代开发者在日常编码中真正离不开的工作流。压缩包还附带了基于 metapath 的 `matepath` 文件浏览器插件。
 
 [![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](License.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20ARM64-0078D4.svg)](#系统要求)
 [![Latest Release](https://img.shields.io/github/v/release/peitianyu/NotaCode)](https://github.com/peitianyu/NotaCode/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/peitianyu/NotaCode/total)](https://github.com/peitianyu/NotaCode/releases)
+[![Stars](https://img.shields.io/github/stars/peitianyu/NotaCode)](https://github.com/peitianyu/NotaCode/stargazers)
+
+**[⬇ 下载最新 Windows 便携版](https://github.com/peitianyu/NotaCode/releases/latest)** · 解压即用，无需安装 · [English README](README_EN.md)
 
 ![NotaCode 界面：自定义标题栏与标签栏、工作区文件树、C++ 编辑器、内置终端与状态栏](doc/screenshot.png)
+
+| 命令面板（`Ctrl+P` / `Ctrl+Shift+P`） | 界面主题定制（Customize Interface） |
+|---|---|
+| <img src="doc/command-palette.png" width="520" alt="命令面板"> | <img src="doc/interface-customization.png" width="520" alt="界面主题定制"> |
 
 ---
 
@@ -49,9 +57,34 @@ NotaCode 走的是完全不同的路线：
 
 VS Code 拥有庞大的扩展生态，适合重度依赖扩展的团队；NotaCode 则把最常用的能力内置化，专注于轻量、快速和开箱即用。两者定位不同，选择适合自己工作流的那一个就好。
 
+**适合谁**
+
+- 想要秒开、低内存、便携的 Windows 编辑器，经常改配置、脚本或单文件
+- 希望把常用工作流（文件树、终端、Git、Markdown、Agent）装进一个原生小工具
+- 自选模型与 API 接口，偏好本地优先、没有账号和遥测的 AI 工作流
+- 需要离开工位时用手机查看进度、继续推进 Agent 任务
+
+**不适合谁**
+
+- 重度依赖 VS Code 扩展市场、语言服务器或远程容器开发的团队
+- 需要 macOS / Linux 桌面版，或大型团队协作 IDE 功能
+- 只想要一个传统纯文本记事本、完全不需要工作区与 Agent 的用户
+
 ---
 
 ## 核心能力
+
+### 🎨 现代界面与主题
+
+在新版中，NotaCode 基于原有 Win32 基因重做了整套视觉层：
+
+- **自绘无边框标题栏**：圆角标签、面包屑、应用菜单；`Alt` / `F10` 可唤出原生菜单，`[Settings] UseNativeFrame=1` 可退回系统标题栏
+- **自绘状态栏**：编码、换行符、光标位置、Git 分支、终端环境、Agent、远程等 9+ 个可点击项，统一 tooltip 与点击行为
+- **命令面板**：`Ctrl+P` 搜索工作区文件，`Ctrl+Shift+P` 搜索并执行全部菜单命令，模糊匹配高亮、中文 IME 可用；旧入口 `Ctrl+Alt+P` 复用同一面板
+- **主题系统**：`[UiTheme]` / `[UiFonts]` / `[UiMetrics]` / `[TerminalColors]` / `[GitColors]` 五段 ini 配置，内置 One Dark / One Light，支持 3 档密度与字体角色
+- **Customize Interface 对话框**：颜色 token 取色、字体角色、密度与 1:1 预览；主题导入/导出可分享完整 `.ini` 主题
+- **可访问性**：亮/暗核心配色通过 WCAG AA 对比度检查；Windows 高对比度模式下自动使用系统色并即时刷新
+- **轻量动效**：命令面板浮现、hover 反馈等；`animations=0` 或系统关闭「显示动画」时完全关闭
 
 ### 🗂 工作区与顺手的编辑体验
 
@@ -136,7 +169,9 @@ VS Code 拥有庞大的扩展生态，适合重度依赖扩展的团队；NotaCo
 
 | 操作 | 快捷键 |
 |---|---|
-| 快速打开工作区文件 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> |
+| 命令面板：搜索文件 | <kbd>Ctrl</kbd>+<kbd>P</kbd> |
+| 命令面板：搜索并执行命令 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> |
+| 快速打开工作区文件（兼容旧入口） | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> |
 | 显示/隐藏文件树 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | 打开/聚焦终端面板 | <kbd>Ctrl</kbd>+<kbd>`</kbd> |
 | 新建终端标签 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>`</kbd> |
@@ -203,6 +238,15 @@ Agent 使用内置 hax 核心，支持任意 OpenAI 兼容接口。配置文件�
 
 ---
 
+## 隐私与安全
+
+- 没有账号系统，也不收集遥测数据；编辑器本身没有项目后端服务
+- 模型地址、API key 与会话记录保存在本机；AI 请求直接发往你配置的模型服务
+- 手机远程控制页面由本机内置服务提供；不用时可在状态栏关闭
+- Agent 对文件和命令的调用会以工具卡片展示在对话中；敏感项目请先确认模型服务商，并避免把密钥或私密文件加入上下文
+
+---
+
 ## 系统要求
 
 - Windows 10 / 11、Windows Server 2016+（32 位与 64 位）
@@ -228,3 +272,7 @@ Plain Text、C/C++、C#、Rust、Go、Python、Java、JavaScript / TypeScript、
 - 项目内文档：`doc/notacode-mvp.md`、`doc/notacode-vscode-minimal-plan.md`
 
 </details>
+
+---
+
+如果 NotaCode 对你有帮助，欢迎在 GitHub 点个 Star、提 Issue，或分享给同样喜欢轻量原生工具的朋友。
