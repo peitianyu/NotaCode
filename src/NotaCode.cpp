@@ -1499,7 +1499,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 			if (params->flagFileSpecified) {
 				iSrcEncoding = params->iSrcEncoding;
 
-				if (PathIsDirectory(lpsz)) {
+				if (PathIsDirectory(lpsz) || RemoteIsPath(lpsz)) {
 					WorkspaceSetFolder(lpsz);
 					if (!PanelIsVisible(PanelSlot_Sidebar)) {
 						PanelToggle(PanelSlot_Sidebar, hwnd);
@@ -8469,17 +8469,22 @@ bool ActivatePrevInst() noexcept {
 	HWND hwnd = nullptr;
 	LPWSTR lpszFile = lpFileArg;
 	if (flagSingleFileInstance && lpszFile) {
-		WCHAR tchTmp[MAX_PATH];
-		if (ExpandEnvironmentStringsEx(lpszFile, tchTmp)) {
-			lstrcpy(lpszFile, tchTmp);
-		}
+		// A remote workspace URI is not a local path: resolving it against the
+		// working directory (or calling GetLongPathName on it) mangles it into
+		// something like "C:\Windows\System32\ssh://..." that no longer opens.
+		if (!RemoteIsPath(lpszFile)) {
+			WCHAR tchTmp[MAX_PATH];
+			if (ExpandEnvironmentStringsEx(lpszFile, tchTmp)) {
+				lstrcpy(lpszFile, tchTmp);
+			}
 
-		if (PathIsRelative(lpszFile)) {
-			PathCombine(tchTmp, g_wchWorkingDirectory, lpszFile);
-			lstrcpy(lpszFile, tchTmp);
-		}
+			if (PathIsRelative(lpszFile)) {
+				PathCombine(tchTmp, g_wchWorkingDirectory, lpszFile);
+				lstrcpy(lpszFile, tchTmp);
+			}
 
-		GetLongPathName(lpszFile, lpszFile, MAX_PATH);
+			GetLongPathName(lpszFile, lpszFile, MAX_PATH);
+		}
 		EnumWindows(EnumWindProcSingleFileInstance, AsInteger<LPARAM>(&hwnd));
 		lpszFile = nullptr;
 	} else if (!flagNoReuseWindow) {
