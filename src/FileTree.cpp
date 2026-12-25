@@ -60,6 +60,8 @@ static void TreeStartWatcher(LPCWSTR root) noexcept;
 static bool g_treeDragging = false;
 static HTREEITEM g_treeDragDropTarget = nullptr;
 static std::vector<std::wstring> g_treeDragPaths;
+static HTREEITEM g_treeClickItem = nullptr;	// row pressed by the last WM_LBUTTONDOWN
+static POINT g_treeClickPt = { 0, 0 };
 
 static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
 
@@ -823,7 +825,10 @@ static void TreeApplySelectionVisuals() noexcept {
 	for (HTREEITEM h : items) {
 		std::wstring path;
 		const bool selected = TreeItemPath(h, path) && TreePathSelected(path);
-		TreeView_SetItemState(hwndTree, h, selected ? TVIS_SELECTED : 0, TVIS_SELECTED);
+		const bool wasSelected = (TreeView_GetItemState(hwndTree, h, TVIS_SELECTED) & TVIS_SELECTED) != 0;
+		if (selected != wasSelected) {
+			TreeView_SetItemState(hwndTree, h, selected ? TVIS_SELECTED : 0, TVIS_SELECTED);
+		}
 	}
 }
 
@@ -1324,6 +1329,7 @@ static bool TreeStartInternalDrag(HTREEITEM hItem) noexcept {
 	}
 	g_treeDragging = true;
 	g_treeDragDropTarget = nullptr;
+	g_treeClickItem = nullptr;
 	SetCapture(hwndTree);
 	return true;
 }
@@ -1357,6 +1363,42 @@ static void TreeDropExternalFiles(HDROP hDrop) noexcept {
 		}
 	}
 	DragFinish(hDrop);
+}
+
+// True when `pt` (client coords) is on the chevron slot of a folder that has children.
+static bool TreeChevronHitTest(HWND hwnd, POINT pt, HTREEITEM *pItem) noexcept {
+	if (hwndTree == nullptr) return false;
+	TVHITTESTINFO ht;
+	memset(&ht, 0, sizeof(ht));
+	ht.pt = pt;
+	HTREEITEM hHit = TreeView_HitTest(hwnd, &ht);
+	std::wstring hitPath;
+	if (hHit == nullptr || !TreeItemPath(hHit, hitPath) || !TreeIsDir(hitPath.c_str())) {
+		return false;
+	}
+	RECT rc;
+	if (!TreeView_GetItemRect(hwnd, hHit, &rc, TRUE)) {
+		return false;
+	}
+	const int iconW = TreeIconWidth();
+	const int gap = NcScale(4);
+	const int slack = NcScale(2);
+	const int left = static_cast<int>(rc.left) - gap - iconW - slack;
+	const int right = static_cast<int>(rc.left) - gap + slack;
+	if (pt.x < left || pt.x > right || pt.y < rc.top - slack || pt.y > rc.bottom + slack) {
+		return false;
+	}
+	TVITEMW it;
+	memset(&it, 0, sizeof(it));
+	it.mask = TVIF_CHILDREN;
+	it.hItem = hHit;
+	if (!TreeView_GetItem(hwnd, &it) || it.cChildren == 0) {
+		return false;
+	}
+	if (pItem != nullptr) {
+		*pItem = hHit;
+	}
+	return true;
 }
 
 static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
@@ -1416,32 +1458,58 @@ static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT umsg, WPARAM wParam, LP
 	}
 	if (umsg == WM_LBUTTONDOWN) {
 		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		HTREEITEM hChevron = nullptr;
+		if (TreeChevronHitTest(hwnd, pt, &hChevron)) {
+			const UINT state = TreeView_GetItemState(hwnd, hChevron, TVIS_EXPANDED);
+			TreeView_Expand(hwnd, hChevron, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
+			g_treeClickItem = nullptr;
+			return 0;
+		}
+		TVHITTESTINFO ht;
+		memset(&ht, 0, sizeof(ht));
+		ht.pt = pt;
+		g_treeClickItem = TreeView_HitTest(hwnd, &ht);
+		g_treeClickPt = pt;
+	}
+	if (umsg == WM_LBUTTONDBLCLK) {
+		// folders open on the first click already; swallow the double-click so the
+		// control does not toggle the same folder a second time
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
 		TVHITTESTINFO ht;
 		memset(&ht, 0, sizeof(ht));
 		ht.pt = pt;
 		HTREEITEM hHit = TreeView_HitTest(hwnd, &ht);
 		std::wstring hitPath;
 		if (hHit != nullptr && TreeItemPath(hHit, hitPath) && TreeIsDir(hitPath.c_str())) {
-			RECT rc;
-			if (TreeView_GetItemRect(hwnd, hHit, &rc, TRUE)) {
-				const int iconW = TreeIconWidth();
-				const int gap = NcScale(4);
-				const int slack = NcScale(2);
-				const int left = static_cast<int>(rc.left) - gap - iconW - slack;
-				const int right = static_cast<int>(rc.left) - gap + slack;
-				if (pt.x >= left && pt.x <= right && pt.y >= rc.top - slack && pt.y <= rc.bottom + slack) {
-					TVITEMW it;
-					memset(&it, 0, sizeof(it));
-					it.mask = TVIF_CHILDREN;
-					it.hItem = hHit;
-					if (TreeView_GetItem(hwnd, &it) && it.cChildren != 0) {
-						const UINT state = TreeView_GetItemState(hwnd, hHit, TVIS_EXPANDED);
-						TreeView_Expand(hwnd, hHit, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
-						return 0;
-					}
+			g_treeClickItem = nullptr;
+			return 0;
+		}
+	}
+	if (umsg == WM_LBUTTONUP) {
+		const POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		const HTREEITEM hPressed = g_treeClickItem;
+		const POINT pressedAt = g_treeClickPt;
+		g_treeClickItem = nullptr;
+		const LRESULT r = CallWindowProcW(g_treeOldProc, hwnd, umsg, wParam, lParam);
+		const bool plain = (GetKeyState(VK_SHIFT) & 0x8000) == 0
+			&& (GetKeyState(VK_CONTROL) & 0x8000) == 0
+			&& (GetKeyState(VK_MENU) & 0x8000) == 0;
+		if (hPressed != nullptr && plain
+			&& std::abs(pt.x - pressedAt.x) <= GetSystemMetrics(SM_CXDRAG)
+			&& std::abs(pt.y - pressedAt.y) <= GetSystemMetrics(SM_CYDRAG)) {
+			TVHITTESTINFO ht;
+			memset(&ht, 0, sizeof(ht));
+			ht.pt = pt;
+			if (TreeView_HitTest(hwnd, &ht) == hPressed) {
+				std::wstring hitPath;
+				if (TreeItemPath(hPressed, hitPath) && TreeIsDir(hitPath.c_str())) {
+					// single click opens/closes a folder
+					const UINT state = TreeView_GetItemState(hwnd, hPressed, TVIS_EXPANDED);
+					TreeView_Expand(hwnd, hPressed, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
 				}
 			}
 		}
+		return r;
 	}
 	if (umsg == WM_KEYDOWN) {
 		if (wParam == VK_DELETE) {
@@ -1698,6 +1766,7 @@ void FileTreeCreate(HWND hwndMain) noexcept {
 		WS_CHILD | WS_VISIBLE | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT,
 		0, 0, 0, 0, hwndTreeHost, nullptr, GetModuleHandleW(nullptr), nullptr);
 	if (hwndTree != nullptr) {
+		TreeView_SetExtendedStyle(hwndTree, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
 		g_treeOldProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwndTree, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreeSubclassProc)));
 		DragAcceptFiles(hwndTree, TRUE);
 		TreeApplyFont();
