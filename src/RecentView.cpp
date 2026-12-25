@@ -21,6 +21,7 @@
 #include "DarkMode.h"
 #include "UiTheme.h"
 #include "Workspace.h"
+#include "Remote.h"
 #include "Panel.h"
 #include "Terminal.h"
 #include "ShellMenu.h"
@@ -57,6 +58,7 @@ std::wstring ConfigPath() noexcept {
 
 std::wstring NormalizeRecentPath(const std::wstring &path) noexcept {
 	std::wstring p = path;
+	RemoteNormalizeSlashes(p);
 	while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.pop_back();
 	return p;
 }
@@ -84,10 +86,11 @@ void SaveRecent() noexcept {
 	WritePrivateProfileStringW(L"recent", L"count", cnt, cfg.c_str());
 }
 
-void LoadRecent() noexcept {
+bool LoadRecent() noexcept {
+	bool bChanged = false;
 	g_recent.clear();
 	const std::wstring cfg = ConfigPath();
-	if (cfg.empty()) return;
+	if (cfg.empty()) return false;
 	const int count = std::min(static_cast<int>(GetPrivateProfileIntW(L"recent", L"count", 0, cfg.c_str())), 32);
 	for (int i = 0; i < count && g_recent.size() < kMaxRecent; i++) {
 		WCHAR key[32];
@@ -103,10 +106,27 @@ void LoadRecent() noexcept {
 		RecentEntry e;
 		e.isDir = (line[0] != L'F');
 		e.path = line.substr(sep1 + 1, sep2 - sep1 - 1);
+		const std::wstring norm = NormalizeRecentPath(e.path);
+		if (norm != e.path) {
+			e.path = norm;
+			bChanged = true;
+		}
 		e.env = line.substr(sep2 + 1);
 		if (e.path.empty() || !e.isDir) continue;	// only recently opened folders
+		bool bDuplicate = false;
+		for (const RecentEntry &existing : g_recent) {
+			if (_wcsicmp(existing.path.c_str(), e.path.c_str()) == 0) {
+				bDuplicate = true;
+				break;
+			}
+		}
+		if (bDuplicate) {
+			bChanged = true;
+			continue;
+		}
 		g_recent.push_back(std::move(e));
 	}
+	return bChanged;
 }
 
 //----------------------------------------------------------------------
@@ -591,7 +611,7 @@ std::wstring RecentCurrentEnvLabel() noexcept {
 void RecentItemsInit() noexcept {
 	const std::wstring cfg = ConfigPath();
 	const bool hasStore = !cfg.empty() && GetFileAttributesW(cfg.c_str()) != INVALID_FILE_ATTRIBUTES;
-	LoadRecent();
+	const bool bRecentChanged = LoadRecent();
 	if (g_recent.empty() && !hasStore) {
 		// seed from the current workspace and the recent folders list
 		const std::wstring env = RecentCurrentEnvLabel();
@@ -615,6 +635,8 @@ void RecentItemsInit() noexcept {
 			if (folder != nullptr && *folder != L'\0') seed(folder);
 		}
 		if (!g_recent.empty()) SaveRecent();
+	} else if (bRecentChanged && !g_recent.empty()) {
+		SaveRecent();
 	}
 	WelcomeViewRefresh();
 }

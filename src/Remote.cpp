@@ -603,13 +603,30 @@ bool RemoteIsPath(LPCWSTR lpszPath) noexcept {
 	return lpszPath != nullptr && StartsWithNoCase(lpszPath, L"ssh://");
 }
 
+void RemoteNormalizeSlashes(std::wstring &path) noexcept {
+	if (!RemoteIsPath(path.c_str())) {
+		return;
+	}
+	for (WCHAR &ch : path) {
+		if (ch == L'\\') {
+			ch = L'/';
+		}
+	}
+}
+
 bool RemoteParseUri(LPCWSTR lpszUri, RemoteTarget &out) noexcept {
 	out = RemoteTarget();
 	if (!RemoteIsPath(lpszUri)) {
 		return false;
 	}
 	LPCWSTR p = lpszUri + 6;	// skip "ssh://"
-	LPCWSTR slash = wcschr(p, L'/');
+	LPCWSTR slash = p;
+	while (*slash != L'\0' && *slash != L'/' && *slash != L'\\') {
+		++slash;
+	}
+	if (*slash == L'\0') {
+		slash = nullptr;
+	}
 	const std::wstring authority = (slash != nullptr) ? std::wstring(p, static_cast<size_t>(slash - p)) : std::wstring(p);
 	if (authority.empty()) {
 		return false;
@@ -645,7 +662,12 @@ bool RemoteParseUri(LPCWSTR lpszUri, RemoteTarget &out) noexcept {
 	if (out.port <= 0) {
 		out.port = 22;
 	}
-	out.path = (slash != nullptr) ? slash : L"/";
+	out.path = (slash != nullptr) ? std::wstring(slash) : std::wstring(L"/");
+	for (WCHAR &ch : out.path) {
+		if (ch == L'\\') {
+			ch = L'/';
+		}
+	}
 	while (out.path.size() > 1 && out.path.back() == L'/') {
 		out.path.pop_back();
 	}

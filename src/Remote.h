@@ -24,6 +24,8 @@ struct RemoteTarget {
 
 //---------------------------------------------------------------- URI helpers
 bool RemoteIsPath(LPCWSTR lpszPath) noexcept;
+// Converts stray backslash separators of a remote URI to '/'. Local paths are untouched.
+void RemoteNormalizeSlashes(std::wstring &path) noexcept;
 bool RemoteParseUri(LPCWSTR lpszUri, RemoteTarget &out) noexcept;
 std::wstring RemoteMakeUri(const RemoteTarget &t) noexcept;
 std::wstring RemoteJoin(LPCWSTR lpszDir, LPCWSTR lpszName) noexcept;	// '/' for remote, '\' for local

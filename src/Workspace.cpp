@@ -71,6 +71,11 @@ static void WorkspaceEnsureRemoteConnected() noexcept;
 static void WorkspaceNormalize() noexcept {
 	if (RemoteIsPath(szWorkspaceFolder)) {
 		// "ssh://user@host:port/folder": '/' separators, no trailing slash
+		for (WCHAR *p = szWorkspaceFolder; *p != L'\0'; ++p) {
+			if (*p == L'\\') {
+				*p = L'/';
+			}
+		}
 		const int rlen = lstrlen(szWorkspaceFolder);
 		if (rlen > 8 && szWorkspaceFolder[rlen - 1] == L'/') {
 			szWorkspaceFolder[rlen - 1] = L'\0';
