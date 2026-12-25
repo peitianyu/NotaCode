@@ -39,6 +39,8 @@
 #include "Workspace.h"
 #include "QrCode.h"
 #include "NotaUtil.h"
+#include "DarkMode.h"
+#include "UiTheme.h"
 #include "RemoteControl.h"
 
 #ifdef _MSC_VER
@@ -479,6 +481,7 @@ enum {
 	IDC_RC_TOKEN_LABEL = 109,
 	IDC_RC_QR = 110,
 	IDC_RC_QR_HINT = 111,
+	IDC_RC_HINT = 112,
 };
 
 HBITMAP g_qrBitmap = nullptr;
@@ -591,6 +594,42 @@ void LayoutRemoteQr(HWND dlg) noexcept {
 	}
 }
 
+HBRUSH RemoteDialogBrush() noexcept {
+	static HBRUSH s_brush = nullptr;
+	static COLORREF s_color = CLR_INVALID;
+	const COLORREF bg = UiTheme_Colors().window;
+	if (s_brush == nullptr || s_color != bg) {
+		if (s_brush != nullptr) DeleteObject(s_brush);
+		s_brush = CreateSolidBrush(bg);
+		s_color = bg;
+	}
+	return s_brush;
+}
+
+void ApplyRemoteFonts(HWND dlg) noexcept {
+	HFONT body = UiTheme_Font(UiFont_Body);
+	HFONT smallFont = UiTheme_Font(UiFont_Small);
+	HFONT stateFont = UiTheme_Font(UiFont_SmallBold);
+	auto setFont = [dlg](int id, HFONT font) {
+		HWND ctrl = GetDlgItem(dlg, id);
+		if (ctrl != nullptr && font != nullptr) {
+			SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+		}
+	};
+	setFont(IDC_RC_WORKSPACE, body);
+	setFont(IDC_RC_STATE, stateFont);
+	setFont(IDC_RC_URL_LABEL, smallFont);
+	setFont(IDC_RC_URL, body);
+	setFont(IDC_RC_TOKEN_LABEL, smallFont);
+	setFont(IDC_RC_TOKEN, body);
+	setFont(IDC_RC_HINT, smallFont);
+	setFont(IDC_RC_TOGGLE, smallFont);
+	setFont(IDC_RC_COPY, smallFont);
+	setFont(IDC_RC_RESET, smallFont);
+	setFont(IDCANCEL, smallFont);
+	setFont(IDC_RC_QR_HINT, smallFont);
+}
+
 void UpdateRemoteDialog(HWND dlg) noexcept {
 	std::wstring ws = WorkspaceText();
 	if (ws.empty()) ws = U(L"(no workspace opened)", L"（未打开工作区）");
@@ -618,9 +657,25 @@ INT_PTR CALLBACK RemoteDlgProc(HWND dlg, UINT umsg, WPARAM wParam, LPARAM lParam
 	(void)lParam;
 	switch (umsg) {
 	case WM_INITDIALOG:
+		DarkMode_InitDialog(dlg);
+		ApplyRemoteFonts(dlg);
 		LayoutRemoteQr(dlg);
 		UpdateRemoteDialog(dlg);
 		return TRUE;
+	case WM_CTLCOLORSTATIC: {
+		HWND ctrl = reinterpret_cast<HWND>(lParam);
+		const int id = GetDlgCtrlID(ctrl);
+		if (id == IDC_RC_STATE || id == IDC_RC_HINT) {
+			HDC dc = reinterpret_cast<HDC>(wParam);
+			const UiColors &c = UiTheme_Colors();
+			COLORREF fg = c.textMuted;
+			if (id == IDC_RC_STATE && RemoteControlIsRunning()) fg = c.ok;
+			SetTextColor(dc, fg);
+			SetBkColor(dc, c.window);
+			return reinterpret_cast<INT_PTR>(RemoteDialogBrush());
+		}
+		break;
+	}
 	case WM_COMMAND: {
 		const int id = LOWORD(wParam);
 		if (id == IDC_RC_TOGGLE) {
@@ -673,43 +728,52 @@ const char8_t kPage[] = u8R"HTML(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>NotaCode Agent</title>
 <style>
-:root{color-scheme:dark}
-*{box-sizing:border-box}
-body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:#121214;color:#e6e6ea;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
-header{background:#1d1d20;border-bottom:1px solid #303036;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:2px;flex:none}
-header .ws{font-size:14px;font-weight:600;color:#e6e6ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header .convs{display:flex;flex-wrap:wrap;gap:4px}
-header .convs button{flex:0 1 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#26262b;color:#c8c8d0;border:1px solid #3a3a42;border-radius:6px;padding:6px 10px;font-size:12px;font-weight:400;text-align:left}
-header .convs button.on{background:#2b6cb0;border-color:#2b6cb0;color:#fff}
-
-header select{max-width:100%;margin-top:4px;background:#1c1c20;color:#b8b8c0;border:1px solid #2e2e34;border-radius:6px;padding:5px 8px;font-size:12px}
-header .meta{color:#9a9aa2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#log{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
-.msg{max-width:92%;padding:8px 10px;border-radius:10px;font-size:14px;line-height:1.45;word-break:break-word;white-space:pre-wrap}
-.user{align-self:flex-end;background:#2a5b8f;color:#f2f8ff}
-.assistant{align-self:flex-start;background:#26262b;color:#e6e6ea}
-.note,.done{align-self:center;background:transparent;color:#8a8a92;font-size:12px;padding:2px}
-.error{align-self:flex-start;background:#4a2326;color:#ffd7d9;font-size:13px}
-.tool{align-self:flex-start;background:#1f1f24;border:1px solid #33333a;color:#b8b8c0;font-size:12px;padding:6px 8px;border-radius:8px;max-width:92%}
-.tool .name{color:#d8d8e0;font-weight:600}
-.tool .st{color:#7cc48a;margin-left:6px}
-.tool.running .st{color:#6aa8e8}
-.tool .out{margin:6px 0 0;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#a9a9b2;max-height:220px;overflow:auto}
-details.reason{align-self:flex-start;max-width:92%;font-size:12px;color:#9a9aa2}
-details.reason summary{cursor:pointer;user-select:none;outline:none;list-style:none;padding:2px 4px;color:#8a8a92}
+:root{color-scheme:dark;--bg:#121314;--bar:#191a1b;--card:#202122;--card2:#181a1c;--line:#242526;--line2:#2f3236;--text:#c9d1d9;--muted:#8b949e;--dim:#6e7681;--accent:#569cd6;--accent-fg:#0b1220;--ok:#3fb950;--user:#2b5c88;--user-fg:#f2f8ff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;height:100dvh;overflow:hidden;font-size:14px;-webkit-font-smoothing:antialiased}
+header{background:var(--bar);border-bottom:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:7px;flex:none}
+header .ws{font-size:15px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .convs{display:flex;flex-wrap:wrap;gap:6px}
+header .convs button{flex:0 1 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--card);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:7px 11px;font-size:13px;font-weight:400;text-align:left;min-height:36px;transition:background .15s,border-color .15s,color .15s}
+header .convs button:active{background:var(--card2)}
+header .convs button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+header select{max-width:100%;background:var(--bg);color:var(--muted);border:1px solid var(--line2);border-radius:8px;padding:8px 10px;font-size:13px;min-height:36px;outline:none}
+header select:focus{border-color:var(--accent)}
+header .meta{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+#log::-webkit-scrollbar,.tool .out::-webkit-scrollbar,pre::-webkit-scrollbar,details.reason .reasonbody::-webkit-scrollbar{width:6px;height:6px}
+#log::-webkit-scrollbar-thumb,.tool .out::-webkit-scrollbar-thumb,pre::-webkit-scrollbar-thumb,details.reason .reasonbody::-webkit-scrollbar-thumb{background:var(--line2);border-radius:3px}
+.msg{max-width:92%;padding:9px 12px;border-radius:12px;font-size:14px;line-height:1.55;word-break:break-word;white-space:pre-wrap;overflow-wrap:anywhere}
+.user{align-self:flex-end;background:var(--user);color:var(--user-fg);border-bottom-right-radius:4px}
+.assistant{align-self:flex-start;background:var(--card);color:var(--text);border:1px solid var(--line);border-bottom-left-radius:4px}
+.note,.done{align-self:center;background:transparent;color:var(--muted);font-size:12px;padding:2px 6px}
+.error{align-self:flex-start;background:rgba(255,123,114,.14);border:1px solid rgba(255,123,114,.35);color:#ffb4ae;font-size:13px}
+.tool{align-self:flex-start;background:var(--card2);border:1px solid var(--line);color:var(--muted);font-size:12px;padding:8px 10px;border-radius:10px;max-width:92%}
+.tool .name{color:var(--text);font-weight:600}
+.tool .st{color:var(--ok);margin-left:6px}
+.tool.running .st{color:var(--accent)}
+.tool .out{margin:7px 0 0;padding:8px;white-space:pre-wrap;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;line-height:1.5;color:#aeb6bf;background:var(--bg);border:1px solid var(--line);border-radius:7px;max-height:220px;overflow:auto}
+details.reason{align-self:flex-start;max-width:92%;font-size:12px;color:var(--muted)}
+details.reason summary{cursor:pointer;user-select:none;outline:none;list-style:none;padding:4px 6px;color:var(--muted);border-radius:6px}
+details.reason summary:active{background:var(--card)}
 details.reason summary::-webkit-details-marker{display:none}
-details.reason summary:before{content:"▸ ";color:#8a8a92}
+details.reason summary:before{content:"▸ ";color:var(--dim)}
 details.reason[open] summary:before{content:"▾ "}
-details.reason .reasonbody{margin:4px 0 0 8px;padding:6px 8px;border-left:2px solid #33333a;white-space:pre-wrap;font-size:12px;line-height:1.45;color:#9a9aa2;max-height:260px;overflow:auto}
+details.reason .reasonbody{margin:4px 0 0 8px;padding:8px 10px;border-left:2px solid var(--line2);background:var(--card2);border-radius:0 8px 8px 0;white-space:pre-wrap;font-size:12px;line-height:1.5;color:var(--muted);max-height:260px;overflow:auto}
 .imgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.imgs img{max-width:100%;max-height:180px;border-radius:6px;border:1px solid #3a3a42;background:#000}
-code{font-family:ui-monospace,Consolas,monospace;background:#2e2e34;padding:0 3px;border-radius:3px}
-pre{font-family:ui-monospace,Consolas,monospace;background:#1b1b1f;border:1px solid #303036;padding:8px;border-radius:6px;overflow:auto;font-size:12px;white-space:pre}
-footer{flex:none;background:#1a1a1d;border-top:1px solid #303036;padding:8px;display:flex;flex-direction:column;gap:6px}
-textarea{width:100%;resize:none;border-radius:8px;border:1px solid #3a3a42;background:#222226;color:#e6e6ea;font-size:15px;padding:8px;min-height:44px;max-height:120px;font-family:inherit}
+.imgs img{max-width:100%;max-height:180px;border-radius:8px;border:1px solid var(--line2);background:#000}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;background:var(--line);padding:1px 4px;border-radius:4px;font-size:.92em}
+pre{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;background:var(--bg);border:1px solid var(--line);padding:10px;border-radius:8px;overflow:auto;font-size:12px;line-height:1.5;white-space:pre}
+footer{flex:none;background:var(--bar);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px}
+textarea{width:100%;resize:none;border-radius:10px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font-size:15px;line-height:1.45;padding:10px 12px;min-height:44px;max-height:120px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s}
+textarea::placeholder{color:var(--dim)}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(86,156,214,.22)}
 .row{display:flex;gap:8px}
-button{flex:1;border:0;border-radius:8px;padding:10px;font-size:14px;font-weight:600;background:#33333a;color:#e6e6ea}
-button.primary{background:#2b6cb0;color:#fff}
+button{flex:1;border:1px solid var(--line2);border-radius:10px;padding:10px 12px;font-size:14px;font-weight:600;background:var(--card);color:var(--text);min-height:44px;transition:background .12s,transform .08s,border-color .12s}
+button:active{transform:translateY(1px);background:var(--card2)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+button.primary:active{background:var(--accent);filter:brightness(.95)}
 button:disabled{opacity:.45}
 .hidden{display:none}
 </style></head>
@@ -935,25 +999,28 @@ void RemoteControlStop() noexcept {
 void RemoteControlShowDialog(HWND owner) noexcept {
 	DlgTpl tpl;
 	const DWORD baseStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | WS_VISIBLE;
-	tpl.begin(baseStyle, 0, 0, 0, 560, 166, U(L"Remote control - Agent", L"远程控制 - Agent").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 8, 384, 11, IDC_RC_WORKSPACE, kAtomStatic, L"");
-	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 22, 384, 11, IDC_RC_STATE, kAtomStatic, L"");
-	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 42, 120, 10, IDC_RC_URL_LABEL, kAtomStatic,
+	tpl.begin(baseStyle, 0, 0, 0, 520, 180, U(L"Remote control - Agent", L"远程控制 - Agent").c_str());
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, 14, 10, 330, 12, IDC_RC_WORKSPACE, kAtomStatic, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE, 14, 25, 330, 11, IDC_RC_STATE, kAtomStatic, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE, 14, 48, 330, 11, IDC_RC_URL_LABEL, kAtomStatic,
 		U(L"Address (open on the phone):", L"访问地址（手机浏览器打开）：").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY, 10, 54, 384, 14, IDC_RC_URL, kAtomEdit, L"");
-	tpl.ctrl(WS_CHILD | WS_VISIBLE, 10, 75, 200, 10, IDC_RC_TOKEN_LABEL, kAtomStatic,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, 14, 60, 330, 14, IDC_RC_URL, kAtomEdit, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE, 14, 82, 330, 11, IDC_RC_TOKEN_LABEL, kAtomStatic,
 		U(L"Access token (6 digits):", L"访问密钥（6 位数字）：").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_READONLY, 10, 87, 384, 14, IDC_RC_TOKEN, kAtomEdit, L"");
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 10, 116, 88, 16, IDC_RC_TOGGLE, kAtomButton,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, 14, 94, 160, 14, IDC_RC_TOKEN, kAtomEdit, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE, 14, 118, 330, 24, IDC_RC_HINT, kAtomStatic,
+		U(L"Keep the phone on the same LAN as this PC. Scan the code to view the chat, send messages or stop tasks.",
+			L"手机与电脑连接同一局域网，扫码后可查看对话、继续发消息或停止任务。").c_str());
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 14, 150, 82, 16, IDC_RC_TOGGLE, kAtomButton,
 		U(L"Start service", L"启动服务").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 104, 116, 88, 16, IDC_RC_COPY, kAtomButton,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 104, 150, 76, 16, IDC_RC_COPY, kAtomButton,
 		U(L"Copy address", L"复制地址").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 198, 116, 88, 16, IDC_RC_RESET, kAtomButton,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 188, 150, 76, 16, IDC_RC_RESET, kAtomButton,
 		U(L"Reset token", L"重置密钥").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 292, 116, 88, 16, IDCANCEL, kAtomButton,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 272, 150, 72, 16, IDCANCEL, kAtomButton,
 		U(L"Close", L"关闭").c_str());
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, 404, 10, 140, 140, IDC_RC_QR, kAtomStatic, L"");
-	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_CENTER, 404, 60, 140, 36, IDC_RC_QR_HINT, kAtomStatic,
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, 360, 12, 140, 140, IDC_RC_QR, kAtomStatic, L"");
+	tpl.ctrl(WS_CHILD | WS_VISIBLE | SS_CENTER, 360, 64, 140, 36, IDC_RC_QR_HINT, kAtomStatic,
 		U(L"Start the service to show the QR code", L"启动服务后显示二维码").c_str());
 	tpl.align4();
 	DialogBoxIndirectParamW(GetModuleHandleW(nullptr), reinterpret_cast<LPCDLGTEMPLATEW>(tpl.buf.data()),
