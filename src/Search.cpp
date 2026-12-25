@@ -1638,7 +1638,7 @@ static void SearchPlaceAndFocus(HWND hwndMain) noexcept {
 	SetFocus(hwndSearchEdit);
 }
 
-void SearchShow(HWND hwndMain) noexcept {
+void SearchShow(HWND hwndMain, LPCWSTR initialText) noexcept {
 	if (SearchIsOpen()) {
 		SearchHide();
 		return;
@@ -1652,6 +1652,9 @@ void SearchShow(HWND hwndMain) noexcept {
 	g_folderScanTruncated = false;
 	SearchUpdateCue();
 	g_searchPrevFocus = GetFocus();
+	if (initialText != nullptr && *initialText != L'\0') {
+		SetWindowTextW(hwndSearchEdit, initialText);
+	}
 	SearchPlaceAndFocus(hwndMain);
 	SendMessageW(hwndSearchEdit, EM_SETSEL, 0, -1);
 	g_searchFresh = true;

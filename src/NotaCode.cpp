@@ -4137,9 +4137,25 @@ LRESULT MsgCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		break;
 
 	case IDT_EDIT_FIND:
-	case IDM_EDIT_FIND:
-		SearchShow(hwnd);
+	case IDM_EDIT_FIND: {
+		// Ctrl+F starts from the selected text when there is a single-line selection
+		std::wstring initial;
+		const Sci_Position iSelLen = SciCall_GetSelTextLength();
+		if (iSelLen > 0 && iSelLen <= 255) {
+			std::string raw(static_cast<size_t>(iSelLen) + 1, '\0');
+			SciCall_GetSelText(&raw[0]);
+			const int cch = MultiByteToWideChar(SciCall_GetCodePage(), 0, raw.c_str(), static_cast<int>(iSelLen), nullptr, 0);
+			if (cch > 0) {
+				initial.resize(static_cast<size_t>(cch));
+				MultiByteToWideChar(SciCall_GetCodePage(), 0, raw.c_str(), static_cast<int>(iSelLen), &initial[0], cch);
+				if (initial.find_first_of(L"\r\n") != std::wstring::npos) {
+					initial.clear();	// multi-line selection: keep the previous query
+				}
+			}
+		}
+		SearchShow(hwnd, initial.empty() ? nullptr : initial.c_str());
 		break;
+	}
 
 	case IDT_EDIT_REPLACE:
 	case IDM_EDIT_REPLACE: {

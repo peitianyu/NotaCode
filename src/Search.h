@@ -9,8 +9,9 @@
 //======================================================================
 #pragma once
 
-// Shows (or toggles) the search popup.
-void SearchShow(HWND hwndMain) noexcept;
+// Shows (or toggles) the search popup. When initialText is given, it becomes the
+// query and is preselected so typing replaces it.
+void SearchShow(HWND hwndMain, LPCWSTR initialText = nullptr) noexcept;
 // Opens the search popup scoped to a folder and searches files inside it
 // recursively (results open the file on disk when selected).
 void SearchShowInFolder(HWND hwndMain, LPCWSTR folderPath) noexcept;
