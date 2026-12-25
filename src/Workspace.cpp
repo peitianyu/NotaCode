@@ -41,6 +41,9 @@ static WCHAR szWorkspaceFolder[MAX_PATH] = L"";
 static WorkspaceSshProfile g_sshProfile = { L"", L"", L"", 22 };
 // name of the [SshEnvs] entry the current remote workspace belongs to
 static std::wstring g_sshEnvName;
+// true until startup finishes: the workspace restored from the ini file must not
+// open the SSH connection dialog before the command line folder is applied
+static bool g_workspaceStartup = true;
 
 namespace {
 // hourglass while a network operation runs on the UI thread
@@ -126,7 +129,7 @@ std::wstring WorkspaceMapFileTo(const std::wstring &oldRoot, const std::wstring 
 }
 }
 void WorkspaceRefreshUI() noexcept {
-	if (RemoteIsPath(szWorkspaceFolder)) {
+	if (!g_workspaceStartup && RemoteIsPath(szWorkspaceFolder)) {
 		// remote workspace restored from the ini / recent list: ask for the
 		// password when there is no key / agent / cached password to reuse
 		WorkspaceEnsureRemoteConnected();
@@ -485,6 +488,16 @@ bool WorkspaceOpenSshEnv(LPCWSTR lpszName) noexcept {
 		SecureZeroMemory(params.password, sizeof(params.password));
 	}
 	return bOk;
+}
+
+void WorkspaceStartupDone() noexcept {
+	if (!g_workspaceStartup) return;
+	g_workspaceStartup = false;
+	// only the final workspace (after the command line folder was applied)
+	// may open a remote connection
+	if (RemoteIsPath(szWorkspaceFolder)) {
+		WorkspaceRefreshUI();
+	}
 }
 
 bool WorkspaceOpenSshDlg(HWND hwnd) noexcept {

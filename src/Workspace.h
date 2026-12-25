@@ -19,6 +19,7 @@ void WorkspaceLoad(LPCWSTR lpszFolder) noexcept;		// from LoadSettings; no UI ac
 LPCWSTR WorkspaceGetFolder() noexcept;
 void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept;
 void WorkspaceRefreshUI() noexcept;					// statusbar + file tree (after window created)
+void WorkspaceStartupDone() noexcept;				// command line folder applied: allow remote connection
 bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept;	// folder picker; returns true if changed
 
 // SSH remote folder: "ssh://user@host:port/folder" is used as the workspace root

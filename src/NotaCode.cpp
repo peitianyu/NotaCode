@@ -702,11 +702,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 		WCHAR shell[600] = L"";
 		if (TerminalShellFromEnvLabel(wchEnvArg, shell, COUNTOF(shell))) {
 			TerminalSetShell(shell);
-		}
 		} else if (_wcsnicmp(wchEnvArg, L"ssh:", 4) == 0 && wchEnvArg[4] != L'\0') {
 			// ssh:<name> from the taskbar jump list (recent ssh folder / new window)
 			WorkspaceSetCurrentSshEnv(wchEnvArg + 4);
 		}
+	}
 	if (DarkMode_IsActive()) {
 		DarkMode_SetAppDarkMode(TRUE);
 	}
@@ -1073,6 +1073,7 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 		UpdateToolbar();
 		UpdateStatusbar();
 	}
+	WorkspaceStartupDone();
 	TabsRestoreWorkspaceState(WorkspaceGetFolder(), false);
 	TabsWorkspaceSessionEnableAutoSave();
 	if (notepadAction > NotepadReplacementAction_Default) {
@@ -6176,9 +6177,11 @@ void LoadSettings() noexcept {
 	PanelSetSize(PanelSlot_Chat, clamp(section.GetInt(L"ChatWidth", 380), 160, 2000));
 	WorkspaceLoad(section.GetValue(L"WorkspaceFolder"));
 	{
-		const LPCWSTR env = section.GetValue(L"WorkspaceEnv");
-		if (env != nullptr && _wcsnicmp(env, L"ssh:", 4) == 0 && env[4] != L'\0') {
-			WorkspaceSetCurrentSshEnv(env + 4);
+		if (RemoteIsPath(WorkspaceGetFolder())) {
+			const LPCWSTR env = section.GetValue(L"WorkspaceEnv");
+			if (env != nullptr && _wcsnicmp(env, L"ssh:", 4) == 0 && env[4] != L'\0') {
+				WorkspaceSetCurrentSshEnv(env + 4);
+			}
 		}
 	}
 	{
