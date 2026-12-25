@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20ARM64-0078D4.svg)](#系统要求)
 [![Latest Release](https://img.shields.io/github/v/release/peitianyu/NotaCode)](https://github.com/peitianyu/NotaCode/releases/latest)
 
-![NotaCode 界面：工作区文件树、C++ 编辑器、内置终端与 AI Agent](doc/screenshot.png)
+![NotaCode 界面：自定义标题栏与标签栏、工作区文件树、C++ 编辑器、内置终端与状态栏](doc/screenshot.png)
 
 ---
 

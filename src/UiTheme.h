@@ -93,6 +93,10 @@ const UiColors &UiTheme_Colors() noexcept;
 const UiTerminalColors &UiTheme_TerminalColors() noexcept;
 const UiGitColors &UiTheme_GitColors() noexcept;
 bool UiTheme_IsDark() noexcept;
+
+// True when Windows High Contrast mode is active (theme tokens are then
+// overridden with system colors in UiTheme_Load).
+bool UiTheme_IsHighContrast() noexcept;
 // Density: 0 = default, 1 = compact, 2 = comfortable.
 int UiTheme_Density() noexcept;
 

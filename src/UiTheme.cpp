@@ -34,7 +34,7 @@ static const UiColors kDarkColors = {
 	/*textMuted*/    RGB(0x8B, 0x94, 0x9E),
 	/*textDim*/      RGB(0x6E, 0x76, 0x81),
 	/*accent*/       RGB(0x56, 0x9C, 0xD6),
-	/*accentFg*/     RGB(0xFF, 0xFF, 0xFF),
+	/*accentFg*/     RGB(0x0B, 0x12, 0x20),
 	/*hover*/        RGB(0x24, 0x25, 0x26),
 	/*active*/       RGB(0x2A, 0x2B, 0x2C),
 	/*danger*/       RGB(0xFF, 0x7B, 0x72),
@@ -50,15 +50,15 @@ static const UiColors kLightColors = {
 	/*border*/       RGB(0xD8, 0xD8, 0xD8),
 	/*borderSubtle*/ RGB(0xE8, 0xE8, 0xE8),
 	/*text*/         RGB(0x3B, 0x3B, 0x3B),
-	/*textMuted*/    RGB(0x6E, 0x76, 0x81),
-	/*textDim*/      RGB(0xA0, 0xA4, 0xAA),
-	/*accent*/       RGB(0x00, 0x7A, 0xCC),
+	/*textMuted*/    RGB(0x5B, 0x64, 0x70),
+	/*textDim*/      RGB(0x7F, 0x86, 0x8F),
+	/*accent*/       RGB(0x00, 0x69, 0xAE),
 	/*accentFg*/     RGB(0xFF, 0xFF, 0xFF),
 	/*hover*/        RGB(0xE8, 0xE8, 0xE8),
 	/*active*/       RGB(0xDC, 0xDC, 0xDC),
 	/*danger*/       RGB(0xCD, 0x31, 0x31),
-	/*warn*/         RGB(0xBF, 0x88, 0x03),
-	/*ok*/           RGB(0x09, 0x86, 0x58),
+	/*warn*/         RGB(0x8F, 0x65, 0x00),
+	/*ok*/           RGB(0x08, 0x7D, 0x52),
 };
 
 // One Dark / One Light ANSI palette for the embedded terminal.
@@ -156,6 +156,44 @@ static UiFontRole BaseFontRole(UiFontRole role) noexcept {
 
 bool UiTheme_IsDark() noexcept {
 	return DarkMode_IsActive() != 0;
+}
+
+static bool QueryHighContrast() noexcept {
+	HIGHCONTRASTW hc{};
+	hc.cbSize = sizeof(hc);
+	return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+bool UiTheme_IsHighContrast() noexcept {
+	return QueryHighContrast();
+}
+
+static void ApplyHighContrastColors() noexcept {
+	const COLORREF window = GetSysColor(COLOR_BTNFACE);
+	const COLORREF surface = GetSysColor(COLOR_WINDOW);
+	const COLORREF text = GetSysColor(COLOR_WINDOWTEXT);
+	const COLORREF highlight = GetSysColor(COLOR_HIGHLIGHT);
+	const COLORREF highlightText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+	const COLORREF hoverBg = GetSysColor(COLOR_BTNSHADOW);
+	s_colors.window = window;
+	s_colors.surface = surface;
+	s_colors.elevated = surface;
+	s_colors.border = text;
+	s_colors.borderSubtle = GetSysColor(COLOR_GRAYTEXT);
+	s_colors.text = text;
+	s_colors.textMuted = text;
+	s_colors.textDim = GetSysColor(COLOR_GRAYTEXT);
+	s_colors.accent = highlight;
+	s_colors.accentFg = highlightText;
+	s_colors.hover = hoverBg;
+	s_colors.active = hoverBg;
+	s_colors.danger = text;
+	s_colors.warn = text;
+	s_colors.ok = text;
+	s_termColors.fore = text;
+	s_termColors.back = surface;
+	s_termColors.cursor = text;
+	s_termColors.selection = highlight;
 }
 
 UINT UiTheme_Message() noexcept {
@@ -315,6 +353,9 @@ void UiTheme_Load() noexcept {
 		for (int i = 0; i < UiFont_BaseCount; ++i) {
 			lstrcpynW(s_fontSpec[i], kDefaultFontSpec[i], COUNTOF(s_fontSpec[i]));
 		}
+	}
+	if (QueryHighContrast()) {
+		ApplyHighContrastColors();
 	}
 	UiTheme_InvalidateFonts();
 }

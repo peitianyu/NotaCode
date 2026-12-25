@@ -1428,15 +1428,15 @@ elevated=#FFFFFF
 border=#D8D8D8
 borderSubtle=#E8E8E8
 text=#3B3B3B
-textMuted=#6E7681
-textDim=#A0A4AA
-accent=#007ACC
+textMuted=#5B6470
+textDim=#7F868F
+accent=#0069AE
 accentFg=#FFFFFF
 hover=#E8E8E8
 active=#DCDCDC
 danger=#CD3131
-warn=#BF8803
-ok=#098658
+warn=#8F6500
+ok=#087D52
 ; 0 disables hover/fade animations (system "show animations" also disables them)
 animations=1
 [UiFonts]

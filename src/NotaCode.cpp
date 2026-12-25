@@ -1394,6 +1394,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 		DarkMode_HandleSettingChange(hwnd, lParam);
 		SendMessage(hwndEdit, WM_SETTINGCHANGE, wParam, lParam);
 		Style_SetLexer(pLexCurrent, false); // override base elements
+		if (lParam != 0 && lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"HighContrast") == 0) {
+			UiTheme_Refresh(hwnd);
+		}
 		break;
 
 	case WM_SYSCOLORCHANGE:
@@ -1401,6 +1404,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 		SendMessage(hwndToolbar, WM_SYSCOLORCHANGE, wParam, lParam);
 		SendMessage(hwndEdit, WM_SYSCOLORCHANGE, wParam, lParam);
 		Style_SetLexer(pLexCurrent, false); // override base elements
+		if (UiTheme_IsHighContrast()) {
+			UiTheme_Refresh(hwnd);
+		}
 		break;
 
 	case WM_TIMER:
