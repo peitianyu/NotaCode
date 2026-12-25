@@ -328,6 +328,9 @@ enum {
 
 struct TreePromptData {
 	HWND hwndEdit;
+	HWND hwndHint;
+	HBRUSH brWindow;
+	HBRUSH brEdit;
 	bool done;
 	bool ok;
 };
@@ -352,13 +355,52 @@ static LRESULT CALLBACK TreePromptEditProc(HWND hwnd, UINT umsg, WPARAM wParam, 
 }
 
 static LRESULT CALLBACK TreePromptWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	TreePromptData *pd = reinterpret_cast<TreePromptData *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 	if (umsg == WM_CLOSE) {
-		TreePromptData *pd = reinterpret_cast<TreePromptData *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 		if (pd != nullptr) {
 			pd->done = true;
 			pd->ok = false;
 		}
 		return 0;
+	}
+	if (pd != nullptr) {
+		const UiColors &c = UiTheme_Colors();
+		if (umsg == WM_ERASEBKGND) {
+			RECT rc;
+			GetClientRect(hwnd, &rc);
+			FillRect(reinterpret_cast<HDC>(wParam), &rc, pd->brWindow);
+			return 1;
+		}
+		if (umsg == WM_CTLCOLORSTATIC) {
+			HDC dc = reinterpret_cast<HDC>(wParam);
+			SetBkMode(dc, TRANSPARENT);
+			SetBkColor(dc, c.window);
+			SetTextColor(dc, reinterpret_cast<HWND>(lParam) == pd->hwndHint ? c.textDim : c.textMuted);
+			return reinterpret_cast<LRESULT>(pd->brWindow);
+		}
+		if (umsg == WM_CTLCOLOREDIT) {
+			HDC dc = reinterpret_cast<HDC>(wParam);
+			SetBkColor(dc, c.elevated);
+			SetTextColor(dc, c.text);
+			return reinterpret_cast<LRESULT>(pd->brEdit);
+		}
+		if (umsg == WM_PAINT) {
+			PAINTSTRUCT ps;
+			HDC dc = BeginPaint(hwnd, &ps);
+			if (dc != nullptr && pd->hwndEdit != nullptr) {
+				RECT rc;
+				GetWindowRect(pd->hwndEdit, &rc);
+				MapWindowPoints(nullptr, hwnd, reinterpret_cast<LPPOINT>(&rc), 2);
+				InflateRect(&rc, 1, 1);
+				UiDraw::StrokeRoundRect(dc, rc, NcScale(4), c.border, 1);
+			}
+			EndPaint(hwnd, &ps);
+			return 0;
+		}
+		if (umsg == UiTheme_Message()) {
+			InvalidateRect(hwnd, nullptr, TRUE);
+			return 0;
+		}
 	}
 	return DefWindowProcW(hwnd, umsg, wParam, lParam);
 }
@@ -374,7 +416,6 @@ static bool TreePromptText(HWND owner, LPCWSTR lpszTitle, LPCWSTR lpszLabel, LPC
 		wc.lpfnWndProc = TreePromptWndProc;
 		wc.hInstance = hInst;
 		wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-		wc.hbrBackground = reinterpret_cast<HBRUSH>(static_cast<INT_PTR>(COLOR_BTNFACE) + 1);
 		wc.lpszClassName = L"NP4TreePrompt";
 		RegisterClassExW(&wc);
 		bRegistered = true;
@@ -394,15 +435,14 @@ static bool TreePromptText(HWND owner, LPCWSTR lpszTitle, LPCWSTR lpszLabel, LPC
 	}
 	TreePromptData pd;
 	memset(&pd, 0, sizeof(pd));
-	SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pd));
 
 	const int pad = MulDiv(16, dpi, 96);
 	const int lineH = MulDiv(20, dpi, 96);
 	const int editH = MulDiv(24, dpi, 96);
-	HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+	HFONT hFont = UiTheme_Font(UiFont_Body);
 	HWND hLabel = CreateWindowExW(0, WC_STATICW, lpszLabel, WS_CHILD | WS_VISIBLE | SS_LEFT,
 		pad, pad, w - pad * 2 - 16, lineH, hwnd, nullptr, hInst, nullptr);
-	HWND hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, lpszInitial,
+	HWND hEdit = CreateWindowExW(0, WC_EDITW, lpszInitial,
 		WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
 		pad, pad + lineH + 4, w - pad * 2 - 16, editH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1)), hInst, nullptr);
 	HWND hHint = CreateWindowExW(0, WC_STATICW, UiText(L"Enter = OK    Esc = Cancel", L"回车确认 · Esc 取消"),
@@ -414,9 +454,15 @@ static bool TreePromptText(HWND owner, LPCWSTR lpszTitle, LPCWSTR lpszLabel, LPC
 	}
 	SendMessageW(hLabel, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
 	SendMessageW(hEdit, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
-	SendMessageW(hHint, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
+	SendMessageW(hHint, WM_SETFONT, reinterpret_cast<WPARAM>(UiTheme_Font(UiFont_Small)), TRUE);
+	SendMessageW(hEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(NcScale(6), NcScale(6)));
 
 	pd.hwndEdit = hEdit;
+	pd.hwndHint = hHint;
+	pd.brWindow = CreateSolidBrush(UiTheme_Colors().window);
+	pd.brEdit = CreateSolidBrush(UiTheme_Colors().elevated);
+	SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pd));
+	DarkMode_SetDarkTitleBar(hwnd, DarkMode_IsActive());
 	g_promptOldEditProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(TreePromptEditProc)));
 	SetWindowLongPtrW(hEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&pd));
 
@@ -447,7 +493,10 @@ static bool TreePromptText(HWND owner, LPCWSTR lpszTitle, LPCWSTR lpszLabel, LPC
 		}
 	}
 	SetWindowLongPtrW(hEdit, GWLP_USERDATA, 0);
+	SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
 	DestroyWindow(hwnd);
+	if (pd.brWindow != nullptr) DeleteObject(pd.brWindow);
+	if (pd.brEdit != nullptr) DeleteObject(pd.brEdit);
 	SetForegroundWindow(owner);
 	if (hwndTree != nullptr) {
 		SetFocus(hwndTree);
@@ -696,8 +745,12 @@ static void TreeSelectPath(HTREEITEM hDirItem, LPCWSTR lpszFullPath) noexcept {
 	for (HTREEITEM h = TreeFirstChild(hDirItem); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
 		WCHAR path[MAX_PATH];
 		if (TreeGetItemPath(h, path, COUNTOF(path)) && _wcsicmp(path, lpszFullPath) == 0) {
+			g_treeSel.clear();
+			g_treeSel.push_back(path);
+			g_treeAnchor = path;
 			TreeView_SelectItem(hwndTree, h);
 			TreeView_EnsureVisible(hwndTree, h);
+			TreeApplySelectionVisuals();
 			break;
 		}
 	}
@@ -1571,11 +1624,14 @@ static void TreeDrawRow(NMTVCUSTOMDRAW *cd) noexcept {
 	if (UiDraw::Begin(hdc, slot, bg, &surf)) {
 		const RECT local = { 0, 0, iconW, iconW };
 		if (isDir) {
+			const COLORREF ink = selected ? colors.text : colors.textMuted;
 			if (hasChildren) {
-				const COLORREF ink = selected ? colors.text : colors.textMuted;
 				UiDraw::DrawIcon(surf.dc,
 					expanded ? UiDraw::Icon_ChevronDown : UiDraw::Icon_ChevronRight,
 					local, ink);
+			} else {
+				// an empty folder (a freshly created one too) still shows a glyph
+				UiDraw::DrawIcon(surf.dc, UiDraw::Icon_Folder, local, ink);
 			}
 		} else if (himlTree != nullptr) {
 			ImageList_Draw(himlTree, TreeGetIconIndex(path.c_str(), false),
