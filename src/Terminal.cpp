@@ -393,17 +393,15 @@ static bool TermFindBundledXServer(TermBundledXServer &out) noexcept {
 }
 
 static bool TermEnsureBundledXServer() noexcept {
-	static int s_state = 0;	// 0 = not probed, 1 = bundled, -1 = none
-	static bool s_launched = false;
+	static HANDLE s_proc = nullptr;
 	static TermBundledXServer s_server;
-	if (s_state == 0) {
-		s_state = TermFindBundledXServer(s_server) ? 1 : -1;
+	if (!TermFindBundledXServer(s_server)) return false;
+	if (s_proc != nullptr) {
+		if (WaitForSingleObject(s_proc, 0) == WAIT_TIMEOUT) return true;
+		CloseHandle(s_proc);
+		s_proc = nullptr;
 	}
-	if (s_state < 0) return false;
-	if (s_launched || TermTcpPortListening(6000)) {
-		s_launched = true;
-		return true;
-	}
+	if (TermTcpPortListening(6000)) return true;
 	int screenW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
 	int screenH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 	if (screenW <= 0) screenW = GetSystemMetrics(SM_CXSCREEN);
@@ -421,11 +419,7 @@ static bool TermEnsureBundledXServer() noexcept {
 	memset(&pi, 0, sizeof(pi));
 	if (CreateProcessW(s_server.path.c_str(), cmd, nullptr, nullptr, FALSE, 0, nullptr, s_server.dir.c_str(), &si, &pi)) {
 		CloseHandle(pi.hThread);
-		CloseHandle(pi.hProcess);
-		s_launched = true;
-		for (int i = 0; i < 20 && !TermTcpPortListening(6000); i++) {
-			Sleep(50);
-		}
+		s_proc = pi.hProcess;
 		return true;
 	}
 	return false;
@@ -3018,6 +3012,9 @@ static void TermSendUtf8Char(TermSession *s, uint32_t cp) noexcept {
 
 // ------------------------------------------------------------------ window proc
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	if (umsg == WM_SETFOCUS || umsg == WM_LBUTTONDOWN) {
+		TermEnsureBundledXServer();
+	}
 	if (umsg == UiTheme_Message()) {
 		TermApplyThemeColors();
 		if (gFont != nullptr) {
