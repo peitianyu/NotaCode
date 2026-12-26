@@ -312,9 +312,11 @@ static bool TermHasWsl() noexcept {
 //----------------------------------------------------------------------
 // bundled X server for WSL1 / X11 GUI apps
 //
-// If vcxsrv.exe / Xming.exe / XWin.exe is placed next to NotaCode.exe (or in
-// an xserver / vcxsrv / xming subfolder), start it on display :0 the first
-// time a terminal opens and pass DISPLAY=127.0.0.1:0 into WSL through WSLENV.
+// WSL1 has no built-in display server. If vcxsrv.exe / Xming.exe / XWin.exe is
+// placed next to NotaCode.exe (or in an xserver / vcxsrv / xming subfolder),
+// start it on display :0 and pass DISPLAY=127.0.0.1:0 into WSL1 through WSLENV.
+// WSL2 uses its built-in WSLg display server (DISPLAY=:0) and must not be
+// overridden with a Windows X server address.
 //----------------------------------------------------------------------
 
 struct TermBundledXServer {
@@ -532,6 +534,94 @@ static bool TermWslDistroFromCmd(LPCWSTR lpszCmd, WCHAR *pszDistro, int cchDistr
 		}
 	}
 	return false;
+}
+
+// Actual WSL version of a distribution (1 or 2); 0 when unknown.
+// The registry Version value is not reliable on recent WSL builds, so inspect
+// the storage layout first: WSL2 keeps ext4.vhdx, WSL1 keeps a rootfs folder.
+static int TermWslDistroVersion(LPCWSTR lpszDistro) noexcept {
+	HKEY hRoot = nullptr;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ, &hRoot) != ERROR_SUCCESS) {
+		return 0;
+	}
+	WCHAR keyName[64] = L"";
+	if (lpszDistro == nullptr || *lpszDistro == L'\0') {
+		DWORD type = 0;
+		DWORD cb = sizeof(keyName) - sizeof(WCHAR);
+		if (RegQueryValueExW(hRoot, L"DefaultDistribution", nullptr, &type, reinterpret_cast<BYTE *>(keyName), &cb) == ERROR_SUCCESS && type == REG_SZ) {
+			keyName[COUNTOF(keyName) - 1] = L'\0';
+		}
+	} else {
+		for (DWORD idx = 0; ; idx++) {
+			WCHAR sub[64];
+			DWORD cch = COUNTOF(sub);
+			if (RegEnumKeyExW(hRoot, idx, sub, &cch, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+			HKEY hDistro = nullptr;
+			if (RegOpenKeyExW(hRoot, sub, 0, KEY_READ, &hDistro) != ERROR_SUCCESS) continue;
+			WCHAR name[128] = L"";
+			DWORD cb = sizeof(name) - sizeof(WCHAR);
+			DWORD type = 0;
+			if (RegQueryValueExW(hDistro, L"DistributionName", nullptr, &type, reinterpret_cast<BYTE *>(name), &cb) == ERROR_SUCCESS
+				&& type == REG_SZ && _wcsicmp(name, lpszDistro) == 0) {
+				lstrcpynW(keyName, sub, COUNTOF(keyName));
+				RegCloseKey(hDistro);
+				break;
+			}
+			RegCloseKey(hDistro);
+		}
+	}
+	DWORD regVersion = 0;
+	WCHAR basePath[MAX_PATH] = L"";
+	WCHAR vhdName[64] = L"ext4.vhdx";
+	if (keyName[0] != L'\0') {
+		HKEY hDistro = nullptr;
+		if (RegOpenKeyExW(hRoot, keyName, 0, KEY_READ, &hDistro) == ERROR_SUCCESS) {
+			DWORD type = 0;
+			DWORD cb = sizeof(basePath) - sizeof(WCHAR);
+			if (RegQueryValueExW(hDistro, L"BasePath", nullptr, &type, reinterpret_cast<BYTE *>(basePath), &cb) == ERROR_SUCCESS && type == REG_SZ) {
+				basePath[COUNTOF(basePath) - 1] = L'\0';
+			}
+			cb = sizeof(vhdName) - sizeof(WCHAR);
+			if (RegQueryValueExW(hDistro, L"VhdFileName", nullptr, &type, reinterpret_cast<BYTE *>(vhdName), &cb) != ERROR_SUCCESS || type != REG_SZ || vhdName[0] == L'\0') {
+				lstrcpynW(vhdName, L"ext4.vhdx", COUNTOF(vhdName));
+			}
+			vhdName[COUNTOF(vhdName) - 1] = L'\0';
+			cb = sizeof(regVersion);
+			if (RegQueryValueExW(hDistro, L"Version", nullptr, &type, reinterpret_cast<BYTE *>(&regVersion), &cb) != ERROR_SUCCESS || type != REG_DWORD) {
+				regVersion = 0;
+			}
+			RegCloseKey(hDistro);
+		}
+	}
+	RegCloseKey(hRoot);
+	if (basePath[0] != L'\0') {
+		WCHAR path[MAX_PATH * 2];
+		lstrcpynW(path, basePath, COUNTOF(path));
+		PathAppendW(path, vhdName);
+		const DWORD vhdAttrs = GetFileAttributesW(path);
+		if (vhdAttrs != INVALID_FILE_ATTRIBUTES && (vhdAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+			return 2;
+		}
+		lstrcpynW(path, basePath, COUNTOF(path));
+		PathAppendW(path, L"rootfs");
+		const DWORD rootAttrs = GetFileAttributesW(path);
+		if (rootAttrs != INVALID_FILE_ATTRIBUTES && (rootAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+			return 1;
+		}
+	}
+	if (regVersion == 1) return 1;
+	if (regVersion == 2) return 2;
+	return 0;
+}
+
+static int TermWslShellVersion(LPCWSTR lpszCmd) noexcept {
+	if (!TermIsWslShell(lpszCmd)) return 0;
+	WCHAR distro[128];
+	distro[0] = L'\0';
+	if (TermWslDistroFromCmd(lpszCmd, distro, COUNTOF(distro)) && distro[0] != L'\0') {
+		return TermWslDistroVersion(distro);
+	}
+	return TermWslDistroVersion(nullptr);
 }
 
 // wsl.exe takes a quoted distribution name literally: `wsl -d "Ubuntu"` reports
@@ -1501,7 +1591,9 @@ static bool TermSessionStart(TermSession *s) noexcept {
 				TermBuildCmdLine(lpszShell, startDir, cmdLine, COUNTOF(cmdLine));
 			}
 
-			const bool bX11 = TermEnsureBundledXServer();
+			const int wslVersion = TermWslShellVersion(lpszShell);
+			// WSL2 uses WSLg (DISPLAY=:0); never override it with the Windows X server.
+			const bool bX11 = (wslVersion == 1) && TermEnsureBundledXServer();
 			std::vector<WCHAR> envBlock;
 			LPVOID lpEnvironment = nullptr;
 			if (bX11 && TermBuildX11EnvBlock(envBlock)) {
@@ -3013,7 +3105,11 @@ static void TermSendUtf8Char(TermSession *s, uint32_t cp) noexcept {
 // ------------------------------------------------------------------ window proc
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	if (umsg == WM_SETFOCUS || umsg == WM_LBUTTONDOWN) {
-		TermEnsureBundledXServer();
+		TermSession *s = TermActiveSession();
+		LPCWSTR lpszShell = (s != nullptr && s->shell[0] != L'\0') ? s->shell : TerminalGetShell();
+		if (TermWslShellVersion(lpszShell) == 1) {
+			TermEnsureBundledXServer();
+		}
 	}
 	if (umsg == UiTheme_Message()) {
 		TermApplyThemeColors();
