@@ -445,7 +445,15 @@ void OpenItem(int index) noexcept {
 	if (!env.empty()) ApplyEnvLabel(env);
 	if (path.empty()) return;
 	if (isDir) {
-		WorkspaceSetFolder(path.c_str());
+		std::wstring target = path;
+		WCHAR wslDistro[128] = L"";
+		if (TerminalCurrentWslDistroName(wslDistro, COUNTOF(wslDistro))) {
+			WCHAR mapped[2 * MAX_PATH];
+			if (WorkspaceWslPathFromLocal(path.c_str(), wslDistro, mapped, COUNTOF(mapped))) {
+				target = mapped;
+			}
+		}
+		WorkspaceSetFolder(target.c_str());
 		if (!PanelIsVisible(PanelSlot_Sidebar) && g_hwndParent != nullptr) {
 			PanelToggle(PanelSlot_Sidebar, g_hwndParent);
 		}

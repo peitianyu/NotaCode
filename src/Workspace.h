@@ -21,6 +21,8 @@ void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept;
 void WorkspaceRefreshUI() noexcept;					// statusbar + file tree (after window created)
 void WorkspaceStartupDone() noexcept;				// command line folder applied: allow remote connection
 bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept;	// folder picker; returns true if changed
+// Map a local folder to the WSL UNC path for the given distribution (D:\work -> \\wsl.localhost\<distro>\mnt\d\work).
+bool WorkspaceWslPathFromLocal(LPCWSTR lpszLocal, LPCWSTR lpszDistro, LPWSTR pszOut, int cchOut) noexcept;
 
 // SSH remote folder: "ssh://user@host:port/folder" is used as the workspace root
 bool WorkspaceOpenSshDlg(HWND hwnd) noexcept;		// "Connect to SSH Folder..." dialog

@@ -1816,9 +1816,46 @@ bool WslResolveSymlink(LPCWSTR lpszWinPath, LPWSTR lpszOut, int cchOut) noexcept
 	return true;
 }
 
+bool WslUncSplitPath(LPCWSTR lpszWin, LPWSTR pszDistro, int cchDistro, LPWSTR pszLinux, int cchLinux) noexcept {
+	if (lpszWin == nullptr) return false;
+	static const WCHAR kLocal[] = L"\\\\wsl.localhost\\";
+	static const WCHAR kDollar[] = L"\\\\wsl$\\";
+	LPCWSTR rest = nullptr;
+	if (_wcsnicmp(lpszWin, kLocal, COUNTOF(kLocal) - 1) == 0) {
+		rest = lpszWin + COUNTOF(kLocal) - 1;
+	} else if (_wcsnicmp(lpszWin, kDollar, COUNTOF(kDollar) - 1) == 0) {
+		rest = lpszWin + COUNTOF(kDollar) - 1;
+	} else {
+		return false;
+	}
+	LPCWSTR slash = wcschr(rest, L'\\');
+	const size_t dlen = slash ? static_cast<size_t>(slash - rest) : wcslen(rest);
+	if (dlen == 0) return false;
+	if (pszDistro != nullptr && cchDistro > 0) {
+		size_t n = dlen;
+		if (n >= static_cast<size_t>(cchDistro)) n = static_cast<size_t>(cchDistro - 1);
+		memcpy(pszDistro, rest, n * sizeof(WCHAR));
+		pszDistro[n] = L'\0';
+	}
+	if (pszLinux != nullptr && cchLinux > 0) {
+		int len = 0;
+		pszLinux[len++] = L'/';
+		const WCHAR *p = slash ? slash + 1 : rest + dlen;
+		for (; *p != L'\0'; ++p) {
+			if (len >= cchLinux - 1) return false;
+			pszLinux[len++] = (*p == L'\\') ? L'/' : *p;
+		}
+		pszLinux[len] = L'\0';
+	}
+	return true;
+}
+
 bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept {
 	if (lpszWin == nullptr || lpszWsl == nullptr || cchWsl < 12 || lpszWin[0] == L'\0') {
 		return false;
+	}
+	if (WslUncSplitPath(lpszWin, nullptr, 0, lpszWsl, cchWsl)) {
+		return true;
 	}
 	WCHAR drive = lpszWin[0];
 	if (drive >= L'A' && drive <= L'Z') {

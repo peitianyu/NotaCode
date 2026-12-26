@@ -99,13 +99,64 @@ const std::wstring &FindGitExe() noexcept {
 	return g_gitExe;
 }
 
+const std::wstring &FindWslExe() noexcept {
+	static std::wstring wslExe;
+	static bool lookedUp = false;
+	if (lookedUp) return wslExe;
+	lookedUp = true;
+	WCHAR buf[MAX_PATH];
+	if (SearchPathW(nullptr, L"wsl.exe", nullptr, COUNTOF(buf), buf, nullptr) != 0) {
+		wslExe = buf;
+	}
+	return wslExe;
+}
+
+// A WSL workspace is a \\wsl.localhost\<distro>\... UNC path on the Windows side,
+// but git runs inside the distribution with the Linux path as working directory.
+// g_repoRoot comes back from git as /home/..., so an absolute Linux path also
+// counts as WSL when the workspace is a WSL UNC path.
+bool GitWslContext(const std::wstring &cwd, std::wstring &distro, std::wstring &linuxCwd) noexcept {
+	WCHAR d[128] = L"", l[1024] = L"";
+	if (!cwd.empty() && WslUncSplitPath(cwd.c_str(), d, COUNTOF(d), l, COUNTOF(l))) {
+		distro = d;
+		linuxCwd = l;
+		return true;
+	}
+	if (!cwd.empty() && cwd[0] == L'/') {
+		LPCWSTR ws = WorkspaceGetFolder();
+		if (ws != nullptr && WslUncSplitPath(ws, d, COUNTOF(d), l, COUNTOF(l))) {
+			distro = d;
+			linuxCwd = cwd;
+			return true;
+		}
+	}
+	return false;
+}
+
+std::wstring QuoteWinArg(const std::wstring &arg) noexcept {
+	if (arg.find_first_of(L" 	\"") == std::wstring::npos) {
+		return arg;
+	}
+	return L"\"" + arg + L"\"";
+}
+
 // Runs `git <args>` in `cwd`, returning stdout+stderr as UTF-8 text.
 std::string RunGit(const std::wstring &args, const std::wstring &cwd, bool *okOut = nullptr) noexcept {
 	if (okOut != nullptr) *okOut = false;
-	const std::wstring &exe = FindGitExe();
-	if (exe.empty()) return std::string();
-
-	std::wstring cmdline = L"\"" + exe + L"\" -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
+	std::wstring distro, linuxCwd;
+	const bool bWsl = GitWslContext(cwd, distro, linuxCwd);
+	std::wstring cmdline;
+	if (bWsl) {
+		const std::wstring &wslExe = FindWslExe();
+		if (wslExe.empty()) return std::string();
+		cmdline = L"\"" + wslExe + L"\" -d " + QuoteWinArg(distro)
+			+ L" --cd " + QuoteWinArg(linuxCwd)
+			+ L" -- git -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
+	} else {
+		const std::wstring &exe = FindGitExe();
+		if (exe.empty()) return std::string();
+		cmdline = L"\"" + exe + L"\" -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
+	}
 
 	SECURITY_ATTRIBUTES sa;
 	memset(&sa, 0, sizeof(sa));
@@ -129,8 +180,9 @@ std::string RunGit(const std::wstring &args, const std::wstring &cwd, bool *okOu
 	si.hStdError = wr;
 
 	std::wstring mutableCmd = cmdline;
+	const LPCWSTR lpCwd = (!bWsl && !cwd.empty()) ? cwd.c_str() : nullptr;
 	const BOOL created = CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW, nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+		CREATE_NO_WINDOW, nullptr, lpCwd, &si, &pi);
 	CloseHandle(wr);
 	if (!created) {
 		CloseHandle(rd);
@@ -234,6 +286,33 @@ HWND g_sbRight = nullptr;
 bool g_visible = false;
 
 std::wstring g_repoRoot;
+
+// Windows path of a repository-relative file; WSL repositories live under a
+// \\wsl.localhost\ UNC path while git reports their POSIX root.
+std::wstring GitFilePath(const std::wstring &rel) noexcept {
+	if (!g_repoRoot.empty() && g_repoRoot[0] == L'/') {
+		std::wstring posix = g_repoRoot;
+		if (posix.back() != L'/') posix += L'/';
+		for (WCHAR ch : rel) {
+			posix += (ch == L'\\') ? L'/' : ch;
+		}
+		WCHAR d[128] = L"", l[1024] = L"";
+		LPCWSTR ws = WorkspaceGetFolder();
+		if (ws != nullptr && WslUncSplitPath(ws, d, COUNTOF(d), l, COUNTOF(l))) {
+			WCHAR win[2 * MAX_PATH];
+			if (WinPathFromWslPath(posix.c_str(), d, win, COUNTOF(win))) {
+				return win;
+			}
+		}
+	}
+	std::wstring full = g_repoRoot + L"\\";
+	full += rel;
+	for (WCHAR &ch : full) {
+		if (ch == L'/') ch = L'\\';
+	}
+	return full;
+}
+
 std::wstring g_branch;
 std::wstring g_error;		// non-empty: show centered message
 std::vector<GitCommit> g_commits;
@@ -516,10 +595,7 @@ void AppendDiffLines(const std::wstring &diffText) noexcept {
 
 void AppendUntrackedDiff(const std::wstring &rel) noexcept {
 	// only synthesize for small text files
-	std::wstring full = g_repoRoot + L"\\" + rel;
-	for (WCHAR &ch : full) {
-		if (ch == L'/') ch = L'\\';
-	}
+	const std::wstring full = GitFilePath(rel);
 	HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
 		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (h == INVALID_HANDLE_VALUE) return;
@@ -740,10 +816,7 @@ void BuildWorktreeFiles() noexcept {
 	// untracked files: approximate additions by counting lines
 	for (GitFile &f : g_files) {
 		if (f.status != L"??" || f.adds >= 0) continue;
-		std::wstring full = g_repoRoot + L"\\" + f.path;
-		for (WCHAR &ch : full) {
-			if (ch == L'/') ch = L'\\';
-		}
+		const std::wstring full = GitFilePath(f.path);
 		HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
 			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (h == INVALID_HANDLE_VALUE) continue;
@@ -911,13 +984,15 @@ void RefreshRepo(bool keepSelection) noexcept {
 	g_repoRoot.clear();
 	g_error.clear();
 
-	const std::wstring &gitExe = FindGitExe();
-	if (gitExe.empty()) {
-		g_error = U(L"git.exe was not found on PATH.", L"未在 PATH 中找到 git.exe。");
+	const std::wstring startDir = FindStartDir();
+	std::wstring wslDistro, wslCwd;
+	const bool bWsl = GitWslContext(startDir, wslDistro, wslCwd);
+	if (bWsl ? FindWslExe().empty() : FindGitExe().empty()) {
+		g_error = bWsl ? U(L"wsl.exe was not found on PATH.", L"未在 PATH 中找到 wsl.exe。")
+			: U(L"git.exe was not found on PATH.", L"未在 PATH 中找到 git.exe。");
 		LoadDetailsForSelection();
 		return;
 	}
-	const std::wstring startDir = FindStartDir();
 	bool ok = false;
 	std::wstring root = RunGitW(L"rev-parse --show-toplevel", startDir, &ok);
 	root = Trim(root);
@@ -1872,10 +1947,26 @@ void GitViewShowLineHistory(HWND ownerMain, LPCWSTR filePath, int line) noexcept
 	}
 	if (!ok || root.empty()) return;
 
-	std::wstring rel = file;
-	if (_wcsnicmp(file.c_str(), root.c_str(), root.size()) == 0
-		&& file.size() > root.size() && (file[root.size()] == L'\\' || file[root.size()] == L'/')) {
-		rel = file.substr(root.size() + 1);
+	std::wstring rel;
+	if (!root.empty() && root[0] == L'/') {
+		WCHAR fd[128] = L"", fl[1024] = L"";
+		if (WslUncSplitPath(file.c_str(), fd, COUNTOF(fd), fl, COUNTOF(fl))) {
+			std::wstring prefix = root;
+			while (prefix.size() > 1 && prefix.back() == L'/') prefix.pop_back();
+			const size_t flLen = wcslen(fl);
+			if (flLen > prefix.size() && wcsncmp(fl, prefix.c_str(), prefix.size()) == 0 && fl[prefix.size()] == L'/') {
+				rel = fl + prefix.size() + 1;
+			} else {
+				rel = fl;
+			}
+		}
+	}
+	if (rel.empty()) {
+		rel = file;
+		if (_wcsnicmp(file.c_str(), root.c_str(), root.size()) == 0
+				&& file.size() > root.size() && (file[root.size()] == L'\\' || file[root.size()] == L'/')) {
+			rel = file.substr(root.size() + 1);
+		}
 	}
 	rel = NormalizeGitPath(rel);
 	const std::wstring lineText = std::to_wstring(line);

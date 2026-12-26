@@ -10,6 +10,7 @@
 //   - hax agent cwd (P7)
 //======================================================================
 #include <windows.h>
+#include <algorithm>
 #include <windowsx.h>
 #include <shlwapi.h>
 #include <shlobj.h>
@@ -39,6 +40,8 @@
 
 extern HWND hwndMain;
 extern HWND hwndStatus;
+void NotaCodeSetTerminalShell(LPCWSTR shell) noexcept;
+static bool WorkspaceOpenRemoteFolderDlg(HWND hwnd) noexcept;
 
 static WCHAR szWorkspaceFolder[MAX_PATH] = L"";
 static WorkspaceSshProfile g_sshProfile = { L"", L"", L"", 22 };
@@ -175,6 +178,16 @@ void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {
 		RemoteDisconnect();
 		g_sshEnvName.clear();
 	}
+	if (NotaCodeIsInitialized() && !RemoteIsPath(szWorkspaceFolder)) {
+		WCHAR distro[128] = L"";
+		WCHAR curDistro[128] = L"";
+		if (WslUncSplitPath(szWorkspaceFolder, distro, COUNTOF(distro), nullptr, 0)
+				&& (!TerminalCurrentWslDistroName(curDistro, COUNTOF(curDistro)) || _wcsicmp(curDistro, distro) != 0)) {
+			WCHAR shell[600];
+			TerminalMakeWslShell(distro, shell, COUNTOF(shell));
+			NotaCodeSetTerminalShell(shell);
+		}
+	}
 	WorkspaceRefreshUI();
 	if (szWorkspaceFolder[0] != L'\0') {
 		if (!RemoteIsPath(szWorkspaceFolder)) {
@@ -196,7 +209,25 @@ void WorkspaceSetFolder(LPCWSTR lpszFolder) noexcept {
 	}
 }
 
-bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept {
+bool WorkspaceWslPathFromLocal(LPCWSTR lpszLocal, LPCWSTR lpszDistro, LPWSTR pszOut, int cchOut) noexcept {
+	if (lpszLocal == nullptr || pszOut == nullptr || cchOut <= 0) return false;
+	if (WslUncSplitPath(lpszLocal, nullptr, 0, nullptr, 0)) {
+		lstrcpynW(pszOut, lpszLocal, cchOut);
+		return true;
+	}
+	if (lpszDistro == nullptr || *lpszDistro == L'\0') return false;
+	WCHAR wsl[MAX_PATH + 32];
+	if (!WslPathFromWinPath(lpszLocal, wsl, COUNTOF(wsl))) return false;
+	std::wstring unc = std::wstring(L"\\\\wsl.localhost\\") + lpszDistro;
+	for (WCHAR *p = wsl; *p != L'\0'; ++p) {
+		unc += (*p == L'/') ? L'\\' : *p;
+	}
+	if (static_cast<int>(unc.size()) >= cchOut) return false;
+	lstrcpynW(pszOut, unc.c_str(), cchOut);
+	return true;
+}
+
+static bool WorkspaceOpenFolderDlgLocal(HWND hwnd, LPCWSTR lpszWslDistro) noexcept {
 	IFileOpenDialog *pDlg = nullptr;
 	const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pDlg));
 	if (FAILED(hr) || pDlg == nullptr) {
@@ -205,13 +236,45 @@ bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept {
 	DWORD dwOptions = 0;
 	pDlg->GetOptions(&dwOptions);
 	pDlg->SetOptions(dwOptions | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+	if (lpszWslDistro != nullptr && *lpszWslDistro != L'\0') {
+		std::wstring initial;
+		WCHAR curDistro[128] = L"", curLinux[MAX_PATH] = L"";
+		if (WslUncSplitPath(szWorkspaceFolder, curDistro, COUNTOF(curDistro), curLinux, COUNTOF(curLinux))
+				&& _wcsicmp(curDistro, lpszWslDistro) == 0) {
+			initial = szWorkspaceFolder;
+		} else {
+			const std::wstring root = std::wstring(L"\\\\wsl.localhost\\") + lpszWslDistro;
+			const std::wstring home = root + L"\\home";
+			initial = (GetFileAttributesW(home.c_str()) != INVALID_FILE_ATTRIBUTES) ? home : root;
+		}
+		IShellItem *pFolder = nullptr;
+		if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void **>(&pFolder)))) {
+			pDlg->SetFolder(pFolder);
+			pFolder->Release();
+		}
+		WCHAR title[256];
+		wsprintfW(title, UiText(L"Open Folder in WSL: %s", L"在 WSL 中打开文件夹：%s"), lpszWslDistro);
+		pDlg->SetTitle(title);
+	}
 	bool bOk = false;
 	if (SUCCEEDED(pDlg->Show(hwnd))) {
 		IShellItem *pItem = nullptr;
 		if (SUCCEEDED(pDlg->GetResult(&pItem))) {
 			PWSTR pszPath = nullptr;
 			if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) {
-				WorkspaceSetFolder(pszPath);
+				std::wstring selected = pszPath;
+				static const WCHAR kDollar[] = L"\\\\wsl$\\";
+				static const WCHAR kLocal[] = L"\\\\wsl.localhost\\";
+				if (_wcsnicmp(selected.c_str(), kDollar, COUNTOF(kDollar) - 1) == 0) {
+					selected = std::wstring(kLocal) + selected.substr(COUNTOF(kDollar) - 1);
+				}
+				if (lpszWslDistro != nullptr && *lpszWslDistro != L'\0') {
+					WCHAR mapped[2 * MAX_PATH];
+					if (WorkspaceWslPathFromLocal(selected.c_str(), lpszWslDistro, mapped, COUNTOF(mapped))) {
+						selected = mapped;
+					}
+				}
+				WorkspaceSetFolder(selected.c_str());
 				CoTaskMemFree(pszPath);
 				bOk = true;
 			}
@@ -224,6 +287,536 @@ bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept {
 		FileTreeFocus();
 	}
 	return bOk;
+}
+
+namespace {
+
+enum {
+	kWfList = 100,
+	kWfPath,
+	kWfGo,
+	kWfUp,
+	kWfRoot,
+	kWfLocal,
+	kWfOpen,
+	kWfCancel,
+};
+
+struct WslFolderDlgState {
+	HWND hwnd = nullptr;
+	HWND list = nullptr;
+	HWND path = nullptr;
+	HWND btnGo = nullptr;
+	HWND btnUp = nullptr;
+	HWND btnRoot = nullptr;
+	HWND btnLocal = nullptr;
+	HWND btnOpen = nullptr;
+	HWND btnCancel = nullptr;
+	std::wstring distro;
+	std::wstring linuxPath;
+	bool done = false;
+	bool accepted = false;
+	bool wantLocal = false;
+};
+
+std::wstring WslUncFromLinux(const std::wstring &distro, const std::wstring &linux) noexcept {
+	std::wstring unc = std::wstring(L"\\\\wsl.localhost\\") + distro;
+	for (WCHAR ch : linux) {
+		unc += (ch == L'/') ? L'\\' : ch;
+	}
+	return unc;
+}
+
+std::wstring WslWorkspaceRootFromLinux(const std::wstring &distro, const std::wstring &linux) noexcept {
+	WCHAR win[2 * MAX_PATH] = L"";
+	if (WinPathFromWslPath(linux.c_str(), distro.c_str(), win, COUNTOF(win)) && win[0] != L'\0' && win[1] == L':') {
+		return win;
+	}
+	return WslUncFromLinux(distro, linux);
+}
+
+std::wstring WslJoinPath(const std::wstring &dir, const std::wstring &name) noexcept {
+	if (dir.empty() || dir == L"/") return L"/" + name;
+	if (dir.back() == L'/') return dir + name;
+	return dir + L"/" + name;
+}
+
+std::wstring WslParentPath(const std::wstring &path) noexcept {
+	if (path.empty() || path == L"/") return std::wstring();
+	std::wstring t = path;
+	while (t.size() > 1 && t.back() == L'/') t.pop_back();
+	const size_t pos = t.rfind(L'/');
+	if (pos == std::wstring::npos || pos == 0) return L"/";
+	return t.substr(0, pos);
+}
+
+std::wstring WslNormalizeLinuxPath(const std::wstring &input, const std::wstring &distro) noexcept {
+	size_t a = 0, b = input.size();
+	while (a < b && (input[a] == L' ' || input[a] == L'	')) ++a;
+	while (b > a && (input[b - 1] == L' ' || input[b - 1] == L'	')) --b;
+	if (a >= b) return std::wstring();
+	const std::wstring raw = input.substr(a, b - a);
+	WCHAR d[128] = L"", l[1024] = L"";
+	if (WslUncSplitPath(raw.c_str(), d, COUNTOF(d), l, COUNTOF(l))) {
+		if (_wcsicmp(d, distro.c_str()) != 0) return std::wstring();
+		return l;
+	}
+	if (raw.size() >= 2 && raw[1] == L':') {
+		WCHAR linuxPath[1024] = L"";
+		if (WslPathFromWinPath(raw.c_str(), linuxPath, COUNTOF(linuxPath))) {
+			return linuxPath;
+		}
+		return std::wstring();
+	}
+	std::wstring p = raw;
+	for (WCHAR &ch : p) {
+		if (ch == L'\\') ch = L'/';
+	}
+	if (p.empty() || p[0] != L'/') {
+		p = L"/" + p;
+	}
+	std::vector<std::wstring> parts;
+	size_t start = 1;
+	while (start <= p.size()) {
+		size_t end = p.find(L'/', start);
+		if (end == std::wstring::npos) end = p.size();
+		const std::wstring seg = p.substr(start, end - start);
+		if (!seg.empty() && seg != L".") {
+			if (seg == L"..") {
+				if (!parts.empty()) parts.pop_back();
+			} else {
+				parts.push_back(seg);
+			}
+		}
+		if (end == p.size()) break;
+		start = end + 1;
+	}
+	std::wstring out = L"/";
+	for (size_t i = 0; i < parts.size(); ++i) {
+		if (i != 0) out += L'/';
+		out += parts[i];
+	}
+	return out;
+}
+
+const std::wstring &WslExeForPicker() noexcept {
+	static std::wstring exe;
+	static bool lookedUp = false;
+	if (!lookedUp) {
+		lookedUp = true;
+		WCHAR buf[MAX_PATH];
+		if (SearchPathW(nullptr, L"wsl.exe", nullptr, COUNTOF(buf), buf, nullptr) != 0) {
+			exe = buf;
+		}
+	}
+	return exe;
+}
+
+std::wstring WslQuoteArg(const std::wstring &arg) noexcept {
+	if (!arg.empty() && arg.find_first_of(L" 	\"	\"") == std::wstring::npos) {
+		return arg;
+	}
+	return L"\"" + arg + L"\"";
+}
+
+bool WslRunCapture(const std::wstring &distro, const std::wstring &linuxPath, std::string &out, DWORD &exitCode) noexcept {
+	out.clear();
+	exitCode = 1;
+	const std::wstring &exe = WslExeForPicker();
+	if (exe.empty()) return false;
+	const std::wstring cmdline = L"\"" + exe + L"\" -d " + WslQuoteArg(distro)
+			+ L" -- ls -1Ap --color=never -- " + WslQuoteArg(linuxPath);
+
+	SECURITY_ATTRIBUTES sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.nLength = sizeof(sa);
+	sa.bInheritHandle = TRUE;
+	HANDLE rd = nullptr, wr = nullptr;
+	if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+	const HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		&sa, OPEN_EXISTING, 0, nullptr);
+	const HANDLE nulErr = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		&sa, OPEN_EXISTING, 0, nullptr);
+
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	si.hStdInput = nulIn;
+	si.hStdOutput = wr;
+	si.hStdError = nulErr;
+
+	std::wstring mutableCmd = cmdline;
+	const BOOL created = CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+	CloseHandle(wr);
+	if (!created) {
+		CloseHandle(rd);
+		if (nulIn != INVALID_HANDLE_VALUE) CloseHandle(nulIn);
+		if (nulErr != INVALID_HANDLE_VALUE) CloseHandle(nulErr);
+		return false;
+	}
+	CloseHandle(pi.hThread);
+
+	char chunk[8192];
+	for (;;) {
+		DWORD got = 0;
+		if (!ReadFile(rd, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
+		out.append(chunk, got);
+		if (out.size() > (8u << 20)) break;
+	}
+	CloseHandle(rd);
+	if (nulIn != INVALID_HANDLE_VALUE) CloseHandle(nulIn);
+	if (nulErr != INVALID_HANDLE_VALUE) CloseHandle(nulErr);
+	if (WaitForSingleObject(pi.hProcess, 15000) != WAIT_OBJECT_0) {
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 1000);
+	}
+	GetExitCodeProcess(pi.hProcess, &exitCode);
+	CloseHandle(pi.hProcess);
+	return true;
+}
+
+bool WslListDir(const std::wstring &distro, const std::wstring &linuxPath,
+	std::vector<std::wstring> &dirs, std::vector<std::wstring> &files, std::wstring &err) noexcept {
+	dirs.clear();
+	files.clear();
+	err.clear();
+	std::string raw;
+	DWORD exitCode = 0;
+	if (!WslRunCapture(distro, linuxPath, raw, exitCode)) {
+		err = UiText(L"wsl.exe was not found on PATH.", L"未在 PATH 中找到 wsl.exe。");
+		return false;
+	}
+	if (exitCode != 0) {
+		WCHAR msg[320];
+		wsprintfW(msg, UiText(L"Cannot read folder: %s", L"无法读取文件夹：%s"), linuxPath.c_str());
+		err = msg;
+		return false;
+	}
+	std::wstring text;
+	if (!raw.empty()) {
+		const int n = MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), nullptr, 0);
+		if (n > 0) {
+			text.resize(static_cast<size_t>(n));
+			MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()), &text[0], n);
+		}
+	}
+	size_t pos = 0;
+	while (pos < text.size()) {
+		size_t nl = text.find(L'\n', pos);
+		if (nl == std::wstring::npos) nl = text.size();
+		std::wstring line = text.substr(pos, nl - pos);
+		if (!line.empty() && line.back() == L'\r') line.pop_back();
+		if (!line.empty()) {
+			const bool bDir = line.back() == L'/';
+			if (bDir) line.pop_back();
+			if (!line.empty()) {
+				(bDir ? dirs : files).push_back(line);
+			}
+		}
+		pos = nl + 1;
+	}
+	auto cmp = [](const std::wstring &a, const std::wstring &b) {
+		return _wcsicmp(a.c_str(), b.c_str()) < 0;
+	};
+	std::sort(dirs.begin(), dirs.end(), cmp);
+	std::sort(files.begin(), files.end(), cmp);
+	return true;
+}
+
+bool WslFolderShowDir(WslFolderDlgState *st, const std::wstring &linuxPath, bool bReportError) noexcept {
+	std::vector<std::wstring> dirs, files;
+	std::wstring err;
+	{
+		WaitCursor wait;
+		if (!WslListDir(st->distro, linuxPath, dirs, files, err)) {
+			if (bReportError && !err.empty()) {
+				MessageBoxW(st->hwnd, err.c_str(), UiText(L"Open WSL Folder", L"打开 WSL 文件夹"), MB_OK | MB_ICONWARNING);
+			}
+			return false;
+		}
+	}
+	st->linuxPath = linuxPath;
+	SetWindowTextW(st->path, linuxPath.c_str());
+	SendMessageW(st->list, LB_RESETCONTENT, 0, 0);
+	for (const std::wstring &name : dirs) {
+		const std::wstring label = name + L"/";
+		const LRESULT idx = SendMessageW(st->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+		if (idx != LB_ERR) SendMessageW(st->list, LB_SETITEMDATA, idx, 1);
+	}
+	for (const std::wstring &name : files) {
+		const LRESULT idx = SendMessageW(st->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+		if (idx != LB_ERR) SendMessageW(st->list, LB_SETITEMDATA, idx, 0);
+	}
+	return true;
+}
+
+void WslFolderGoToEdit(WslFolderDlgState *st) noexcept {
+	WCHAR buf[1024];
+	buf[0] = L'\0';
+	GetWindowTextW(st->path, buf, COUNTOF(buf));
+	const std::wstring normalized = WslNormalizeLinuxPath(buf, st->distro);
+	if (normalized.empty()) {
+		MessageBoxW(st->hwnd, UiText(L"Folder not found or outside this WSL distribution.",
+			L"文件夹不存在或不属于当前 WSL 发行版。"),
+			UiText(L"Open WSL Folder", L"打开 WSL 文件夹"), MB_OK | MB_ICONWARNING);
+		SetWindowTextW(st->path, st->linuxPath.c_str());
+		return;
+	}
+	if (!WslFolderShowDir(st, normalized, true)) {
+		SetWindowTextW(st->path, st->linuxPath.c_str());
+	}
+	SetFocus(st->list);
+	SendMessageW(st->list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+}
+
+void WslFolderActivateItem(WslFolderDlgState *st) noexcept {
+	const int sel = static_cast<int>(SendMessageW(st->list, LB_GETCURSEL, 0, 0));
+	if (sel == LB_ERR) return;
+	if (SendMessageW(st->list, LB_GETITEMDATA, sel, 0) != 1) return;
+	WCHAR name[512];
+	name[0] = L'\0';
+	SendMessageW(st->list, LB_GETTEXT, sel, reinterpret_cast<LPARAM>(name));
+	std::wstring dirName = name;
+	if (!dirName.empty() && dirName.back() == L'/') dirName.pop_back();
+	WslFolderShowDir(st, WslJoinPath(st->linuxPath, dirName), true);
+	SetFocus(st->list);
+	SendMessageW(st->list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+}
+
+void WslFolderGoUp(WslFolderDlgState *st) noexcept {
+	const std::wstring parent = WslParentPath(st->linuxPath);
+	if (parent.empty()) return;
+	WslFolderShowDir(st, parent, true);
+	SetFocus(st->list);
+	SendMessageW(st->list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+}
+
+void WslFolderLayout(WslFolderDlgState *st) noexcept {
+	RECT rc;
+	GetClientRect(st->hwnd, &rc);
+	const int margin = NcScale(8);
+	const int gap = NcScale(6);
+	const int btnH = NcScale(24);
+	const int btnW = NcScale(86);
+	const int goW = NcScale(64);
+	const int upW = NcScale(78);
+	const int rootW = NcScale(72);
+	const int localW = NcScale(118);
+	const int pathH = NcScale(24);
+	const int width = rc.right - rc.left;
+	const int topW = width - 2 * margin - goW - gap;
+	MoveWindow(st->path, margin, margin, topW, pathH, TRUE);
+	MoveWindow(st->btnGo, margin + topW + gap, margin, goW, pathH, TRUE);
+	const int listTop = margin + pathH + gap;
+	const int bottom = rc.bottom - margin - btnH;
+	MoveWindow(st->list, margin, listTop, width - 2 * margin, bottom - listTop - gap, TRUE);
+	int x = margin;
+	MoveWindow(st->btnUp, x, bottom, upW, btnH, TRUE);
+	x += upW + gap;
+	MoveWindow(st->btnRoot, x, bottom, rootW, btnH, TRUE);
+	x += rootW + gap;
+	MoveWindow(st->btnLocal, x, bottom, localW, btnH, TRUE);
+	const int right = rc.right - margin;
+	MoveWindow(st->btnCancel, right - btnW, bottom, btnW, btnH, TRUE);
+	MoveWindow(st->btnOpen, right - 2 * btnW - gap, bottom, btnW, btnH, TRUE);
+}
+
+LRESULT CALLBACK WslFolderProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	WslFolderDlgState *st = reinterpret_cast<WslFolderDlgState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (umsg == WM_NCCREATE) {
+		const CREATESTRUCTW *cs = reinterpret_cast<const CREATESTRUCTW *>(lParam);
+		st = static_cast<WslFolderDlgState *>(cs->lpCreateParams);
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+		st->hwnd = hwnd;
+		return DefWindowProcW(hwnd, umsg, wParam, lParam);
+	}
+	if (st == nullptr) return DefWindowProcW(hwnd, umsg, wParam, lParam);
+	switch (umsg) {
+	case WM_CREATE: {
+		const HFONT font = UiTheme_Font(UiFont_Body);
+		const auto make = [&](LPCWSTR cls, LPCWSTR text, DWORD style, int id) noexcept {
+			HWND h = CreateWindowExW(0, cls, text, style | WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
+				hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hInstance, nullptr);
+			if (h != nullptr && font != nullptr) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+			return h;
+		};
+		st->path = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER, kWfPath);
+		st->btnGo = make(L"BUTTON", UiText(L"Go", L"转到"), BS_PUSHBUTTON, kWfGo);
+		st->list = make(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_HSCROLL, kWfList);
+		st->btnUp = make(L"BUTTON", UiText(L"Up", L"上一级"), BS_PUSHBUTTON, kWfUp);
+		st->btnRoot = make(L"BUTTON", UiText(L"Root /", L"根目录 /"), BS_PUSHBUTTON, kWfRoot);
+		st->btnLocal = make(L"BUTTON", UiText(L"Local Folder...", L"本地文件夹..."), BS_PUSHBUTTON, kWfLocal);
+		st->btnOpen = make(L"BUTTON", UiText(L"Open", L"打开"), BS_DEFPUSHBUTTON, kWfOpen);
+		st->btnCancel = make(L"BUTTON", UiText(L"Cancel", L"取消"), BS_PUSHBUTTON, kWfCancel);
+		WslFolderLayout(st);
+		if (!WslFolderShowDir(st, st->linuxPath, false)) {
+			WslFolderShowDir(st, L"/", false);
+		} else if (SendMessageW(st->list, LB_GETCOUNT, 0, 0) == 0 && st->linuxPath != L"/") {
+			std::wstring parent = WslParentPath(st->linuxPath);
+			if (parent.empty()) parent = L"/";
+			WslFolderShowDir(st, parent, false);
+		}
+		SetFocus(st->list);
+		return 0;
+	}
+	case WM_SIZE:
+		WslFolderLayout(st);
+		return 0;
+	case WM_COMMAND: {
+		const int id = LOWORD(wParam);
+		const int code = HIWORD(wParam);
+		if (id == kWfList && code == LBN_DBLCLK) {
+			WslFolderActivateItem(st);
+			return 0;
+		}
+		if (id == kWfGo) {
+			WslFolderGoToEdit(st);
+		} else if (id == kWfOpen || id == IDOK) {
+			st->accepted = true;
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kWfCancel || id == IDCANCEL) {
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kWfLocal) {
+			st->wantLocal = true;
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kWfUp) {
+			WslFolderGoUp(st);
+		} else if (id == kWfRoot) {
+			if (WslFolderShowDir(st, L"/", true)) {
+				SetFocus(st->list);
+				SendMessageW(st->list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+			}
+		}
+		return 0;
+	}
+	case WM_KEYDOWN:
+		if (wParam == VK_ESCAPE) {
+			st->done = true;
+			DestroyWindow(hwnd);
+			return 0;
+		}
+		break;
+	case WM_CLOSE:
+			st->done = true;
+			DestroyWindow(hwnd);
+			return 0;
+	case WM_DESTROY:
+		st->hwnd = nullptr;
+		return 0;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+bool WslFolderRegisterClass() noexcept {
+	static bool registered = false;
+	if (registered) return true;
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_DBLCLKS;
+	wc.lpfnWndProc = WslFolderProc;
+	wc.hInstance = g_hInstance;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+	wc.lpszClassName = L"NP4WslFolderPicker";
+	registered = RegisterClassExW(&wc) != 0;
+	return registered;
+}
+
+}	// namespace
+
+static bool WorkspaceOpenWslFolderDlg(HWND hwnd, LPCWSTR lpszDistro) noexcept {
+	if (lpszDistro == nullptr || *lpszDistro == L'\0' || !WslFolderRegisterClass()) return false;
+	WslFolderDlgState st;
+	st.distro = lpszDistro;
+	WCHAR d[128] = L"", linux[1024] = L"";
+	if (szWorkspaceFolder[0] != L'\0' && WslUncSplitPath(szWorkspaceFolder, d, COUNTOF(d), linux, COUNTOF(linux))
+			&& _wcsicmp(d, lpszDistro) == 0) {
+		st.linuxPath = linux;
+	} else if (szWorkspaceFolder[0] != L'\0' && !RemoteIsPath(szWorkspaceFolder)) {
+		WCHAR localLinux[1024] = L"";
+		if (WslPathFromWinPath(szWorkspaceFolder, localLinux, COUNTOF(localLinux))) {
+			st.linuxPath = localLinux;
+		}
+	}
+	if (st.linuxPath.empty()) st.linuxPath = L"/";
+	WCHAR title[256];
+	wsprintfW(title, UiText(L"Open WSL Folder - %s", L"打开 WSL 文件夹 - %s"), lpszDistro);
+	const int width = NcScale(640);
+	const int height = NcScale(440);
+	RECT owner = { 0, 0, 0, 0 };
+	if (hwnd != nullptr && IsWindow(hwnd)) GetWindowRect(hwnd, &owner);
+	const int x = owner.left + ((owner.right - owner.left) - width) / 2;
+	const int y = owner.top + ((owner.bottom - owner.top) - height) / 2;
+	HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"NP4WslFolderPicker", title,
+		WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
+		x, y, width, height, hwnd, nullptr, g_hInstance, &st);
+	if (dlg == nullptr) return false;
+	if (hwnd != nullptr) EnableWindow(hwnd, FALSE);
+	ShowWindow(dlg, SW_SHOW);
+	UpdateWindow(dlg);
+	MSG msg;
+	while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		if (msg.message == WM_KEYDOWN && msg.hwnd == st.path && msg.wParam == VK_RETURN) {
+			WslFolderGoToEdit(&st);
+			continue;
+		}
+		if (msg.message == WM_KEYDOWN && msg.hwnd == st.list && msg.wParam == VK_RETURN) {
+			WslFolderActivateItem(&st);
+			continue;
+		}
+		if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+			st.done = true;
+			if (IsWindow(dlg)) DestroyWindow(dlg);
+			break;
+		}
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	if (IsWindow(dlg)) DestroyWindow(dlg);
+	if (hwnd != nullptr) {
+		EnableWindow(hwnd, TRUE);
+		SetForegroundWindow(hwnd);
+	}
+	if (st.wantLocal) {
+		return WorkspaceOpenFolderDlgLocal(hwnd, nullptr);
+	}
+	if (!st.accepted) return false;
+	WorkspaceSetFolder(WslWorkspaceRootFromLinux(st.distro, st.linuxPath).c_str());
+	if (!PanelIsVisible(PanelSlot_Sidebar)) {
+		PanelToggle(PanelSlot_Sidebar, hwndMain);
+	}
+	FileTreeFocus();
+	return true;
+}
+
+bool WorkspaceOpenFolderDlg(HWND hwnd) noexcept {
+	if (RemoteIsPath(szWorkspaceFolder)) {
+		return WorkspaceOpenRemoteFolderDlg(hwnd);
+	}
+	WCHAR wslDistro[128] = L"";
+	if (!TerminalCurrentWslDistroName(wslDistro, COUNTOF(wslDistro)) || wslDistro[0] == L'\0') {
+		WCHAR curDistro[128] = L"", curLinux[MAX_PATH] = L"";
+		if (WslUncSplitPath(szWorkspaceFolder, curDistro, COUNTOF(curDistro), curLinux, COUNTOF(curLinux))) {
+			lstrcpynW(wslDistro, curDistro, COUNTOF(wslDistro));
+		}
+	}
+	if (wslDistro[0] != L'\0') {
+		if (WorkspaceOpenWslFolderDlg(hwnd, wslDistro)) {
+			return true;
+		}
+		return WorkspaceOpenFolderDlgLocal(hwnd, wslDistro);
+	}
+	return WorkspaceOpenFolderDlgLocal(hwnd, nullptr);
 }
 
 //=============================================================================
@@ -574,6 +1167,250 @@ static void WorkspaceEnsureRemoteConnected() noexcept {
 			MessageBoxW(hwndMain, err.c_str(), UiText(L"SSH Connection", L"SSH 连接"), MB_OK | MB_ICONWARNING);
 		}
 	}
+}
+
+namespace {
+
+enum {
+	kRfList = 100,
+	kRfPath,
+	kRfUp,
+	kRfLocal,
+	kRfOpen,
+	kRfCancel,
+};
+
+struct RemoteFolderDlgState {
+	HWND hwnd = nullptr;
+	HWND list = nullptr;
+	HWND path = nullptr;
+	HWND btnUp = nullptr;
+	HWND btnLocal = nullptr;
+	HWND btnOpen = nullptr;
+	HWND btnCancel = nullptr;
+	std::wstring uri;
+	bool done = false;
+	bool accepted = false;
+	bool wantLocal = false;
+};
+
+void RemoteFolderLayout(RemoteFolderDlgState *st) noexcept {
+	RECT rc;
+	GetClientRect(st->hwnd, &rc);
+	const int margin = NcScale(8);
+	const int gap = NcScale(6);
+	const int btnH = NcScale(24);
+	const int btnW = NcScale(86);
+	const int localW = NcScale(112);
+	const int pathH = NcScale(22);
+	const int bottom = rc.bottom - margin - btnH;
+	MoveWindow(st->path, margin, margin, rc.right - rc.left - 2 * margin, pathH, TRUE);
+	MoveWindow(st->list, margin, margin + pathH + gap,
+		rc.right - rc.left - 2 * margin, bottom - (margin + pathH + gap) - gap, TRUE);
+	int x = margin;
+	MoveWindow(st->btnUp, x, bottom, btnW, btnH, TRUE);
+	x += btnW + gap;
+	MoveWindow(st->btnLocal, x, bottom, localW, btnH, TRUE);
+	const int right = rc.right - margin;
+	MoveWindow(st->btnCancel, right - btnW, bottom, btnW, btnH, TRUE);
+	MoveWindow(st->btnOpen, right - 2 * btnW - gap, bottom, btnW, btnH, TRUE);
+}
+
+bool RemoteFolderLoad(RemoteFolderDlgState *st, const std::wstring &uri) noexcept {
+	std::vector<RemoteEntry> dirs, files;
+	std::wstring err;
+	{
+		WaitCursor wait;
+		if (!RemoteListDir(uri.c_str(), dirs, files, err)) {
+			if (!err.empty()) {
+				MessageBoxW(st->hwnd, err.c_str(), UiText(L"Open Remote Folder", L"打开远程文件夹"), MB_OK | MB_ICONWARNING);
+			}
+			return false;
+		}
+	}
+	st->uri = uri;
+	SetWindowTextW(st->path, uri.c_str());
+	SendMessageW(st->list, LB_RESETCONTENT, 0, 0);
+	for (const RemoteEntry &e : dirs) {
+		const std::wstring label = e.name + L"/";
+		const LRESULT idx = SendMessageW(st->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+		if (idx != LB_ERR) SendMessageW(st->list, LB_SETITEMDATA, idx, 1);
+	}
+	for (const RemoteEntry &e : files) {
+		const LRESULT idx = SendMessageW(st->list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(e.name.c_str()));
+		if (idx != LB_ERR) SendMessageW(st->list, LB_SETITEMDATA, idx, 0);
+	}
+	return true;
+}
+
+void RemoteFolderGoUp(RemoteFolderDlgState *st) noexcept {
+	const std::wstring parent = RemoteParent(st->uri.c_str());
+	if (parent.empty()) return;
+	RemoteTarget cur, up;
+	if (!RemoteParseUri(st->uri.c_str(), cur) || !RemoteParseUri(parent.c_str(), up)) return;
+	if (up.path == cur.path) return;
+	RemoteFolderLoad(st, RemoteMakeUri(up));
+}
+
+LRESULT CALLBACK RemoteFolderProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
+	RemoteFolderDlgState *st = reinterpret_cast<RemoteFolderDlgState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+	if (umsg == WM_NCCREATE) {
+		const CREATESTRUCTW *cs = reinterpret_cast<const CREATESTRUCTW *>(lParam);
+		st = static_cast<RemoteFolderDlgState *>(cs->lpCreateParams);
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+		st->hwnd = hwnd;
+		return DefWindowProcW(hwnd, umsg, wParam, lParam);
+	}
+	if (st == nullptr) return DefWindowProcW(hwnd, umsg, wParam, lParam);
+	switch (umsg) {
+	case WM_CREATE: {
+		const HFONT font = UiTheme_Font(UiFont_Body);
+		const auto make = [&](LPCWSTR cls, LPCWSTR text, DWORD style, int id) noexcept {
+			HWND h = CreateWindowExW(0, cls, text, style | WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
+				hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hInstance, nullptr);
+			if (h != nullptr && font != nullptr) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+			return h;
+		};
+		st->path = make(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY | WS_BORDER, kRfPath);
+		st->list = make(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_HSCROLL, kRfList);
+		st->btnUp = make(L"BUTTON", UiText(L"Up", L"上一级"), BS_PUSHBUTTON, kRfUp);
+		st->btnLocal = make(L"BUTTON", UiText(L"Local Folder...", L"本地文件夹..."), BS_PUSHBUTTON, kRfLocal);
+		st->btnOpen = make(L"BUTTON", UiText(L"Open", L"打开"), BS_DEFPUSHBUTTON, kRfOpen);
+		st->btnCancel = make(L"BUTTON", UiText(L"Cancel", L"取消"), BS_PUSHBUTTON, kRfCancel);
+		RemoteFolderLayout(st);
+		RemoteFolderLoad(st, st->uri);
+		return 0;
+	}
+	case WM_SIZE:
+		RemoteFolderLayout(st);
+		return 0;
+	case WM_COMMAND: {
+		const int id = LOWORD(wParam);
+		const int code = HIWORD(wParam);
+		if (id == kRfList && code == LBN_DBLCLK) {
+			const int sel = static_cast<int>(SendMessageW(st->list, LB_GETCURSEL, 0, 0));
+			if (sel != LB_ERR && SendMessageW(st->list, LB_GETITEMDATA, sel, 0) == 1) {
+				WCHAR name[512];
+				name[0] = L'\0';
+				SendMessageW(st->list, LB_GETTEXT, sel, reinterpret_cast<LPARAM>(name));
+				std::wstring dirName = name;
+				if (!dirName.empty() && dirName.back() == L'/') dirName.pop_back();
+				RemoteFolderLoad(st, RemoteJoin(st->uri.c_str(), dirName.c_str()));
+			}
+			return 0;
+		}
+		if (id == kRfOpen || id == IDOK) {
+			st->accepted = true;
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kRfCancel || id == IDCANCEL) {
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kRfLocal) {
+			st->wantLocal = true;
+			st->done = true;
+			DestroyWindow(hwnd);
+		} else if (id == kRfUp) {
+			RemoteFolderGoUp(st);
+		}
+		return 0;
+	}
+	case WM_KEYDOWN:
+		if (wParam == VK_ESCAPE) {
+			st->done = true;
+			DestroyWindow(hwnd);
+			return 0;
+		}
+		break;
+	case WM_CLOSE:
+		st->done = true;
+		DestroyWindow(hwnd);
+		return 0;
+	case WM_DESTROY:
+		st->hwnd = nullptr;
+		return 0;
+	}
+	return DefWindowProcW(hwnd, umsg, wParam, lParam);
+}
+
+bool RemoteFolderRegisterClass() noexcept {
+	static bool registered = false;
+	if (registered) return true;
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_DBLCLKS;
+	wc.lpfnWndProc = RemoteFolderProc;
+	wc.hInstance = g_hInstance;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+	wc.lpszClassName = L"NP4RemoteFolderPicker";
+	registered = RegisterClassExW(&wc) != 0;
+	return registered;
+}
+
+}	// namespace
+
+static bool WorkspaceOpenRemoteFolderDlg(HWND hwnd) noexcept {
+	if (!RemoteIsPath(szWorkspaceFolder)) return false;
+	WorkspaceEnsureRemoteConnected();
+	if (!RemoteIsConnected(szWorkspaceFolder)) return false;
+	if (!RemoteFolderRegisterClass()) return false;
+	RemoteFolderDlgState st;
+	st.uri = szWorkspaceFolder;
+	WCHAR title[384];
+	RemoteTarget target;
+	if (RemoteParseUri(szWorkspaceFolder, target) && !target.user.empty()) {
+		wsprintfW(title, UiText(L"Open Remote Folder - %s@%s", L"打开远程文件夹 - %s@%s"), target.user.c_str(), target.host.c_str());
+	} else if (RemoteParseUri(szWorkspaceFolder, target)) {
+		wsprintfW(title, UiText(L"Open Remote Folder - %s", L"打开远程文件夹 - %s"), target.host.c_str());
+	} else {
+		lstrcpynW(title, UiText(L"Open Remote Folder", L"打开远程文件夹"), COUNTOF(title));
+	}
+	const int width = NcScale(600);
+	const int height = NcScale(420);
+	RECT owner = { 0, 0, 0, 0 };
+	if (hwnd != nullptr && IsWindow(hwnd)) GetWindowRect(hwnd, &owner);
+	const int x = owner.left + ((owner.right - owner.left) - width) / 2;
+	const int y = owner.top + ((owner.bottom - owner.top) - height) / 2;
+	HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"NP4RemoteFolderPicker", title,
+		WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
+		x, y, width, height, hwnd, nullptr, g_hInstance, &st);
+	if (dlg == nullptr) return false;
+	if (hwnd != nullptr) EnableWindow(hwnd, FALSE);
+	ShowWindow(dlg, SW_SHOW);
+	UpdateWindow(dlg);
+	MSG msg;
+	while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+			st.done = true;
+			if (IsWindow(dlg)) DestroyWindow(dlg);
+			break;
+		}
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	if (IsWindow(dlg)) DestroyWindow(dlg);
+	if (hwnd != nullptr) {
+		EnableWindow(hwnd, TRUE);
+		SetForegroundWindow(hwnd);
+	}
+	if (st.wantLocal) {
+		return WorkspaceOpenFolderDlgLocal(hwnd, nullptr);
+	}
+	if (!st.accepted) return false;
+	RemoteTarget t;
+	if (!RemoteParseUri(st.uri.c_str(), t)) return false;
+	lstrcpynW(g_sshProfile.host, t.host.c_str(), COUNTOF(g_sshProfile.host));
+	lstrcpynW(g_sshProfile.user, t.user.c_str(), COUNTOF(g_sshProfile.user));
+	lstrcpynW(g_sshProfile.folder, t.path.c_str(), COUNTOF(g_sshProfile.folder));
+	g_sshProfile.port = t.port;
+	WorkspaceSetFolder(st.uri.c_str());
+	if (!PanelIsVisible(PanelSlot_Sidebar)) {
+		PanelToggle(PanelSlot_Sidebar, hwndMain);
+	}
+	FileTreeFocus();
+	return true;
 }
 
 bool WorkspaceOpenSshEnv(LPCWSTR lpszName) noexcept {

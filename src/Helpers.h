@@ -1142,8 +1142,12 @@ inline LPCWSTR UiText(LPCWSTR pszEnglish, LPCWSTR pszChinese) noexcept {
 	return UiIsChinese() ? pszChinese : pszEnglish;
 }
 
-// Convert a Windows drive path (D:\work\notepad) to a WSL path (/mnt/d/work/notepad).
-// Returns false when the path is not an absolute drive path (UNC, relative).
+// Split a WSL UNC path (\\wsl.localhost\<distro>\home\me or \\wsl$\<distro>\...)
+// into the distro name and the Linux path (/home/me). Either output may be null.
+bool WslUncSplitPath(LPCWSTR lpszWin, LPWSTR pszDistro, int cchDistro, LPWSTR pszLinux, int cchLinux) noexcept;
+
+// Convert a Windows path (D:\work\notepad or \\wsl.localhost\<distro>\home\me)
+// to a WSL path (/mnt/d/work/notepad or /home/me).
 bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept;
 
 // WSL symbolic links (created with `ln -s` inside WSL): on drvfs (/mnt/...) they are
