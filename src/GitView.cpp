@@ -99,45 +99,24 @@ const std::wstring &FindGitExe() noexcept {
 	return g_gitExe;
 }
 
-const std::wstring &FindWslExe() noexcept {
-	static std::wstring wslExe;
-	static bool lookedUp = false;
-	if (lookedUp) return wslExe;
-	lookedUp = true;
-	WCHAR buf[MAX_PATH];
-	if (SearchPathW(nullptr, L"wsl.exe", nullptr, COUNTOF(buf), buf, nullptr) != 0) {
-		wslExe = buf;
-	}
-	return wslExe;
-}
-
-// A WSL workspace is a \\wsl.localhost\<distro>\... UNC path on the Windows side,
+// A WSL workspace is a \\\\wsl.localhost\\<distro>\\... UNC path on the Windows side,
 // but git runs inside the distribution with the Linux path as working directory.
 // g_repoRoot comes back from git as /home/..., so an absolute Linux path also
 // counts as WSL when the workspace is a WSL UNC path.
 bool GitWslContext(const std::wstring &cwd, std::wstring &distro, std::wstring &linuxCwd) noexcept {
+	if (cwd.empty()) return false;
 	WCHAR d[128] = L"", l[1024] = L"";
-	if (!cwd.empty() && WslUncSplitPath(cwd.c_str(), d, COUNTOF(d), l, COUNTOF(l))) {
+	if (WslUncSplitPath(cwd.c_str(), d, COUNTOF(d), l, COUNTOF(l))) {
 		distro = d;
 		linuxCwd = l;
 		return true;
 	}
-	if (!cwd.empty() && cwd[0] == L'/') {
-		LPCWSTR ws = WorkspaceGetFolder();
-		if (ws != nullptr && WslUncSplitPath(ws, d, COUNTOF(d), l, COUNTOF(l))) {
-			distro = d;
-			linuxCwd = cwd;
-			return true;
-		}
-	}
-	return false;
-}
-
-std::wstring QuoteWinArg(const std::wstring &arg) noexcept {
-	if (arg.find_first_of(L" 	\"") == std::wstring::npos) {
-		return arg;
-	}
-	return L"\"" + arg + L"\"";
+	if (cwd[0] != L'/') return false;
+	LPCWSTR ws = WorkspaceGetFolder();
+	if (ws == nullptr || !WslUncSplitPath(ws, d, COUNTOF(d), nullptr, 0)) return false;
+	distro = d;
+	linuxCwd = cwd;
+	return true;
 }
 
 // Runs `git <args>` in `cwd`, returning stdout+stderr as UTF-8 text.
@@ -149,65 +128,20 @@ std::string RunGit(const std::wstring &args, const std::wstring &cwd, bool *okOu
 	if (bWsl) {
 		const std::wstring &wslExe = FindWslExe();
 		if (wslExe.empty()) return std::string();
-		cmdline = L"\"" + wslExe + L"\" -d " + QuoteWinArg(distro)
-			+ L" --cd " + QuoteWinArg(linuxCwd)
+		cmdline = L"\"" + wslExe + L"\" -d " + QuoteProcessArg(distro)
+			+ L" --cd " + QuoteProcessArg(linuxCwd)
 			+ L" -- git -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
 	} else {
 		const std::wstring &exe = FindGitExe();
 		if (exe.empty()) return std::string();
 		cmdline = L"\"" + exe + L"\" -c core.quotepath=false -c i18n.logOutputEncoding=UTF-8 --no-pager " + args;
 	}
-
-	SECURITY_ATTRIBUTES sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.nLength = sizeof(sa);
-	sa.bInheritHandle = TRUE;
-	HANDLE rd = nullptr, wr = nullptr;
-	if (!CreatePipe(&rd, &wr, &sa, 0)) return std::string();
-	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-	const HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-		&sa, OPEN_EXISTING, 0, nullptr);
-
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
-	memset(&si, 0, sizeof(si));
-	memset(&pi, 0, sizeof(pi));
-	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-	si.wShowWindow = SW_HIDE;
-	si.hStdInput = nul;
-	si.hStdOutput = wr;
-	si.hStdError = wr;
-
-	std::wstring mutableCmd = cmdline;
+	std::string output;
+	DWORD exitCode = 1;
 	const LPCWSTR lpCwd = (!bWsl && !cwd.empty()) ? cwd.c_str() : nullptr;
-	const BOOL created = CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW, nullptr, lpCwd, &si, &pi);
-	CloseHandle(wr);
-	if (!created) {
-		CloseHandle(rd);
-		if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+	if (!RunProcessCapture(cmdline.c_str(), lpCwd, true, 30000, 16u << 20, output, exitCode)) {
 		return std::string();
 	}
-	CloseHandle(pi.hThread);
-
-	std::string output;
-	char chunk[16384];
-	for (;;) {
-		DWORD got = 0;
-		if (!ReadFile(rd, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
-		output.append(chunk, got);
-		if (output.size() > (16u << 20)) break;	// safety cap
-	}
-	CloseHandle(rd);
-	if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-	if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0) {
-		TerminateProcess(pi.hProcess, 1);
-		WaitForSingleObject(pi.hProcess, 2000);
-	}
-	DWORD exitCode = 1;
-	GetExitCodeProcess(pi.hProcess, &exitCode);
-	CloseHandle(pi.hProcess);
 	if (okOut != nullptr) *okOut = (exitCode == 0);
 	return output;
 }

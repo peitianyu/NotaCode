@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include "compiler.h"
 
 template <typename T>
@@ -1144,6 +1145,17 @@ inline LPCWSTR UiText(LPCWSTR pszEnglish, LPCWSTR pszChinese) noexcept {
 
 // Split a WSL UNC path (\\wsl.localhost\<distro>\home\me or \\wsl$\<distro>\...)
 // into the distro name and the Linux path (/home/me). Either output may be null.
+// Find wsl.exe on PATH; returns an empty string when not found (result is cached).
+const std::wstring &FindWslExe() noexcept;
+
+// Quote one argument for CreateProcessW command lines when it contains spaces/tabs/quotes.
+std::wstring QuoteProcessArg(const std::wstring &arg) noexcept;
+
+// Run a command line with no console window and capture stdout (and optionally stderr)
+// as raw bytes. Returns false when the process could not be started.
+bool RunProcessCapture(LPCWSTR lpszCmdLine, LPCWSTR lpszCwd, bool bMergeStderr,
+	DWORD timeoutMs, size_t maxOutputBytes, std::string &out, DWORD &exitCode) noexcept;
+
 bool WslUncSplitPath(LPCWSTR lpszWin, LPWSTR pszDistro, int cchDistro, LPWSTR pszLinux, int cchLinux) noexcept;
 
 // Convert a Windows path (D:\work\notepad or \\wsl.localhost\<distro>\home\me)

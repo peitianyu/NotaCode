@@ -1850,6 +1850,83 @@ bool WslUncSplitPath(LPCWSTR lpszWin, LPWSTR pszDistro, int cchDistro, LPWSTR ps
 	return true;
 }
 
+const std::wstring &FindWslExe() noexcept {
+	static std::wstring exe;
+	static bool lookedUp = false;
+	if (!lookedUp) {
+		lookedUp = true;
+		WCHAR buf[MAX_PATH];
+		if (SearchPathW(nullptr, L"wsl.exe", nullptr, COUNTOF(buf), buf, nullptr) != 0) {
+			exe = buf;
+		}
+	}
+	return exe;
+}
+
+std::wstring QuoteProcessArg(const std::wstring &arg) noexcept {
+	if (!arg.empty() && arg.find_first_of(L" \t\"") == std::wstring::npos) {
+		return arg;
+	}
+	return L"\"" + arg + L"\"";
+}
+
+bool RunProcessCapture(LPCWSTR lpszCmdLine, LPCWSTR lpszCwd, bool bMergeStderr,
+	DWORD timeoutMs, size_t maxOutputBytes, std::string &out, DWORD &exitCode) noexcept {
+	out.clear();
+	exitCode = 1;
+	SECURITY_ATTRIBUTES sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.nLength = sizeof(sa);
+	sa.bInheritHandle = TRUE;
+	HANDLE rd = nullptr, wr = nullptr;
+	if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+	const HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	si.hStdInput = nul;
+	si.hStdOutput = wr;
+	si.hStdError = bMergeStderr ? wr : nul;
+
+	std::wstring mutableCmd = lpszCmdLine;
+	const BOOL created = CreateProcessW(nullptr, &mutableCmd[0], nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW, nullptr, lpszCwd, &si, &pi);
+	CloseHandle(wr);
+	if (!created) {
+		CloseHandle(rd);
+		if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+		return false;
+	}
+	CloseHandle(pi.hThread);
+
+	char chunk[16384];
+	for (;;) {
+		DWORD got = 0;
+		if (!ReadFile(rd, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
+		if (maxOutputBytes != 0 && out.size() + got > maxOutputBytes) {
+			out.append(chunk, maxOutputBytes - out.size());
+			break;
+		}
+		out.append(chunk, got);
+	}
+	CloseHandle(rd);
+	if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+	if (timeoutMs != 0 && WaitForSingleObject(pi.hProcess, timeoutMs) != WAIT_OBJECT_0) {
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 2000);
+	}
+	GetExitCodeProcess(pi.hProcess, &exitCode);
+	CloseHandle(pi.hProcess);
+	return true;
+}
+
 bool WslPathFromWinPath(LPCWSTR lpszWin, LPWSTR lpszWsl, int cchWsl) noexcept {
 	if (lpszWin == nullptr || lpszWsl == nullptr || cchWsl < 12 || lpszWin[0] == L'\0') {
 		return false;
