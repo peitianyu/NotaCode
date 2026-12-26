@@ -32,6 +32,9 @@
 #include "RecentView.h"
 #include "Tabs.h"
 #include "UiDialog.h"
+#include "UiTheme.h"
+#include "NotaUtil.h"
+#include "DarkMode.h"
 #include "resource.h"
 
 extern HWND hwndMain;
@@ -334,7 +337,113 @@ struct SshDlgParams {
 	WCHAR password[256];
 	WCHAR folder[260];
 	int port;
+	bool passwordOnly;
 };
+
+HWND FindSshFieldLabel(HWND dlg, HWND edit) noexcept {
+	if (edit == nullptr) return nullptr;
+	RECT er;
+	GetWindowRect(edit, &er);
+	MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT *>(&er), 2);
+	HWND best = nullptr;
+	LONG bestRight = 0;
+	for (HWND c = GetWindow(dlg, GW_CHILD); c != nullptr; c = GetWindow(c, GW_HWNDNEXT)) {
+		if (c == edit) continue;
+		WCHAR cls[16];
+		if (GetClassNameW(c, cls, COUNTOF(cls)) == 0 || lstrcmpiW(cls, WC_STATIC) != 0) continue;
+		RECT r;
+		GetWindowRect(c, &r);
+		MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT *>(&r), 2);
+		if (r.right <= er.left && r.bottom > er.top && r.top < er.bottom) {
+			if (best == nullptr || r.right > bestRight) {
+				best = c;
+				bestRight = r.right;
+			}
+		}
+	}
+	return best;
+}
+
+void HideSshRow(HWND dlg, int editId) noexcept {
+	HWND edit = GetDlgItem(dlg, editId);
+	if (edit == nullptr) return;
+	if (HWND label = FindSshFieldLabel(dlg, edit)) ShowWindow(label, SW_HIDE);
+	ShowWindow(edit, SW_HIDE);
+}
+
+void SetSshCtrlRect(HWND dlg, HWND ctrl, int x, int y, int cx, int cy) noexcept {
+	if (ctrl == nullptr) return;
+	RECT r = { x, y, x + cx, y + cy };
+	MapDialogRect(dlg, &r);
+	SetWindowPos(ctrl, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+const UINT_PTR kSshPassSubclassId = 0x53534850;	// 'SSHP'
+
+void PaintSshPassCue(HWND hwnd) noexcept {
+	if (GetWindowTextLengthW(hwnd) != 0) return;
+	RECT rc;
+	GetClientRect(hwnd, &rc);
+	if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+	HDC dc = GetDC(hwnd);
+	if (dc == nullptr) return;
+	HFONT font = GetWindowFont(hwnd);
+	const HGDIOBJ oldFont = SelectObject(dc, font != nullptr ? font : UiTheme_Font(UiFont_Body));
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, UiTheme_Colors().textDim);
+	RECT tr = rc;
+	tr.left += NcScale(3);
+	DrawTextW(dc, UiText(L"Enter SSH password", L"请输入ssh密码"), -1, &tr,
+		DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	SelectObject(dc, oldFont);
+	ReleaseDC(hwnd, dc);
+}
+
+LRESULT CALLBACK SshPassEditProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam,
+		UINT_PTR uIdSubclass, DWORD_PTR) noexcept {
+	if (umsg == WM_NCDESTROY) {
+		RemoveWindowSubclass(hwnd, SshPassEditProc, uIdSubclass);
+	} else if (umsg == WM_PAINT) {
+		const LRESULT result = DefSubclassProc(hwnd, umsg, wParam, lParam);
+		PaintSshPassCue(hwnd);
+		return result;
+	} else if (umsg == WM_KEYDOWN && wParam == VK_RETURN) {
+		PostMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), reinterpret_cast<LPARAM>(hwnd));
+		return 0;
+	} else if (umsg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+		PostMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+		return 0;
+	}
+	return DefSubclassProc(hwnd, umsg, wParam, lParam);
+}
+
+// The host / port / user / folder come from NotaCode.ini or from the workspace URI:
+// only the password is missing, so show nothing but a single password edit box.
+void SetupSshPasswordOnly(HWND dlg, const SshDlgParams *) noexcept {
+	HideSshRow(dlg, IDC_SSH_HOST);
+	HideSshRow(dlg, IDC_SSH_PORT);
+	HideSshRow(dlg, IDC_SSH_USER);
+	HideSshRow(dlg, IDC_SSH_FOLDER);
+	if (HWND hHint = GetDlgItem(dlg, IDC_SSH_HINT)) ShowWindow(hHint, SW_HIDE);
+
+	const HWND hPass = GetDlgItem(dlg, IDC_SSH_PASSWORD);
+	if (HWND hPassLabel = FindSshFieldLabel(dlg, hPass)) ShowWindow(hPassLabel, SW_HIDE);
+	if (HWND hOk = GetDlgItem(dlg, IDOK)) ShowWindow(hOk, SW_HIDE);
+	if (HWND hCancel = GetDlgItem(dlg, IDCANCEL)) ShowWindow(hCancel, SW_HIDE);
+	SetSshCtrlRect(dlg, hPass, 2, 2, 232, 14);
+	SetWindowSubclass(hPass, SshPassEditProc, kSshPassSubclassId, 0);
+
+	// borderless popup: no caption / border, sized to just the input box
+	const LONG_PTR style = GetWindowLongPtrW(dlg, GWL_STYLE);
+	SetWindowLongPtrW(dlg, GWL_STYLE,
+		(style & ~(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_DLGFRAME | WS_BORDER)) | WS_POPUP);
+	SetWindowLongPtrW(dlg, GWL_EXSTYLE,
+		GetWindowLongPtrW(dlg, GWL_EXSTYLE) & ~WS_EX_DLGMODALFRAME);
+	RECT rNew = { 0, 0, 236, 18 };
+	MapDialogRect(dlg, &rNew);
+	SetWindowPos(dlg, nullptr, 0, 0, rNew.right - rNew.left, rNew.bottom - rNew.top,
+		SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
 
 void TrimEditText(LPWSTR psz) noexcept {
 	if (psz == nullptr) return;
@@ -358,10 +467,17 @@ INT_PTR CALLBACK SshConnectDlgProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM l
 		SetDlgItemInt(hwnd, IDC_SSH_PORT, static_cast<UINT>(params->port > 0 ? params->port : 22), FALSE);
 		SetDlgItemTextW(hwnd, IDC_SSH_USER, params->user);
 		SetDlgItemTextW(hwnd, IDC_SSH_FOLDER, params->folder);
-		SetDlgItemTextW(hwnd, IDC_SSH_HINT, UiText(
-			L"Leave the password empty to use keys or ssh-agent. Leave the folder empty for your home folder.",
-			L"密码留空则使用密钥或 ssh-agent；文件夹留空则打开远程主目录。"));
-		if (params->host[0] == L'\0') {
+		if (params->passwordOnly) {
+			SetupSshPasswordOnly(hwnd, params);
+		} else {
+			SetDlgItemTextW(hwnd, IDC_SSH_HINT, UiText(
+				L"Leave the password empty to use keys or ssh-agent. Leave the folder empty for your home folder.",
+				L"密码留空则使用密钥或 ssh-agent；文件夹留空则打开远程主目录。"));
+		}
+		DarkMode_InitDialog(hwnd);
+		if (params->passwordOnly) {
+			SetFocus(GetDlgItem(hwnd, IDC_SSH_PASSWORD));
+		} else if (params->host[0] == L'\0') {
 			SetFocus(GetDlgItem(hwnd, IDC_SSH_HOST));
 		} else if (params->folder[0] == L'\0') {
 			SetFocus(GetDlgItem(hwnd, IDC_SSH_FOLDER));
@@ -438,6 +554,7 @@ static void WorkspaceEnsureRemoteConnected() noexcept {
 	lstrcpynW(params.user, t.user.c_str(), COUNTOF(params.user));
 	lstrcpynW(params.folder, t.path.c_str(), COUNTOF(params.folder));
 	params.port = t.port;
+	params.passwordOnly = true;
 	const INT_PTR result = ThemedDialogBoxParam(g_hInstance, MAKEINTRESOURCE(IDD_SSHCONNECT), hwndMain,
 		SshConnectDlgProc, reinterpret_cast<LPARAM>(&params));
 	if (result == IDOK) {
@@ -485,6 +602,7 @@ bool WorkspaceOpenSshEnv(LPCWSTR lpszName) noexcept {
 	lstrcpynW(params.user, env.user.c_str(), COUNTOF(params.user));
 	lstrcpynW(params.folder, env.folder.c_str(), COUNTOF(params.folder));
 	params.port = (env.port > 0) ? env.port : 22;
+	params.passwordOnly = true;
 	const INT_PTR result = ThemedDialogBoxParam(g_hInstance, MAKEINTRESOURCE(IDD_SSHCONNECT), hwndMain,
 		SshConnectDlgProc, reinterpret_cast<LPARAM>(&params));
 	bool bOk = false;
