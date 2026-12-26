@@ -312,9 +312,9 @@ static bool TermHasWsl() noexcept {
 //----------------------------------------------------------------------
 // bundled X server for WSL1 / X11 GUI apps
 //
-// WSL1 has no built-in display server. If vcxsrv.exe / Xming.exe / XWin.exe is
-// placed next to NotaCode.exe (or in an xserver / vcxsrv / xming subfolder),
-// start it on display :0 and pass DISPLAY=127.0.0.1:0 into WSL1 through WSLENV.
+// WSL1 has no built-in display server. If vcxsrv.exe is placed next to
+// NotaCode.exe or in a vcxsrv subfolder, start it on display :0 and pass
+// DISPLAY=127.0.0.1:0 into WSL1 through WSLENV.
 // WSL2 uses its built-in WSLg display server (DISPLAY=:0) and must not be
 // overridden with a Windows X server address.
 //----------------------------------------------------------------------
@@ -322,7 +322,6 @@ static bool TermHasWsl() noexcept {
 struct TermBundledXServer {
 	std::wstring path;
 	std::wstring dir;
-	LPCWSTR args;
 };
 
 static bool TermTcpPortListening(unsigned short port) noexcept {
@@ -365,31 +364,20 @@ static bool TermFindBundledXServer(TermBundledXServer &out) noexcept {
 	WCHAR exeDir[MAX_PATH];
 	if (GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir)) == 0) return false;
 	PathRemoveFileSpecW(exeDir);
-	static const struct {
-		LPCWSTR name;
-		LPCWSTR args;
-	} kCandidates[] = {
-		{ L"vcxsrv.exe", L"-multiwindow -clipboard -wgl -ac" },
-		{ L"xming.exe", L"-multiwindow -clipboard -ac" },
-		{ L"xwin.exe", L"-multiwindow -clipboard -ac" },
-	};
-	static const LPCWSTR kSubdirs[] = { L"", L"xserver", L"vcxsrv", L"xming" };
-	for (const auto &cand : kCandidates) {
-		for (LPCWSTR sub : kSubdirs) {
-			WCHAR path[MAX_PATH];
-			lstrcpynW(path, exeDir, COUNTOF(path));
-			if (*sub != L'\0') PathAppendW(path, sub);
-			PathAppendW(path, cand.name);
-			const DWORD attrs = GetFileAttributesW(path);
-			if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-			out.path = path;
-			WCHAR dir[MAX_PATH];
-			lstrcpynW(dir, path, COUNTOF(dir));
-			PathRemoveFileSpecW(dir);
-			out.dir = dir;
-			out.args = cand.args;
-			return true;
-		}
+	static const LPCWSTR kSubdirs[] = { L"", L"vcxsrv" };
+	for (LPCWSTR sub : kSubdirs) {
+		WCHAR path[MAX_PATH];
+		lstrcpynW(path, exeDir, COUNTOF(path));
+		if (*sub != L'\0') PathAppendW(path, sub);
+		PathAppendW(path, L"vcxsrv.exe");
+		const DWORD attrs = GetFileAttributesW(path);
+		if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+		out.path = path;
+		WCHAR dir[MAX_PATH];
+		lstrcpynW(dir, path, COUNTOF(dir));
+		PathRemoveFileSpecW(dir);
+		out.dir = dir;
+		return true;
 	}
 	return false;
 }
@@ -411,7 +399,7 @@ static bool TermEnsureBundledXServer() noexcept {
 	if (screenW <= 0) screenW = 1024;
 	if (screenH <= 0) screenH = 768;
 	WCHAR cmd[1024];
-	wsprintfW(cmd, L"\"%s\" :0 -screen 0 %dx%dx24 %s", s_server.path.c_str(), screenW, screenH, s_server.args);
+	wsprintfW(cmd, L"\"%s\" :0 -screen 0 %dx%dx24 -multiwindow -clipboard -wgl -ac", s_server.path.c_str(), screenW, screenH);
 	STARTUPINFOW si;
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
