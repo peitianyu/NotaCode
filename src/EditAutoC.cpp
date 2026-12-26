@@ -100,25 +100,11 @@ struct WordList {
 #define NP2_AUTOC_SORT_KEY_LENGTH	4
 
 uint32_t WordList_SortKey(const void *pWord, uint32_t len) noexcept {
-#if 0
-	uint32_t high = 0;
-	const uint8_t *ptr = static_cast<const uint8_t *>(pWord);
-	len = min<uint32_t>(len, NP2_AUTOC_SORT_KEY_LENGTH);
-	for (uint32_t i = 0; i < len; i++) {
-		high = (high << 8) | *ptr++;
-	}
-	if (len < NP2_AUTOC_SORT_KEY_LENGTH) {
-		NP2_assume(len != 0); // suppress [clang-analyzer-core.uninitialized.Assign]
-		high <<= (NP2_AUTOC_SORT_KEY_LENGTH - len)*8;
-	}
-
-#else
 	uint32_t high = loadle_u32(pWord);
 	if (len < NP2_AUTOC_SORT_KEY_LENGTH) {
 		high = bit_zero_high_u32(high, len*8);
 	}
 	high = bswap32(high);
-#endif
 	return high;
 }
 
@@ -1281,12 +1267,6 @@ static AddWordResult AutoC_AddSpecWord(WordList &pWList, int iCurrentStyle, int 
 				}
 				return AddWordResult_Finish;
 			}
-#if 0
-			if (ch == '@' && iCurrentStyle == SCE_JS_DEFAULT) {
-				pWList.AddList(pLex->pszKeyWords[JavaScriptKeywordIndex_Decorator]);
-				return AddWordResult_IgnoreLexer;
-			}
-#endif
 		}
 		break;
 
@@ -1605,10 +1585,6 @@ static bool EditCompleteWordCore(int iCondition, bool autoInsert) noexcept {
 	SciCall_GetTextRangeFull(&tr);
 	iRootLen = static_cast<int>(strlen(pRoot.data()));
 
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 
 	bool bIgnoreLexer = (autoCompletionConfig.iCompleteOption & AutoCompletionOption_OnlyWordsInDocument) != 0
 		|| (pRoot[0] >= '0' && pRoot[0] <= '9'); // number
@@ -1714,11 +1690,6 @@ static bool EditCompleteWordCore(int iCondition, bool autoInsert) noexcept {
 		}
 	}
 
-#if 0
-	watch.Stop();
-	const double elapsed = watch.Get();
-	printf("NotaCode AddDocWord(%u, %u): %.6f\n", pWList.nWordCount, pWList.nTotalLen, elapsed);
-#endif
 
 	const bool bShow = pWList.nWordCount > 0 && !(pWList.nWordCount == 1 && pWList.nTotalLen == static_cast<UINT>(iRootLen + 1));
 	const bool bUpdated = (autoCompletionConfig.iPreviousItemCount == 0)
@@ -1827,9 +1798,6 @@ bool EditIsOpenBraceMatched(Sci_Position pos, Sci_Position startPos) noexcept {
 	const Sci_Position iPos = SciCall_BraceMatchNext(pos, startPos);
 	if (iPos >= 0) {
 		// style may not matched when iPos > SciCall_GetEndStyled() (e.g. iPos on next line), see Document::BraceMatch()
-#if 0
-		SciCall_EnsureStyledTo(iPos + 1);
-#endif
 		// TODO: retry when style not matched
 		if (SciCall_GetStyleIndexAt(pos) == SciCall_GetStyleIndexAt(iPos)) {
 			// check whether next close brace already matched

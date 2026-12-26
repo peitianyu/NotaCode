@@ -133,14 +133,6 @@ static RECT MdPreviewRect(const RECT &rcClient) noexcept {
 	return r;
 }
 
-static RECT CenteredBox(const RECT &r, int box) noexcept {
-	RECT out;
-	out.left = (r.left + r.right - box) / 2;
-	out.top = (r.top + r.bottom - box) / 2;
-	out.right = out.left + box;
-	out.bottom = out.top + box;
-	return out;
-}
 
 static int TabsAvailableWidth() noexcept {
 	if (hwndTabBar == nullptr) return 0;
@@ -401,7 +393,7 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 					hotClose.bottom -= NcScale(2);
 					UiDraw::FillRoundRect(hdc, hotClose, NcScale(4), colors.active, CLR_INVALID);
 				}
-				const RECT glyph = CenteredBox(rcClose, NcScale(13));
+				const RECT glyph = UiDraw::CenterBox(rcClose, NcScale(13));
 				UiDraw::DrawIcon(hdc, UiDraw::Icon_Close, glyph,
 					(bHot && g_hotClose) ? colors.text : colors.textMuted);
 			}
@@ -417,7 +409,7 @@ static LRESULT CALLBACK TabBarWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARA
 				hover.right -= NcScale(2);
 				UiDraw::FillRoundRect(hdc, hover, NcScale(6), colors.hover, CLR_INVALID);
 			}
-			const RECT glyph = CenteredBox(g_rcNewTab, NcScale(15));
+			const RECT glyph = UiDraw::CenterBox(g_rcNewTab, NcScale(15));
 			UiDraw::DrawIcon(hdc, UiDraw::Icon_Plus, glyph, g_hotNewTab ? colors.text : colors.textMuted);
 		}
 

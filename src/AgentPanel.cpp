@@ -395,13 +395,6 @@ static void ActivateConversation(int slot, bool saveDraft) noexcept;
 // fonts
 //----------------------------------------------------------------------
 
-static int MeasureFontHeight(HDC dc, HFONT font) noexcept {
-	const HGDIOBJ old = SelectObject(dc, font);
-	TEXTMETRICW tm;
-	GetTextMetricsW(dc, &tm);
-	SelectObject(dc, old);
-	return tm.tmHeight + tm.tmExternalLeading;
-}
 
 // Fonts are owned and invalidated by UiTheme; the panel only caches
 // pointers and measured heights.
@@ -560,35 +553,7 @@ static bool WriteBytesToFile(const std::wstring &path, const void *data, size_t 
 	return ok;
 }
 
-static int Base64Value(char c) noexcept {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-	if (c >= '0' && c <= '9') return c - '0' + 52;
-	if (c == '+') return 62;
-	if (c == '/') return 63;
-	return -1;
-}
 
-static std::string Base64Decode(const char *data, int len) noexcept {
-	std::string out;
-	if (data == nullptr || len <= 0) return out;
-	out.reserve(static_cast<size_t>(len) / 4 * 3 + 3);
-	unsigned acc = 0;
-	int bits = 0;
-	for (int i = 0; i < len; ++i) {
-		const char c = data[i];
-		if (c == '=') break;
-		const int v = Base64Value(c);
-		if (v < 0) continue;	// whitespace / line breaks
-		acc = (acc << 6) | static_cast<unsigned>(v);
-		bits += 6;
-		if (bits >= 8) {
-			bits -= 8;
-			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
-		}
-	}
-	return out;
-}
 
 static unsigned long long Fnv1a64(const void *data, size_t len) noexcept {
 	const unsigned char *p = static_cast<const unsigned char *>(data);

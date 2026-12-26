@@ -678,20 +678,6 @@ std::wstring TypeOfPath(const std::wstring &path) noexcept {
 	return type;
 }
 
-void PositionOverEdit() noexcept {
-	if (g_hwnd == nullptr) return;
-	RECT er = { 0, 0, 0, 0 };
-	if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
-		GetWindowRect(hwndEdit, &er);
-		POINT pts[2] = { { er.left, er.top }, { er.right, er.bottom } };
-		MapWindowPoints(HWND_DESKTOP, g_hwndParent, pts, 2);
-		er.left = pts[0].x;
-		er.top = pts[0].y;
-		er.right = pts[1].x;
-		er.bottom = pts[1].y;
-	}
-	SetWindowPos(g_hwnd, HWND_TOP, er.left, er.top, er.right - er.left, er.bottom - er.top, SWP_NOACTIVATE);
-}
 
 } // namespace
 
@@ -802,7 +788,7 @@ void ImagePreviewSync(LPCWSTR path) noexcept {
 	g_dragging = false;
 	LoadImage();
 	g_visible = true;
-	PositionOverEdit();
+	PositionWindowOverEdit(g_hwnd, hwndEdit, g_hwndParent);
 	ShowWindow(g_hwnd, SW_SHOWNA);
 	if (g_isPdf) {
 		ImageCacheTrim();

@@ -26,6 +26,7 @@
 #include <vector>
 #include "config.h"
 #include "Helpers.h"
+#include "UiDraw.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
@@ -284,13 +285,6 @@ struct GitFonts {
 GitFonts g_fonts;
 HDC g_measureDC = nullptr;
 
-int FontHeight(HDC dc, HFONT font) noexcept {
-	const HGDIOBJ old = SelectObject(dc, font);
-	TEXTMETRICW tm;
-	GetTextMetricsW(dc, &tm);
-	SelectObject(dc, old);
-	return tm.tmHeight + tm.tmExternalLeading;
-}
 
 void DestroyFonts() noexcept {
 	g_fonts = GitFonts();
@@ -308,9 +302,9 @@ void EnsureFonts() noexcept {
 	g_fonts.monoBold = UiTheme_Font(UiFont_MonoBold);
 	g_fonts.dpi = g_uCurrentDPI;
 	g_fonts.gen = gen;
-	g_fonts.hUI = FontHeight(g_measureDC, g_fonts.ui);
-	g_fonts.hSmall = FontHeight(g_measureDC, g_fonts.smallFont);
-	g_fonts.hMono = FontHeight(g_measureDC, g_fonts.mono);
+	g_fonts.hUI = MeasureFontHeight(g_measureDC, g_fonts.ui);
+	g_fonts.hSmall = MeasureFontHeight(g_measureDC, g_fonts.smallFont);
+	g_fonts.hMono = MeasureFontHeight(g_measureDC, g_fonts.mono);
 }
 
 struct Palette {
@@ -1146,11 +1140,6 @@ void EnsureSelectionVisible() noexcept {
 // painting
 //----------------------------------------------------------------------
 
-void FillRectColor(HDC dc, const RECT &r, COLORREF color) noexcept {
-	const HBRUSH br = CreateSolidBrush(color);
-	FillRect(dc, &r, br);
-	DeleteObject(br);
-}
 
 void DrawTextAt(HDC dc, HFONT font, COLORREF color, const RECT &clip, int x, int y,
 	const std::wstring &text, UINT flags = 0) noexcept {
@@ -1292,12 +1281,12 @@ void Paint(HDC hdc) noexcept {
 	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
 	const HGDIOBJ oldBmp = SelectObject(mem, bmp);
 
-	FillRectColor(mem, rc, pal.bg);
+	UiDraw::FillRect(mem, rc, pal.bg);
 
 	// ---- top bar ----
 	const int topH = TopBarHeight();
 	RECT bar = { 0, 0, w, topH };
-	FillRectColor(mem, bar, pal.head);
+	UiDraw::FillRect(mem, bar, pal.head);
 	{
 		std::wstring title = U(L"Git Graph", L"Git 图谱");
 		RECT tr = { NcScale(10), 0, w - NcScale(100), topH };
@@ -1330,7 +1319,7 @@ void Paint(HDC hdc) noexcept {
 	}
 	{
 		RECT line = { 0, topH - 1, w, topH };
-		FillRectColor(mem, line, pal.border);
+		UiDraw::FillRect(mem, line, pal.border);
 	}
 
 	if (!g_error.empty()) {
@@ -1356,7 +1345,7 @@ void Paint(HDC hdc) noexcept {
 			const int rowTop = g_rcLeftList.top + row * rowH - g_leftScroll;
 			if (rowTop + rowH < g_rcLeftList.top || rowTop > g_rcLeftList.bottom) continue;
 			RECT rowRect = { 0, rowTop, listRight, rowTop + rowH };
-			if (row == g_selRow) FillRectColor(mem, rowRect, pal.selection);
+			if (row == g_selRow) UiDraw::FillRect(mem, rowRect, pal.selection);
 			if (row == 0) {
 				// working tree entry
 				const int yc = rowTop + rowH / 2;
@@ -1414,7 +1403,7 @@ void Paint(HDC hdc) noexcept {
 
 		// divider
 		RECT dv = { g_splitX - 1, topH, g_splitX + 1, h };
-		FillRectColor(mem, dv, pal.border);
+		UiDraw::FillRect(mem, dv, pal.border);
 
 		// ---- right: details + changed-file list ----
 		{
@@ -1455,7 +1444,7 @@ void Paint(HDC hdc) noexcept {
 				if (rowTop + fileRowH < g_rcRightHead.top) continue;
 				if (rowTop > g_rcRightHead.bottom) break;
 				RECT row = { g_rcRightHead.left + NcScale(6), rowTop, g_rcRightHead.right - NcScale(4), rowTop + fileRowH };
-				if (static_cast<int>(i) == g_selFile) FillRectColor(mem, row, pal.selection);
+				if (static_cast<int>(i) == g_selFile) UiDraw::FillRect(mem, row, pal.selection);
 				const GitFile &f = g_files[i];
 				COLORREF stCol = pal.hunk;
 				if (f.status == L"A" || f.status == L"??") stCol = pal.add;
@@ -1480,7 +1469,7 @@ void Paint(HDC hdc) noexcept {
 			}
 			RestoreDC(mem, savedR);
 			RECT hline = { g_splitX, g_rcRightHead.bottom, w, g_rcRightHead.bottom + 1 };
-			FillRectColor(mem, hline, pal.border);
+			UiDraw::FillRect(mem, hline, pal.border);
 		}
 
 		// ---- right: diff of the selected file (hidden until a file is clicked) ----
@@ -1516,7 +1505,7 @@ void Paint(HDC hdc) noexcept {
 					}
 					if (bg) {
 						RECT br = { g_rcRightDiff.left, y, g_rcRightDiff.right, y + lineH };
-						FillRectColor(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
+						UiDraw::FillRect(mem, br, dl.style == DL_ADD ? pal.addBg : pal.delBg);
 					}
 					RECT tr = { g_rcRightDiff.left + NcScale(8), y, g_rcRightDiff.right - NcScale(4), y + lineH };
 					DrawTextAt(mem, g_fonts.mono, color, tr, tr.left, y, dl.text, 0);

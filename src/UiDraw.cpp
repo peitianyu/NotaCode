@@ -175,6 +175,15 @@ void FillRect(HDC dc, const RECT &rc, COLORREF color) noexcept {
 	DeleteObject(brush);
 }
 
+RECT CenterBox(const RECT &rc, int box) noexcept {
+	RECT out;
+	out.left = (rc.left + rc.right - box) / 2;
+	out.top = (rc.top + rc.bottom - box) / 2;
+	out.right = out.left + box;
+	out.bottom = out.top + box;
+	return out;
+}
+
 static void *CreateRoundRectPath(float x, float y, float w, float h, float r) noexcept {
 	if (r > w / 2.0f) r = w / 2.0f;
 	if (r > h / 2.0f) r = h / 2.0f;

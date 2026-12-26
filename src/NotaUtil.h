@@ -95,6 +95,37 @@ inline std::wstring Trim(const std::wstring &s) noexcept {
 	return s.substr(a, b - a);
 }
 
+// Decodes base64 text, ignoring line breaks and other non-alphabet characters.
+inline std::string Base64Decode(const char *data, int len) noexcept {
+	std::string out;
+	if (data == nullptr || len <= 0) return out;
+	out.reserve(static_cast<size_t>(len) / 4 * 3 + 3);
+	unsigned acc = 0;
+	int bits = 0;
+	for (int i = 0; i < len; ++i) {
+		const char c = data[i];
+		if (c == '=') break;
+		int v;
+		if (c >= 'A' && c <= 'Z') v = c - 'A';
+		else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+		else if (c >= '0' && c <= '9') v = c - '0' + 52;
+		else if (c == '+') v = 62;
+		else if (c == '/') v = 63;
+		else continue;
+		acc = (acc << 6) | static_cast<unsigned>(v);
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
+		}
+	}
+	return out;
+}
+
+inline std::string Base64Decode(const std::string &in) noexcept {
+	return Base64Decode(in.data(), static_cast<int>(in.size()));
+}
+
 // UTF-8 <-> UTF-16 conversion helpers.
 inline std::wstring Utf8ToWide(const char *s, int len = -1) noexcept {
 	if (s == nullptr) return std::wstring();

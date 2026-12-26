@@ -27,6 +27,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "UiDraw.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
@@ -143,13 +144,6 @@ struct MdFonts {
 MdFonts g_fonts;
 HDC g_measure = nullptr;
 
-int FontHeight(HDC dc, HFONT font) noexcept {
-	const HGDIOBJ old = SelectObject(dc, font);
-	TEXTMETRICW tm;
-	GetTextMetricsW(dc, &tm);
-	SelectObject(dc, old);
-	return tm.tmHeight + tm.tmExternalLeading;
-}
 
 void DestroyFonts() noexcept {
 	for (HFONT *f : { &g_fonts.h1, &g_fonts.h2, &g_fonts.h3, &g_fonts.h4 }) {
@@ -188,12 +182,12 @@ void EnsureFonts() noexcept {
 	}
 	g_fonts.dpi = g_uCurrentDPI;
 	g_fonts.gen = gen;
-	g_fonts.hUI = FontHeight(g_measure, g_fonts.ui);
-	g_fonts.hMono = FontHeight(g_measure, g_fonts.mono);
-	g_fonts.hH1 = FontHeight(g_measure, g_fonts.h1);
-	g_fonts.hH2 = FontHeight(g_measure, g_fonts.h2);
-	g_fonts.hH3 = FontHeight(g_measure, g_fonts.h3);
-	g_fonts.hH4 = FontHeight(g_measure, g_fonts.h4);
+	g_fonts.hUI = MeasureFontHeight(g_measure, g_fonts.ui);
+	g_fonts.hMono = MeasureFontHeight(g_measure, g_fonts.mono);
+	g_fonts.hH1 = MeasureFontHeight(g_measure, g_fonts.h1);
+	g_fonts.hH2 = MeasureFontHeight(g_measure, g_fonts.h2);
+	g_fonts.hH3 = MeasureFontHeight(g_measure, g_fonts.h3);
+	g_fonts.hH4 = MeasureFontHeight(g_measure, g_fonts.h4);
 }
 
 HFONT FontForStyle(const MdFonts &f, int style, int *height = nullptr) noexcept {
@@ -1152,11 +1146,6 @@ void RebuildLayout() noexcept {
 // painting
 //----------------------------------------------------------------------
 
-void FillRectColor(HDC dc, const RECT &r, COLORREF color) noexcept {
-	const HBRUSH br = CreateSolidBrush(color);
-	FillRect(dc, &r, br);
-	DeleteObject(br);
-}
 
 void Paint(HDC hdc) noexcept {
 	EnsureFonts();
@@ -1169,7 +1158,7 @@ void Paint(HDC hdc) noexcept {
 	HDC mem = CreateCompatibleDC(hdc);
 	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
 	const HGDIOBJ oldBmp = SelectObject(mem, bmp);
-	FillRectColor(mem, rc, pal.bg);
+	UiDraw::FillRect(mem, rc, pal.bg);
 
 	const int oy = -g_scroll;
 	for (const MdVisLine &vl : g_vis) {
@@ -1177,7 +1166,7 @@ void Paint(HDC hdc) noexcept {
 		if (top + vl.h < 0 || top > h) continue;
 		if (vl.style == MK_HR) {
 			RECT lr = { vl.x, top + vl.h / 2, std::min(w - NcScale(16), vl.x + vl.w), top + vl.h / 2 + 1 };
-			if (lr.right > lr.left) FillRectColor(mem, lr, pal.border);
+			if (lr.right > lr.left) UiDraw::FillRect(mem, lr, pal.border);
 			continue;
 		}
 		if (vl.style == MK_IMAGE) {
@@ -1193,16 +1182,16 @@ void Paint(HDC hdc) noexcept {
 		}
 		if (vl.style == MK_CODEBLOCK) {
 			RECT bg = { NcScale(14), top, w - NcScale(18), top + vl.h };
-			if (bg.right > bg.left) FillRectColor(mem, bg, pal.codeBg);
+			if (bg.right > bg.left) UiDraw::FillRect(mem, bg, pal.codeBg);
 		}
 		if (vl.style == MK_QUOTE) {
 			RECT bar = { NcScale(16), top, NcScale(16) + NcScale(3), top + vl.h };
-			FillRectColor(mem, bar, pal.border);
+			UiDraw::FillRect(mem, bar, pal.border);
 		}
 		if (vl.tableBg != 0) {
 			RECT bg = { vl.x, top, vl.x + vl.w, top + vl.h + (vl.tableLastLine ? NcScale(4) : 0) };
 			if (bg.right > bg.left) {
-				FillRectColor(mem, bg, vl.tableBg == 1 ? pal.tableHeaderBg : pal.tableAltBg);
+				UiDraw::FillRect(mem, bg, vl.tableBg == 1 ? pal.tableHeaderBg : pal.tableAltBg);
 			}
 		}
 		// draw runs
@@ -1233,7 +1222,7 @@ void Paint(HDC hdc) noexcept {
 			const int runW = MeasureWidth(run.text, run.style);
 			if (run.style == MK_INLINECODE) {
 				RECT bg = { x - NcScale(2), top, x + runW + NcScale(2), top + vl.h };
-				FillRectColor(mem, bg, pal.codeBg);
+				UiDraw::FillRect(mem, bg, pal.codeBg);
 			}
 			SetTextColor(mem, color);
 			RECT tr = { x, top, w, top + vl.h };
@@ -1317,21 +1306,6 @@ void FollowLinkTargetInternal(const std::wstring &target) noexcept {
 	}
 }
 
-void PositionOverEdit() noexcept {
-	if (g_hwnd == nullptr) return;
-	RECT er = { 0, 0, 0, 0 };
-	if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
-		GetWindowRect(hwndEdit, &er);
-		HWND parent = GetParent(g_hwnd);
-		POINT pts[2] = { { er.left, er.top }, { er.right, er.bottom } };
-		MapWindowPoints(HWND_DESKTOP, parent, pts, 2);
-		er.left = pts[0].x;
-		er.top = pts[0].y;
-		er.right = pts[1].x;
-		er.bottom = pts[1].y;
-	}
-	SetWindowPos(g_hwnd, HWND_TOP, er.left, er.top, er.right - er.left, er.bottom - er.top, SWP_NOACTIVATE);
-}
 
 void LoadEditorText() noexcept {
 	g_text.clear();
@@ -1573,7 +1547,7 @@ void MarkdownPreviewSync(LPCWSTR path) noexcept {
 	LoadEditorText();
 	RenderNow();
 	g_showing = true;
-	PositionOverEdit();
+	PositionWindowOverEdit(g_hwnd, hwndEdit, GetParent(g_hwnd));
 	ShowWindow(g_hwnd, SW_SHOWNA);
 	InvalidateRect(g_hwnd, nullptr, FALSE);
 	if (GetFocus() == hwndEdit) SetFocus(g_hwnd);

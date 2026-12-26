@@ -906,13 +906,6 @@ void paintStatusBar(HWND hwnd, HDC hdc, RECT &rcClient) noexcept {
 		DrawText(hdc, str, cchText, &rcPart, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
 	}
 
-#if 0 // for horizontal edge
-	const POINT edgeHor[] = {
-		{rcClient.left, rcClient.top},
-		{rcClient.right, rcClient.top}
-	};
-	Polyline(hdc, edgeHor, COUNTOF(edgeHor));
-#endif
 
 	// draw optional size grip
 	if (hTheme) {

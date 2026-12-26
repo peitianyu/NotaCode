@@ -17,6 +17,7 @@
 #include "SciCall.h"
 #include "config.h"
 #include "Helpers.h"
+#include "UiDraw.h"
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
@@ -168,13 +169,6 @@ struct Fonts {
 Fonts g_fonts;
 HDC g_measure = nullptr;
 
-int FontHeight(HDC dc, HFONT font) noexcept {
-	const HGDIOBJ old = SelectObject(dc, font);
-	TEXTMETRICW tm;
-	GetTextMetricsW(dc, &tm);
-	SelectObject(dc, old);
-	return tm.tmHeight + tm.tmExternalLeading;
-}
 
 void DestroyFonts() noexcept {
 	g_fonts = Fonts();
@@ -192,9 +186,9 @@ void EnsureFonts() noexcept {
 	g_fonts.badge = UiTheme_Font(UiFont_SmallBold);
 	g_fonts.dpi = g_uCurrentDPI;
 	g_fonts.gen = gen;
-	g_fonts.hHeading = FontHeight(g_measure, g_fonts.heading);
-	g_fonts.hUI = FontHeight(g_measure, g_fonts.ui);
-	g_fonts.hSmall = FontHeight(g_measure, g_fonts.smallFont);
+	g_fonts.hHeading = MeasureFontHeight(g_measure, g_fonts.heading);
+	g_fonts.hUI = MeasureFontHeight(g_measure, g_fonts.ui);
+	g_fonts.hSmall = MeasureFontHeight(g_measure, g_fonts.smallFont);
 }
 
 struct Palette {
@@ -278,11 +272,6 @@ int HitTestRow(const Layout &l, POINT pt) noexcept {
 	return -1;
 }
 
-void FillRectColor(HDC dc, const RECT &r, COLORREF color) noexcept {
-	const HBRUSH br = CreateSolidBrush(color);
-	FillRect(dc, &r, br);
-	DeleteObject(br);
-}
 
 void Paint(HWND hwnd, HDC hdc) noexcept {
 	EnsureFonts();
@@ -296,7 +285,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 	HDC mem = CreateCompatibleDC(hdc);
 	HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
 	const HGDIOBJ oldBmp = SelectObject(mem, bmp);
-	FillRectColor(mem, rc, pal.bg);
+	UiDraw::FillRect(mem, rc, pal.bg);
 
 	const Layout l = ComputeLayout(w, h);
 	{
@@ -369,7 +358,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 			const int bw = sz.cx + NcScale(12);
 			const int bh = g_fonts.hSmall + NcScale(4);
 			RECT kr = { x, row.top + (row.bottom - row.top - bh) / 2, x + bw, row.top + (row.bottom - row.top + bh) / 2 };
-			FillRectColor(mem, kr, pal.cardBorder);
+			UiDraw::FillRect(mem, kr, pal.cardBorder);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.text);
 			DrawTextW(mem, kind.c_str(), -1, &kr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -390,7 +379,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 				const int bh = g_fonts.hSmall + NcScale(6);
 				RECT er = { rightText - bw, row.top + (row.bottom - row.top - bh) / 2,
 					rightText, row.top + (row.bottom - row.top + bh) / 2 };
-				FillRectColor(mem, er, pal.badgeBg);
+				UiDraw::FillRect(mem, er, pal.badgeBg);
 				SetBkMode(mem, TRANSPARENT);
 				SetTextColor(mem, pal.badgeText);
 				DrawTextW(mem, env.c_str(), -1, &er, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -401,7 +390,7 @@ void Paint(HWND hwnd, HDC hdc) noexcept {
 		// close button: remove this entry from the recent list
 		{
 			if (closeHover) {
-				FillRectColor(mem, closeRc, pal.hover);
+				UiDraw::FillRect(mem, closeRc, pal.hover);
 			}
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.bold);
 			SetBkMode(mem, TRANSPARENT);
@@ -474,20 +463,6 @@ void OpenItem(int index) noexcept {
 	}
 }
 
-void PositionOverEdit() noexcept {
-	if (g_hwnd == nullptr) return;
-	RECT er = { 0, 0, 0, 0 };
-	if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
-		GetWindowRect(hwndEdit, &er);
-		POINT pts[2] = { { er.left, er.top }, { er.right, er.bottom } };
-		MapWindowPoints(HWND_DESKTOP, g_hwndParent, pts, 2);
-		er.left = pts[0].x;
-		er.top = pts[0].y;
-		er.right = pts[1].x;
-		er.bottom = pts[1].y;
-	}
-	SetWindowPos(g_hwnd, HWND_TOP, er.left, er.top, er.right - er.left, er.bottom - er.top, SWP_NOACTIVATE);
-}
 
 LRESULT CALLBACK WelcomeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	if (umsg == UiTheme_Message()) {
@@ -764,7 +739,7 @@ void WelcomeViewSync() noexcept {
 	const bool show = blank && !g_dismissed;
 	if (show) {
 		EnsureFonts();
-		PositionOverEdit();
+		PositionWindowOverEdit(g_hwnd, hwndEdit, g_hwndParent);
 		if (!g_visible) {
 			g_visible = true;
 			ShowWindow(g_hwnd, SW_SHOWNA);

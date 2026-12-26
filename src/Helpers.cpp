@@ -57,13 +57,7 @@ void StopWatch::Show(LPCWSTR msg) const noexcept {
 
 void StopWatch::ShowLog(LPCSTR msg) const noexcept {
 	const double elapsed = Get();
-#if 0
-	char buf[256];
-	snprintf(buf, COUNTOF(buf), "%s %s: %.6f\n", "NotaCode", msg, elapsed);
-	DebugPrint(buf);
-#else
 	printf("%s %s: %.6f\n", "NotaCode", msg, elapsed);
-#endif
 }
 
 void DebugPrintf(const char *fmt, ...) noexcept {
@@ -410,13 +404,6 @@ HBITMAP ResizeImageForDPI(HBITMAP hbmp, UINT dpi) noexcept {
 		const int width = MulDiv(height, bmp.bmWidth, bmp.bmHeight);
 		HBITMAP hCopy = static_cast<HBITMAP>(CopyImage(hbmp, IMAGE_BITMAP, width, height, LR_COPYRETURNORG | LR_COPYDELETEORG));
 		if (hCopy != nullptr) {
-#if 0
-			BITMAP bmp2;
-			if (GetObject(hCopy, sizeof(BITMAP), &bmp2)) {
-				printf("%s %u: (%d x %d, %d) => (%d x %d, %d)\n", __func__, dpi,
-				bmp.bmWidth, bmp.bmHeight, bmp.bmBitsPixel, bmp2.bmWidth, bmp2.bmHeight, bmp2.bmBitsPixel);
-			}
-#endif
 			hbmp = hCopy;
 		}
 	}
@@ -599,29 +586,7 @@ bool BitmapAlphaBlend(HBITMAP hbmp, COLORREF crDest, UINT alpha) noexcept {
 			//FILE *fp = fopen("bitmap.dat", "wb");
 			//fwrite(bmp.bmBits, 1, bmp.bmHeight*bmp.bmWidth*4, fp);
 			//fclose(fp);
-#if 0//NP2_USE_AVX512
-			#define BitmapAlphaBlend_Tag	"avx512 8x1"
-			const ULONG count = (bmp.bmHeight * bmp.bmWidth) / 8U;
-			__m256i *prgba = static_cast<__m256i *>(bmp.bmBits);
-
-			const __m512i i16x32Alpha = _mm512_broadcastw_epi16(_mm_cvtsi32_si128(alpha));
-			__m128i i16x8Back = _mm_mullo_epi16(rgba_to_bgra_epi16_sse4_si32(crDest), mm_xor_alpha_epi16(_mm512_castsi512_si128(i16x32Alpha)));
-			const __m512i i16x32_0x0101 = _mm512_broadcast_i32x4(_mm_set1_epi16(0x0101));
-			i16x8Back = _mm_add_epi16(i16x8Back, _mm_srli_epi16(_mm512_castsi512_si128(i16x32_0x0101), 1));
-			const __m512i i16x32Back = _mm512_broadcastq_epi64(i16x8Back);
-			const __mmask32 mask = 0x77777777;
-			for (ULONG x = 0; x < count; x++, prgba++) {
-				const __m512i origin = unpack_color_epi16_avx512_ptr256(prgba);
-				__m512i i16x32Fore = _mm512_mullo_epi16(origin, i16x32Alpha);
-				i16x32Fore = _mm512_add_epi16(i16x32Fore, i16x32Back);
-				i16x32Fore = _mm512_mulhi_epu16(i16x32Fore, i16x32_0x0101);
-				// i16x32Fore = _mm512_mask_blend_epi16(mask, origin, i16x32Fore);
-				i16x32Fore = _mm512_mask_mov_epi16(origin, mask, i16x32Fore);
-				i16x32Fore = pack_color_epi16_avx512_si512(i16x32Fore);
-				_mm256_storeu_si256(prgba, _mm512_castsi512_si256(i16x32Fore));
-			}
-
-#elif NP2_USE_AVX2
+#if NP2_USE_AVX2
 #if 1
 			#define BitmapAlphaBlend_Tag	"avx2 4x1"
 			const ULONG count = (bmp.bmHeight * bmp.bmWidth) / 4U;
@@ -1319,12 +1284,6 @@ void ResizeDlg_InitEx(HWND hwnd, int *cxFrame, int *cyFrame, const DWORD *contro
 
 	SetWindowPos(hwnd, nullptr, 0, 0, cx, cy, SWP_NOZORDER | SWP_NOMOVE);
 
-#if 0
-	HMENU hmenu = GetSystemMenu(hwnd, FALSE);
-	DeleteMenu(hmenu, SC_RESTORE, MF_BYCOMMAND);
-	DeleteMenu(hmenu, SC_MINIMIZE, MF_BYCOMMAND);
-	DeleteMenu(hmenu, SC_MAXIMIZE, MF_BYCOMMAND);
-#endif
 
 	HWND hwndCtl = GetDlgItem(hwnd, LOWORD(pm->controlDefinition[0]));
 	const int cGrip = SystemMetricsForDpi(SM_CXHTHUMB, pm->dpi);
@@ -2277,10 +2236,6 @@ void OpenContainingFolder(HWND hwnd, LPCWSTR pszFile, bool bSelect) noexcept {
 			hr = SHOpenFolderAndSelectItems(pidl, 1, reinterpret_cast<PCUITEMID_CHILD_ARRAY>(&pidlEntry), 0);
 			CoTaskMemFree(pidlEntry);
 		} else if (!bSelect) {
-#if 0
-			// Use an invalid item to open the folder?
-			hr = SHOpenFolderAndSelectItems(pidl, 1, reinterpret_cast<PCUITEMID_CHILD_ARRAY>(&pidl), 0);
-#else
 			SHELLEXECUTEINFO sei;
 			memset(&sei, 0, sizeof(SHELLEXECUTEINFO));
 
@@ -2294,7 +2249,6 @@ void OpenContainingFolder(HWND hwnd, LPCWSTR pszFile, bool bSelect) noexcept {
 
 			const BOOL result = ShellExecuteEx(&sei);
 			hr = result ? S_OK : S_FALSE;
-#endif
 		} else {
 			// open parent folder and select the folder
 			hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
@@ -2305,20 +2259,6 @@ void OpenContainingFolder(HWND hwnd, LPCWSTR pszFile, bool bSelect) noexcept {
 		}
 	}
 
-#if 0
-	if (path == nullptr) {
-		path = wchDirectory;
-	}
-
-	// open a new explorer window every time
-	LPWSTR szParameters = static_cast<LPWSTR>(NP2HeapAlloc((lstrlen(path) + 64) * sizeof(WCHAR)));
-	lstrcpy(szParameters, bSelect ? L"/select," : L"");
-	lstrcat(szParameters, L"\"");
-	lstrcat(szParameters, path);
-	lstrcat(szParameters, L"\"");
-	ShellExecute(hwnd, L"open", L"explorer", szParameters, nullptr, SW_SHOW);
-	NP2HeapFree(szParameters);
-#endif
 }
 
 //=============================================================================
@@ -3273,6 +3213,29 @@ size_t Base64Decode(uint8_t *output, const uint8_t *src, size_t length) noexcept
 		}
 	}
 	return p - output;
+}
+
+int MeasureFontHeight(HDC dc, HFONT font) noexcept {
+	const HGDIOBJ old = SelectObject(dc, font);
+	TEXTMETRICW tm;
+	GetTextMetricsW(dc, &tm);
+	SelectObject(dc, old);
+	return tm.tmHeight + tm.tmExternalLeading;
+}
+
+void PositionWindowOverEdit(HWND hwnd, HWND hwndEdit, HWND parent) noexcept {
+	if (hwnd == nullptr) return;
+	RECT er = { 0, 0, 0, 0 };
+	if (hwndEdit != nullptr && IsWindow(hwndEdit)) {
+		GetWindowRect(hwndEdit, &er);
+		POINT pts[2] = { { er.left, er.top }, { er.right, er.bottom } };
+		MapWindowPoints(HWND_DESKTOP, parent, pts, 2);
+		er.left = pts[0].x;
+		er.top = pts[0].y;
+		er.right = pts[1].x;
+		er.bottom = pts[1].y;
+	}
+	SetWindowPos(hwnd, HWND_TOP, er.left, er.top, er.right - er.left, er.bottom - er.top, SWP_NOACTIVATE);
 }
 
 /*

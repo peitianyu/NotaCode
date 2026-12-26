@@ -618,12 +618,6 @@ int		Encoding_GetIndex(UINT codePage) noexcept;
 int		Encoding_GetAnsiIndex() noexcept;
 void	Encoding_AddToTreeView(HWND hwnd, int idSel, bool bRecodeOnly) noexcept;
 bool	Encoding_GetFromTreeView(HWND hwnd, int *pidEncoding, bool bQuiet) noexcept;
-#if 0
-void	Encoding_AddToListView(HWND hwnd, int idSel, bool bRecodeOnly) noexcept;
-bool	Encoding_GetFromListView(HWND hwnd, int *pidEncoding) noexcept;
-void	Encoding_AddToComboboxEx(HWND hwnd, int idSel, bool bRecodeOnly) noexcept;
-bool	Encoding_GetFromComboboxEx(HWND hwnd, int *pidEncoding) noexcept;
-#endif
 
 UINT	CodePageFromCharSet(UINT uCharSet) noexcept;
 bool	IsUTF8(const char *data, DWORD length) noexcept;

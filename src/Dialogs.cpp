@@ -2438,45 +2438,6 @@ INT_PTR InfoBox(UINT uType, LPCWSTR lpstrSetting, UINT uidMessage, ...) noexcept
 	const INT_PTR result = ThemedDialogBoxParam(g_hInstance, MAKEINTRESOURCE(IDD_INFOBOX), hwnd, InfoBoxDlgProc, AsInteger<LPARAM>(&ib));
 	DestroyIcon(hIcon);
 
-#if 0// task dialog
-	// pad message to multiline to make the dialog looks better
-	lpstrMessage[len++] = '\r';
-	lpstrMessage[len++] = '\n';
-	lpstrMessage[len++] = '\0';
-
-	TASKDIALOGCONFIG config {};
-	config.cbSize = sizeof(TASKDIALOGCONFIG);
-	config.hwndParent = GetMsgBoxParent();
-	config.hInstance = g_hInstance;
-	config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-	config.cxWidth = 200; // in dialog unit
-	config.pszWindowTitle = MAKEINTRESOURCE(IDS_APPTITLE);
-	config.pszContent = lpstrMessage;
-	// checkbox and verification text seems not center aligned
-	// config.pszVerificationText = MAKEINTRESOURCE(IDS_DONT_SHOW_AGAIN);
-	config.pszVerificationText = L"&Don't show this message again.";
-	config.dwCommonButtons = (uType == MB_YESNO) ? (TDCBF_YES_BUTTON | TDCBF_NO_BUTTON) : ((uType == MB_OKCANCEL) ? (TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON) : TDCBF_OK_BUTTON);
-	HICON hMainIcon = nullptr;
-	if (icon != MB_ICONQUESTION) {
-		config.pszMainIcon = (icon == MB_ICONEXCLAMATION) ? TD_WARNING_ICON : TD_INFORMATION_ICON;
-	} else {
-		config.dwFlags |= TDF_USE_HICON_MAIN;
-		const UINT dpi = GetWindowDPI(config.hwndParent);
-		const int size = SystemMetricsForDpi(SM_CXICON, dpi);
-		LoadIconWithScaleDown(nullptr, IDI_QUESTION, size, size, &hMainIcon);
-		config.hMainIcon = hMainIcon ? hMainIcon : LoadIcon(nullptr, IDI_QUESTION); // old standard icon
-	}
-
-	int result = 0;
-	BOOL checked = FALSE;
-	const bool bDisableCheckBox = StrIsEmpty(lpstrSetting) || iMode == SuppressMmessage_Never;
-	MessageBeep(MB_ICONEXCLAMATION);
-	TaskDialogIndirect(&config, &result, nullptr, (bDisableCheckBox ? nullptr : &checked));
-	DestroyIcon(hMainIcon);
-	if (checked) {
-		IniSetBool(INI_SECTION_NAME_SUPPRESSED_MESSAGES, lpstrSetting, true);
-	}
-#endif // task dialog
 
 	return result;
 }
@@ -2632,29 +2593,9 @@ void UpdateSystemIntegrationStatus(DWORD mask, const SystemIntegrationInfo &info
 			Registry_SetInt(hKey, L"UseFilter", 0);
 			RegDeleteValue(hKey, L"AppExecutionAliasRedirectPackages");
 			RegDeleteValue(hKey, L"AppExecutionAliasRedirect");
-#if 0
-			WCHAR num[2] = { L'0', L'\0' };
-			for (int index = 0; index < 3; index++, num[0]++) {
-#if 1
-				RegDeleteTree(hKey, num);
-#else
-				HKEY hSubKey;
-				status = Registry_CreateKey(hKey, num, &hSubKey);
-				if (status == ERROR_SUCCESS) {
-					Registry_SetInt(hSubKey, L"AppExecutionAliasRedirect", 1);
-					Registry_SetString(hSubKey, L"AppExecutionAliasRedirectPackages", L"*");
-					Registry_SetString(hSubKey, L"FilterFullPath", tchModule);
-					RegCloseKey(hSubKey);
-				}
-#endif
-			}
-#endif
 			RegCloseKey(hKey);
 		}
 	} else if (mask & SystemIntegration_RestoreNotepad) {
-#if 0
-		RegDeleteTree(HKEY_LOCAL_MACHINE, NP2RegSubKey_ReplaceNotepad);
-#else
 		// on Windows 11, all keys were created by the system, we should not delete them.
 		HKEY hKey;
 		const LSTATUS status = RegOpenKeyEx(HKEY_LOCAL_MACHINE, NP2RegSubKey_ReplaceNotepad, 0, KEY_WRITE | samDesired_WOW64_64KEY, &hKey);
@@ -2664,29 +2605,8 @@ void UpdateSystemIntegrationStatus(DWORD mask, const SystemIntegrationInfo &info
 			Registry_SetInt(hKey, L"UseFilter", 1);
 			Registry_SetInt(hKey, L"AppExecutionAliasRedirect", 1);
 			Registry_SetString(hKey, L"AppExecutionAliasRedirectPackages", L"*");
-#if 0
-			GetWindowsDirectory(tchModule, COUNTOF(tchModule));
-			LPCWSTR const suffix[] = {
-				L"System32\\notepad.exe",
-				L"SysWOW64\\notepad.exe",
-				L"notepad.exe",
-			};
-			WCHAR num[2] = { L'0', L'\0' };
-			for (int index = 0; index < 3; index++, num[0]++) {
-				HKEY hSubKey;
-				status = RegOpenKeyEx(hKey, num, 0, KEY_WRITE, &hSubKey);
-				if (status == ERROR_SUCCESS) {
-					PathCombine(command, tchModule, suffix[index]);
-					Registry_SetInt(hSubKey, L"AppExecutionAliasRedirect", 1);
-					Registry_SetString(hSubKey, L"AppExecutionAliasRedirectPackages", L"*");
-					Registry_SetString(hSubKey, L"FilterFullPath", command);
-					RegCloseKey(hSubKey);
-				}
-			}
-#endif
 			RegCloseKey(hKey);
 		}
-#endif
 	}
 }
 

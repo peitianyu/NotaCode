@@ -28,6 +28,7 @@ bool Begin(HDC target, const RECT &rc, COLORREF bg, Surface *surface) noexcept;
 void End(Surface *surface) noexcept;
 
 void FillRect(HDC dc, const RECT &rc, COLORREF color) noexcept;
+RECT CenterBox(const RECT &rc, int box) noexcept;
 // Rounded rectangle, anti-aliased. stroke passes CLR_INVALID to skip the border.
 void FillRoundRect(HDC dc, const RECT &rc, int radius, COLORREF fill, COLORREF stroke) noexcept;
 void StrokeRoundRect(HDC dc, const RECT &rc, int radius, COLORREF stroke, int width = 1) noexcept;

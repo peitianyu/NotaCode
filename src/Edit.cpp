@@ -24,10 +24,6 @@
 #include <shellapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
-#if 0
-#include <uxtheme.h>
-#include <vssym32.h>
-#endif
 #include <ctime>
 #include <cstdio>
 #include <climits>
@@ -169,16 +165,8 @@ void EditSetNewText(LPCSTR lpstrText, DWORD cbText, size_t lineCount) noexcept {
 	if (cbText > 0) {
 		SendMessage(hwndEdit, WM_SETREDRAW, FALSE, 0);
 		SciCall_SetModEventMask(SC_MOD_NONE);
-#if 0
-		StopWatch watch;
-		watch.Start();
-#endif
 		SciCall_AllocateLines(lineCount);
 		SciCall_AppendText(cbText, lpstrText);
-#if 0
-		watch.Stop();
-		watch.ShowLog("AddText time");
-#endif
 		SciCall_SetModEventMask(SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT);
 		SendMessage(hwndEdit, WM_SETREDRAW, TRUE, 0);
 		InvalidateRect(hwndEdit, nullptr, TRUE);
@@ -816,10 +804,6 @@ void EditDetectIndentation(LPCSTR lpData, DWORD cbData, EditFileVars &fv) noexce
 		return;
 	}
 
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 
 	// code based on SciTEBase::DiscoverIndentSetting().
 	cbData = min<DWORD>(cbData, 1*1024*1024);
@@ -949,14 +933,6 @@ labelStart:
 		}
 	}
 
-#if 0
-	watch.Stop();
-	const double duration = watch.Get();
-	printf("indentation %u, duration=%.06f, tab width=%d\n", (UINT)cbData, duration, prevTabWidth);
-	for (int i = 0; i < MAX_DETECTED_TAB_WIDTH + 2; i++) {
-		printf("\tindentLineCount[%d] = %u\n", i, indentLineCount[i]);
-	}
-#endif
 }
 
 //=============================================================================
@@ -1219,20 +1195,6 @@ bool EditSaveFile(LPCWSTR pszFile, int saveFlag, EditFileIOStatus &status) noexc
 
 		lpData = static_cast<char *>(NP2HeapAlloc(cbData + 1));
 		SciCall_GetText(cbData, lpData);
-#if 0
-		// FIXME: move checks in front of disk file access
-		if ((uFlags & (NCP_UNICODE | NCP_UTF8_SIGN)) == 0) {
-			EditFileVars fv;
-			fv.Init(lpData, cbData);
-			const int iAltEncoding = fv.GetEncoding();
-			if (iAltEncoding >= CPI_FIRST && iAltEncoding != iEncoding
-				&& !((uFlags & NCP_UTF8) && (mEncoding[iAltEncoding].uFlags & NCP_UTF8))) {
-				LPCWSTR altLabel = Encoding_GetLabel(iAltEncoding);
-				LPCWSTR wchLabel = Encoding_GetLabel(iEncoding);
-				InfoBoxWarn(MB_OK, L"MsgEncodingMismatch", IDS_ENCODINGMISMATCH, altLabel, wchLabel);
-			}
-		}
-#endif
 
 		if (uFlags & (NCP_UTF8 | NCP_DEFAULT)) {
 			// no encoding conversion for UTF-8 or ANSI
@@ -5856,10 +5818,6 @@ void EditReplaceAll(EditFindReplace &efr) noexcept {
 
 	// Show wait cursor...
 	BeginWaitCursor();
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 
 	Sci_TextToFindFull ttf = { { 0, SciCall_GetLength() }, efr.szFind, efr.findTextLength, { 0, 0 } };
 	Sci_Position iCount = 0;
@@ -5898,10 +5856,6 @@ void EditReplaceAll(EditFindReplace &efr) noexcept {
 		}
 	}
 
-#if 0
-	watch.Stop();
-	watch.ShowLog("EditReplaceAll() time");
-#endif
 	if (iCount) {
 		SciCall_EndBatchUpdate();
 		EditEnsureSelectionVisible();
@@ -6439,13 +6393,8 @@ void EditInsertTagDlg(HWND hwnd) noexcept {
 static inline int GetDaylightSavingTimeFlag() noexcept {
 	// https://en.cppreference.com/w/c/chrono/tm
 	// https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-gettimezoneinformation
-#if 0//_WIN32_WINNT >= _WIN32_WINNT_VISTA
-	DYNAMIC_TIME_ZONE_INFORMATION info;
-	return GetDynamicTimeZoneInformation(&info) - 1;
-#else
 	TIME_ZONE_INFORMATION info;
 	return GetTimeZoneInformation(&info) - 1;
-#endif
 }
 
 void EditInsertDateTime(bool bShort) noexcept {
@@ -7490,108 +7439,6 @@ bool FileVars_ParseStr(LPCSTR pszData, LPCSTR pszName, char *pszValue, int cchVa
 	return false;
 }
 
-#if 0
-//=============================================================================
-//
-// SciInitThemes()
-//
-static WNDPROC pfnSciWndProc = nullptr;
-
-static LRESULT CALLBACK SciThemedWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept;
-
-void SciInitThemes(HWND hwnd) noexcept {
-	pfnSciWndProc = AsPointer<WNDPROC>(SetWindowLongPtr(hwnd, GWLP_WNDPROC, AsInteger<LONG_PTR>(SciThemedWndProc)));
-}
-
-//=============================================================================
-//
-// SciThemedWndProc()
-//
-LRESULT CALLBACK SciThemedWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
-	static RECT rcContent;
-
-	switch (umsg) {
-	case WM_NCCALCSIZE:
-		if (wParam) {
-			const LRESULT lresult = CallWindowProc(pfnSciWndProc, hwnd, WM_NCCALCSIZE, wParam, lParam);
-			if (IsAppThemed()) {
-				HTHEME hTheme = OpenThemeData(hwnd, L"edit");
-				if (hTheme) {
-					NCCALCSIZE_PARAMS *csp = AsPointer<NCCALCSIZE_PARAMS *>(lParam);
-					RECT rcClient;
-					const HRESULT hr = GetThemeBackgroundContentRect(hTheme, nullptr, EP_EDITTEXT, ETS_NORMAL, &csp->rgrc[0], &rcClient);
-					const bool bSuccess = hr == S_OK;
-					if (bSuccess) {
-						InflateRect(&rcClient, -1, -1);
-
-						rcContent.left = rcClient.left - csp->rgrc[0].left;
-						rcContent.top = rcClient.top - csp->rgrc[0].top;
-						rcContent.right = csp->rgrc[0].right - rcClient.right;
-						rcContent.bottom = csp->rgrc[0].bottom - rcClient.bottom;
-
-						CopyRect(&csp->rgrc[0], &rcClient);
-					}
-					CloseThemeData(hTheme);
-
-					if (bSuccess) {
-						return WVR_REDRAW;
-					}
-				}
-			}
-			return lresult;
-		}
-		break;
-
-	case WM_NCPAINT: {
-		const LRESULT lresult = CallWindowProc(pfnSciWndProc, hwnd, WM_NCPAINT, wParam, lParam);
-		if (IsAppThemed()) {
-			HTHEME hTheme = OpenThemeData(hwnd, L"edit");
-			if (hTheme) {
-				HDC hdc = GetWindowDC(hwnd);
-
-				RECT rcBorder;
-				GetWindowRect(hwnd, &rcBorder);
-				OffsetRect(&rcBorder, -rcBorder.left, -rcBorder.top);
-
-				RECT rcClient;
-				CopyRect(&rcClient, &rcBorder);
-				rcClient.left += rcContent.left;
-				rcClient.top += rcContent.top;
-				rcClient.right -= rcContent.right;
-				rcClient.bottom -= rcContent.bottom;
-
-				ExcludeClipRect(hdc, rcClient.left, rcClient.top, rcClient.right, rcClient.bottom);
-
-				if (IsThemeBackgroundPartiallyTransparent(hTheme, EP_EDITTEXT, ETS_NORMAL)) {
-					DrawThemeParentBackground(hwnd, hdc, &rcBorder);
-				}
-
-				int nState;
-				if (!IsWindowEnabled(hwnd)) {
-					nState = ETS_DISABLED;
-				} else if (GetFocus() == hwnd) {
-					nState = ETS_FOCUSED;
-				} else if (SciCall_GetReadOnly()) {
-					nState = ETS_READONLY;
-				} else {
-					nState = ETS_NORMAL;
-				}
-
-				DrawThemeBackground(hTheme, hdc, EP_EDITTEXT, nState, &rcBorder, nullptr);
-				CloseThemeData(hTheme);
-
-				ReleaseDC(hwnd, hdc);
-				return 0;
-			}
-		}
-		return lresult;
-	}
-	}
-
-	return CallWindowProc(pfnSciWndProc, hwnd, umsg, wParam, lParam);
-}
-
-#endif
 
 
 //==============================================================================
@@ -7680,15 +7527,7 @@ void FoldExpandRange(Sci_Line lineStart, Sci_Line lineEnd) noexcept {
 void FoldToggleAll(FOLD_ACTION action) noexcept {
 	//SciCall_ColouriseAll();
 	SendMessage(hwndEdit, WM_SETREDRAW, FALSE, 0);
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 	SciCall_FoldAll(static_cast<int>(action) | SC_FOLDACTION_CONTRACT_EVERY_LEVEL);
-#if 0
-	watch.Stop();
-	watch.ShowLog(__func__);
-#endif
 	FinishBatchFold();
 }
 
@@ -7698,10 +7537,6 @@ void FoldToggleLevel(int lev, FOLD_ACTION action) noexcept {
 	Sci_Line line = 0;
 
 	SendMessage(hwndEdit, WM_SETREDRAW, FALSE, 0);
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 	if (pLexCurrent->lexerAttr & LexerAttr_IndentBasedFolding) {
 		FoldLevelStack levelStack{};
 		++lev;
@@ -7732,10 +7567,6 @@ void FoldToggleLevel(int lev, FOLD_ACTION action) noexcept {
 		}
 	}
 
-#if 0
-	watch.Stop();
-	watch.ShowLog(__func__);
-#endif
 	FinishBatchFold();
 }
 
@@ -7792,10 +7623,6 @@ void FoldToggleDefault(FOLD_ACTION action) noexcept {
 	Sci_Line line = 0;
 
 	SendMessage(hwndEdit, WM_SETREDRAW, FALSE, 0);
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 	if (pLexCurrent->lexerAttr & LexerAttr_IndentBasedFolding) {
 		FoldLevelStack levelStack{};
 		while (line < lineCount) {
@@ -7830,10 +7657,6 @@ void FoldToggleDefault(FOLD_ACTION action) noexcept {
 		}
 	}
 
-#if 0
-	watch.Stop();
-	watch.ShowLog(__func__);
-#endif
 	FinishBatchFold();
 }
 

@@ -600,21 +600,6 @@ void Style_DetectBaseFontSize(HMONITOR hMonitor) noexcept {
 		// WSXGA+	1680 x 1050
 		size = 10*SC_FONT_SIZE_MULTIPLIER + SC_FONT_SIZE_MULTIPLIER/2; // 10.5 pt
 	}
-#if 0
-	else if (cxScreen < 2560 && cyScreen < 1440) {
-		// FHD		1920 x 1080
-		// WUXGA	1920 x 1200
-		// QWXGA	2040 x 1152
-		// Other	2560 x 1080
-	} else if (cxScreen < 3840 && cyScreen < 2160) {
-		// QHD		2560 x 1440
-		// Other	3440 x 1440
-	} else if (cxScreen >= 3840 && cyScreen >= 2160) {
-		// 4K UHD	3840 x 2160
-	} else {
-		// Other
-	}
-#endif
 	defaultBaseFontSize = size;
 	iBaseFontSize = size;
 }
@@ -1777,18 +1762,6 @@ void Style_SetLexer(PEDITLEXER pLexNew, BOOL bLexerChanged) noexcept {
 		}
 		SciCall_SetFoldMarginColor(true, rgb);
 		SciCall_SetFoldMarginHiColor(true, rgb);
-#if 0	// use gray fold color
-		// Marker fore/back colors
-		// Set marker color to the average of foreColor and backColor
-		foreColor =	(((foreColor & 0xFF0000) + (backColor & 0xFF0000)) >> 1 & 0xFF0000) |
-					(((foreColor & 0x00FF00) + (backColor & 0x00FF00)) >> 1 & 0x00FF00) |
-					(((foreColor & 0x0000FF) + (backColor & 0x0000FF)) >> 1 & 0x0000FF);
-
-		// Rounding hack for pure white against pure black
-		if (foreColor == 0x7F7F7F) {
-			foreColor = 0x808080;
-		}
-#endif
 
 		uint64_t iMarkerIDs = CodeFoldingMarkerList;
 		highlightColor = ColorAlpha(highlightColor, SC_ALPHA_OPAQUE);
@@ -1920,18 +1893,8 @@ void Style_SetLexer(PEDITLEXER pLexNew, BOOL bLexerChanged) noexcept {
 		// SC_CACHE_PAGE depends on line height (i.e. styles in current lexer) and edit window height.
 		SciCall_SetLayoutCache(SC_CACHE_PAGE);
 
-#if 0
-		// profile lexer performance
-		StopWatch watch;
-		watch.Start();
-		SciCall_ColouriseAll();
-		watch.Stop();
-		const double duration = watch.Get();
-		printf("%s ColouriseAll duration=%.6f\n", __func__, duration);
-#else
 		// idle styling
 		SciCall_StartStyling(0);
-#endif
 
 		// Save current lexer
 		pLexCurrent = pLexNew;
@@ -2079,10 +2042,6 @@ void Style_SniffCSV() noexcept {
 	if (ptr == nullptr) { // empty document
 		return;
 	}
-#if 0
-	StopWatch watch;
-	watch.Start();
-#endif
 	int table[32*2]{};
 	int offset = 0;
 	const char * const end = ptr + endPos;
@@ -2163,10 +2122,6 @@ void Style_SniffCSV() noexcept {
 			value >>= 8;
 		}
 	}
-#if 0
-	watch.Stop();
-	watch.ShowLog(__func__);
-#endif
 	if (delimiter != 0) {
 		iCsvOption = ('\"' << 8) | delimiter;
 	}
@@ -2490,9 +2445,7 @@ LPCWSTR Style_GetCurrentLexerName(LPWSTR lpszName, int cchName) noexcept {
 	mii.dwTypeData = lpszName;
 	mii.cch = cchName;
 	if (GetMenuItemInfo(hmenu, np2LexLangIndex, FALSE, &mii)) {
-#if 0 && defined(_MSC_VER)
-		SHStripMneumonic(lpszName);
-#elif 0
+#if 0
 		StripMnemonic(lpszName);
 #else
 		LPWSTR p = StrChr(lpszName, L'&');
@@ -2679,11 +2632,6 @@ static PEDITLEXER Style_GetLexerFromFile(LPCWSTR lpszFile, bool bCGIGuess, LPCWS
 			if (StrCaseEqual(lpszName, L"CMakeLists.txt") || StrCaseEqual(lpszName, L"CMakeCache.txt")) {
 				pLexNew = &lexCMake;
 			}
-#if 0 // LLVMBuild.txt were removed from LLVM project
-			else if (StrCaseEqual(lpszName, L"LLVMBuild.txt")) {
-				pLexNew = &lexINI;
-			}
-#endif
 		}
 
 		else if (bCGIGuess && (StrCaseEqual(lpszExt, L"cgi") || StrCaseEqual(lpszExt, L"fcgi"))) {
@@ -3848,122 +3796,6 @@ void Style_SetStyles(int iStyle, LPCWSTR lpszStyle) noexcept {
 	}
 }
 
-#if 0
-void Style_Parse(StyleDefinition *style, LPCWSTR lpszStyle) noexcept {
-	UINT mask = 0;
-	int iValue;
-	COLORREF rgb;
-
-	// Font
-	if (Style_StrGetFont(lpszStyle, style->fontWide, COUNTOF(style->fontWide))) {
-		WideCharToMultiByte(CP_UTF8, 0, style->fontWide, -1, style->fontFace, COUNTOF(style->fontFace), nullptr, nullptr);
-		mask |= StyleDefinitionMask_FontFace;
-	}
-
-	// Size
-	if (Style_StrGetFontSize(lpszStyle, &iValue)) {
-		style->fontSize = iValue;
-		mask |= StyleDefinitionMask_FontSize;
-	}
-
-	// Fore
-	if (Style_StrGetForeColor(lpszStyle, &rgb)) {
-		style->foreColor = rgb;
-		mask |= StyleDefinitionMask_ForeColor;
-	}
-
-	// Back
-	if (Style_StrGetBackColor(lpszStyle, &rgb)) {
-		style->backColor = rgb;
-		mask |= StyleDefinitionMask_BackColor;
-	}
-
-	// Weight
-	if (Style_StrGetFontWeight(lpszStyle, &iValue)) {
-		style->weight = iValue;
-		mask |= StyleDefinitionMask_FontWeight;
-	}
-
-	// Italic
-	style->italic = Style_StrGetItalic(lpszStyle);
-	// Underline
-	style->underline = Style_StrGetUnderline(lpszStyle);
-	// Strike
-	style->strike = Style_StrGetStrike(lpszStyle);
-	// Overline
-	style->overline = Style_StrGetOverline(lpszStyle);
-	// EOL Filled
-	style->eolFilled = Style_StrGetEOLFilled(lpszStyle);
-
-	// Character Set
-	if (Style_StrGetCharSet(lpszStyle, &iValue)) {
-		style->charset = iValue;
-		mask |= StyleDefinitionMask_Charset;
-	}
-
-	style->mask = mask;
-}
-
-void Style_SetParsed(const StyleDefinition *style, int iStyle) noexcept {
-	const UINT mask = style->mask;
-
-	// Font
-	if (mask & StyleDefinitionMask_FontFace) {
-		SciCall_StyleSetFont(iStyle, style->fontFace);
-	}
-
-	// Size
-	if (mask & StyleDefinitionMask_FontSize) {
-		SciCall_StyleSetSizeFractional(iStyle, style->fontSize);
-	}
-
-	// Fore
-	if (mask & StyleDefinitionMask_ForeColor) {
-		SciCall_StyleSetFore(iStyle, style->foreColor);
-	}
-
-	// Back
-	if (mask & StyleDefinitionMask_BackColor) {
-		SciCall_StyleSetBack(iStyle, style->backColor);
-	}
-
-	// Weight
-	if (mask & StyleDefinitionMask_FontWeight) {
-		SciCall_StyleSetWeight(iStyle, style->weight);
-	}
-
-	// Italic
-	if (style->italic) {
-		SciCall_StyleSetItalic(iStyle, true);
-	}
-	// Underline
-	if (style->underline) {
-		SciCall_StyleSetUnderline(iStyle, true);
-	}
-	// Strike
-	if (style->strike) {
-		SciCall_StyleSetStrike(iStyle, true);
-	}
-	// Overline
-	if (style->overline) {
-		SciCall_StyleSetOverline(iStyle, true);
-	}
-	// EOL Filled
-	if (style->eolFilled) {
-		SciCall_StyleSetEOLFilled(iStyle, true);
-	}
-
-	// Case
-	if (mask & STYLE_MASK_FORCE_CASE) {
-		SciCall_StyleSetCase(iStyle, style->forceCase);
-	}
-
-	// Character Set
-	if (mask & StyleDefinitionMask_Charset) {
-		SciCall_StyleSetCharacterSet(iStyle, style->charset);
-	}
-}
-#endif
 
 //=============================================================================
 //
@@ -4063,35 +3895,6 @@ HTREEITEM Style_AddLexerToTreeView(HWND hwnd, LPCEDITLEXER pLex, DWORD iconFlags
 	return hParent;
 }
 
-#if 0
-//=============================================================================
-//
-// Style_AddLexerToListView()
-//
-void Style_AddLexerToListView(HWND hwnd, LPCEDITLEXER pLex, DWORD iconFlags) noexcept {
-#if NP2_ENABLE_LOCALIZE_LEXER_NAME
-	WCHAR tch[MAX_EDITLEXER_NAME_SIZE];
-#endif
-	LVITEM lvi;
-	memset(&lvi, 0, sizeof(LVITEM));
-
-	lvi.mask = LVIF_IMAGE | LVIF_PARAM | LVIF_TEXT;
-	lvi.iItem = ListView_GetItemCount(hwnd);
-#if NP2_ENABLE_LOCALIZE_LEXER_NAME
-	if (GetString(pLex->rid, tch, COUNTOF(tch))) {
-		lvi.pszText = tch;
-	} else {
-		lvi.pszText = const_cast<WCHAR *>(pLex->pszName);
-	}
-#else
-	lvi.pszText = const_cast<WCHAR *>(pLex->pszName);
-#endif
-	lvi.iImage = Style_GetLexerIconId(pLex, iconFlags);
-	lvi.lParam = AsInteger<LPARAM>pLex;
-
-	ListView_InsertItem(hwnd, &lvi);
-}
-#endif
 
 struct StyleConfigDlgParam {
 	HFONT hFontTitle;

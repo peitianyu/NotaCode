@@ -26,6 +26,7 @@
 #include <map>
 #include <algorithm>
 #include "compiler.h"
+#include "NotaUtil.h"
 #include "Remote.h"
 
 namespace {
@@ -105,34 +106,6 @@ std::string Base64Encode(const std::string &in, int width) {
 	return out;
 }
 
-std::string Base64Decode(const std::string &in) {
-	signed char tbl[256];
-	memset(tbl, -1, sizeof(tbl));
-	const char *chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	for (int i = 0; i < 64; i++) {
-		tbl[static_cast<unsigned char>(chars[i])] = static_cast<signed char>(i);
-	}
-	std::string out;
-	out.reserve(in.size() / 4 * 3 + 3);
-	unsigned int acc = 0;
-	int bits = 0;
-	for (char raw : in) {
-		if (raw == '=') {
-			break;
-		}
-		const signed char v = tbl[static_cast<unsigned char>(raw)];
-		if (v < 0) {
-			continue;	// ignore line breaks
-		}
-		acc = (acc << 6) | static_cast<unsigned int>(v);
-		bits += 6;
-		if (bits >= 8) {
-			bits -= 8;
-			out += static_cast<char>((acc >> bits) & 0xFF);
-		}
-	}
-	return out;
-}
 
 //---------------------------------------------------------------- helpers
 bool StartsWithNoCase(LPCWSTR psz, LPCWSTR pszPrefix) noexcept {

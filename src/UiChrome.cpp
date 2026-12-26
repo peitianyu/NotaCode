@@ -155,14 +155,6 @@ static const WCHAR *WorkspaceLabel() noexcept {
 	return L"NotaCode";
 }
 
-static RECT CenteredBox(const RECT &r, int box) noexcept {
-	RECT out;
-	out.left = (r.left + r.right - box) / 2;
-	out.top = (r.top + r.bottom - box) / 2;
-	out.right = out.left + box;
-	out.bottom = out.top + box;
-	return out;
-}
 
 void UiChrome_Paint(HWND hwnd, HDC hdcTarget, int cx, int cy) noexcept {
 	UNREFERENCED_PARAMETER(cy);
@@ -221,7 +213,7 @@ void UiChrome_Paint(HWND hwnd, HDC hdcTarget, int cx, int cy) noexcept {
 	if (s_hot == Hot_Min) {
 		UiDraw::FillRect(dc, rMin, chromeHover);
 	}
-	UiDraw::DrawIcon(dc, UiDraw::Icon_Minimize, CenteredBox(rMin, glyphBox),
+	UiDraw::DrawIcon(dc, UiDraw::Icon_Minimize, UiDraw::CenterBox(rMin, glyphBox),
 		(s_hot == Hot_Min) ? c.text : c.textMuted);
 
 	RECT rMax = s_rcMax;
@@ -229,14 +221,14 @@ void UiChrome_Paint(HWND hwnd, HDC hdcTarget, int cx, int cy) noexcept {
 		UiDraw::FillRect(dc, rMax, chromeHover);
 	}
 	UiDraw::DrawIcon(dc, zoomed ? UiDraw::Icon_Restore : UiDraw::Icon_Maximize,
-		CenteredBox(rMax, glyphBox), (s_hot == Hot_Max) ? c.text : c.textMuted);
+		UiDraw::CenterBox(rMax, glyphBox), (s_hot == Hot_Max) ? c.text : c.textMuted);
 
 	RECT rClose = s_rcClose;
 	const bool closeHot = (s_hot == Hot_Close);
 	if (closeHot) {
 		UiDraw::FillRect(dc, rClose, RGB(232, 17, 35));
 	}
-	UiDraw::DrawIcon(dc, UiDraw::Icon_Close, CenteredBox(rClose, glyphBox),
+	UiDraw::DrawIcon(dc, UiDraw::Icon_Close, UiDraw::CenterBox(rClose, glyphBox),
 		closeHot ? RGB(255, 255, 255) : c.textMuted);
 
 	UiDraw::End(&surf);

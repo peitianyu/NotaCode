@@ -703,31 +703,6 @@ void Encoding_AddToTreeView(HWND hwnd, int idSel, bool bRecodeOnly) noexcept {
 	// exclude Unicode, Western European and EBCDIC
 	qsort(pEE + 2, COUNTOF(sEncodingGroupList) - 3, sizeof(ENCODINGENTRY), CmpEncoding);
 
-#if 0	// verify sEncodingGroupList
-	{
-		int encodings[COUNTOF(mEncoding)]{};
-		for (UINT i = 0; i < COUNTOF(sEncodingGroupList); i++) {
-			const NP2EncodingGroup *group = &sEncodingGroupList[i];
-			for (UINT j = 0; j < COUNTOF(group->encodings); j++) {
-				const int index = group->encodings[j];
-				if (index >= 0) {
-					encodings[index]++;
-				} else {
-					break;
-				}
-			}
-		}
-		for (UINT i = 0; i < COUNTOF(encodings); i++) {
-			const int count = encodings[i];
-			const UINT page = mEncoding[i].uCodePage;
-			if (count == 0) {
-				DebugPrintf("%s missing code page: %u\n", __func__, page);
-			} else if (count > 1) {
-				DebugPrintf("%s duplicate code page: %u\n", __func__, page);
-			}
-		}
-	}
-#endif
 
 	WCHAR wchBuf[256];
 	TVINSERTSTRUCT tvis;
@@ -844,154 +819,6 @@ bool Encoding_GetFromTreeView(HWND hwnd, int *pidEncoding, bool bQuiet) noexcept
 	return false;
 }
 
-#if 0
-void Encoding_AddToListView(HWND hwnd, int idSel, bool bRecodeOnly) noexcept {
-	ENCODINGENTRY *pEE = static_cast<ENCODINGENTRY *>(NP2HeapAlloc(COUNTOF(sEncodingGroupList) * sizeof(ENCODINGENTRY)));
-	for (UINT i = 0; i < COUNTOF(mEncoding); i++) {
-		pEE[i].id = i;
-		GetString(mEncoding[i].idsName, pEE[i].wch, COUNTOF(pEE[i].wch));
-	}
-	qsort(pEE, COUNTOF(mEncoding), sizeof(ENCODINGENTRY), CmpEncoding);
-
-	WCHAR wchBuf[256];
-	LVITEM lvi;
-	memset(&lvi, 0, sizeof(LVITEM));
-	lvi.mask = LVIF_PARAM | LVIF_TEXT | LVIF_IMAGE;
-	lvi.pszText = wchBuf;
-
-	int iSelItem = -1;
-	for (UINT i = 0; i < COUNTOF(mEncoding); i++) {
-		const int id = pEE[i].id;
-		const NP2ENCODING *encoding = &mEncoding[id];
-		if (!bRecodeOnly || (encoding->uFlags & NCP_RECODE)) {
-			lvi.iItem = ListView_GetItemCount(hwnd);
-			LPWSTR pwsz = StrChr(pEE[i].wch, L';');
-			if (pwsz != nullptr) {
-				lstrcpyn(wchBuf, pwsz + 1, COUNTOF(wchBuf));
-				pwsz = StrChr(wchBuf, L';');
-				if (pwsz != nullptr) {
-					*pwsz = L'\0';
-				}
-			} else {
-				lstrcpyn(wchBuf, pEE[i].wch, COUNTOF(wchBuf));
-			}
-
-			if (id <= CPI_OEM) {
-				StrCatBuff(wchBuf, wchANSI[id], COUNTOF(wchBuf));
-			}
-
-			lvi.iImage = GetEncodingImageIndex(encoding);
-			lvi.lParam = AsInteger<LPARAM>(id);
-			ListView_InsertItem(hwnd, &lvi);
-
-			if (idSel == id) {
-				iSelItem = lvi.iItem;
-			}
-		}
-	}
-
-	NP2HeapFree(pEE);
-
-	if (iSelItem >= 0) {
-		ListView_SetItemState(hwnd, iSelItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-		ListView_EnsureVisible(hwnd, iSelItem, FALSE);
-	} else {
-		ListView_SetItemState(hwnd, 0, LVIS_FOCUSED, LVIS_FOCUSED);
-		ListView_EnsureVisible(hwnd, 0, FALSE);
-	}
-}
-
-bool Encoding_GetFromListView(HWND hwnd, int *pidEncoding) noexcept {
-	LVITEM lvi;
-
-	lvi.iItem = ListView_GetNextItem(hwnd, -1, LVNI_ALL | LVNI_SELECTED);
-	lvi.iSubItem = 0;
-	lvi.mask = LVIF_PARAM;
-
-	if (ListView_GetItem(hwnd, &lvi)) {
-		if (Encoding_IsValid(static_cast<int>(lvi.lParam))) {
-			*pidEncoding = static_cast<int>(lvi.lParam);
-			return true;
-		}
-		MsgBoxWarn(MB_OK, IDS_ERR_ENCODINGNA);
-	}
-
-	return false;
-}
-
-void Encoding_AddToComboboxEx(HWND hwnd, int idSel, bool bRecodeOnly) noexcept {
-	ENCODINGENTRY *pEE = static_cast<ENCODINGENTRY *>(NP2HeapAlloc(COUNTOF(sEncodingGroupList) * sizeof(ENCODINGENTRY)));
-	for (UINT i = 0; i < COUNTOF(mEncoding); i++) {
-		pEE[i].id = i;
-		GetString(mEncoding[i].idsName, pEE[i].wch, COUNTOF(pEE[i].wch));
-	}
-	qsort(pEE, COUNTOF(mEncoding), sizeof(ENCODINGENTRY), CmpEncoding);
-
-	WCHAR wchBuf[256];
-	COMBOBOXEXITEM cbei;
-	memset(&cbei, 0, sizeof(COMBOBOXEXITEM));
-
-	cbei.mask = CBEIF_TEXT | CBEIF_IMAGE | CBEIF_SELECTEDIMAGE | CBEIF_LPARAM;
-	cbei.pszText = wchBuf;
-	cbei.cchTextMax = COUNTOF(wchBuf);
-	cbei.iImage = 0;
-	cbei.iSelectedImage = 0;
-
-	int iSelItem = -1;
-	for (UINT i = 0; i < COUNTOF(mEncoding); i++) {
-		const int id = pEE[i].id;
-		const NP2ENCODING *encoding = &mEncoding[id];
-		if (!bRecodeOnly || (encoding->uFlags & NCP_RECODE)) {
-			cbei.iItem = ComboBox_GetCount(hwnd);
-			LPWSTR pwsz = StrChr(pEE[i].wch, L';');
-			if (pwsz != nullptr) {
-				lstrcpyn(wchBuf, pwsz + 1, COUNTOF(wchBuf));
-				pwsz = StrChr(wchBuf, L';');
-				if (pwsz != nullptr) {
-					*pwsz = L'\0';
-				}
-			} else {
-				lstrcpyn(wchBuf, pEE[i].wch, COUNTOF(wchBuf));
-			}
-
-			if (id <= CPI_OEM) {
-				StrCatBuff(wchBuf, wchANSI[id], COUNTOF(wchBuf));
-			}
-
-			cbei.iImage = GetEncodingImageIndex(encoding);
-			cbei.lParam = AsInteger<LPARAM>(id);
-			SendMessage(hwnd, CBEM_INSERTITEM, 0, AsInteger<LPARAM>(&cbei));
-
-			if (idSel == id) {
-				iSelItem = static_cast<int>(cbei.iItem);
-			}
-		}
-	}
-
-	NP2HeapFree(pEE);
-
-	if (iSelItem >= 0) {
-		ComboBox_SetCurSel(hwnd, iSelItem);
-	}
-}
-
-bool Encoding_GetFromComboboxEx(HWND hwnd, int *pidEncoding) noexcept {
-	COMBOBOXEXITEM cbei;
-
-	cbei.iItem = ComboBox_GetCurSel(hwnd);
-	cbei.mask = CBEIF_LPARAM;
-
-	if (SendMessage(hwnd, CBEM_GETITEM, 0, AsInteger<LPARAM>(&cbei))) {
-		if (Encoding_IsValid(static_cast<int>(cbei.lParam))) {
-			*pidEncoding = static_cast<int>(cbei.lParam);
-			return true;
-		}
-		MsgBoxWarn(MB_OK, IDS_ERR_ENCODINGNA);
-	}
-
-	return false;
-}
-#endif
 
 //=============================================================================
 //
@@ -1100,168 +927,6 @@ static int DetectUnicode(char *pTest, DWORD nLength, bool ascii) noexcept {
 	return CPI_DEFAULT;
 }
 
-#if 0
-static int DetectUTF16Latin1(const char *pTest, DWORD nLength) noexcept {
-	const char *pt = pTest;
-	const char * const end = pt + nLength;
-
-#if NP2_USE_AVX512
-	const uint64_t high = UINT64_MAX << (nLength & (sizeof(__m512i) - 1));
-	__m512i test = _mm512_set1_epi16(-0x0100); // 0xFF00
-	uint64_t expected = 0xAAAAAAAA'AAAAAAAAULL;
-	do {
-		const __m512i chunk = _mm512_loadu_si512(pt);
-		pt += sizeof(__m512i);
-		uint64_t mask = _mm512_testn_epi8_mask(chunk, test);
-		if (andn_u64(mask, expected) != 0) {
-			if (pt > end) {
-				mask |= high;
-				if (andn_u64(mask, expected) == 0) {
-					break;
-				}
-			}
-			if ((expected & 1) == 0) {
-				expected >>= 1;
-				if (andn_u64(mask, expected) == 0) {
-					pt = pTest;
-					test = _mm512_bsrli_epi128(test, 1);
-					continue;
-				}
-			}
-			return CPI_DEFAULT;
-		}
-	} while (pt < end);
-	// end NP2_USE_AVX512
-#elif NP2_USE_AVX2
-	nLength &= sizeof(__m256i) - 1;
-	nLength = UINT32_MAX << nLength;
-#if !NP2_USE_AVX512
-	const __m256i zero = _mm256_setzero_si256();
-#endif
-	__m256i test = _mm256_set1_epi16(-0x0100); // 0xFF00
-	uint32_t expected = 0xAAAAAAAA;
-	do {
-		const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(pt));
-		pt += sizeof(__m256i);
-		if (_mm256_testz_si256(chunk, test) == 0)
-		//if (andn_u32(mask, expected) != 0)
-		{
-#if NP2_USE_AVX512
-			uint32_t mask = _mm256_testn_epi8_mask(chunk, chunk);
-#else
-			uint32_t mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, zero));
-#endif
-			if (pt > end) {
-				mask |= nLength;
-				if (andn_u32(mask, expected) == 0) {
-					break;
-				}
-			}
-			if ((expected & 1) == 0) {
-				expected >>= 1;
-				if (andn_u32(mask, expected) == 0) {
-					pt = pTest;
-					test = _mm256_srli_si256(test, 1);
-					continue;
-				}
-			}
-			return CPI_DEFAULT;
-		}
-	} while (pt < end);
-	// end NP2_USE_AVX2
-#elif NP2_USE_SSE2
-	uint32_t padding = nLength & (sizeof(__m128i) - 1);
-	const uint32_t high = UINT32_MAX << padding;
-	const uint32_t lower = ~high; // (1 << padding) - 1
-	padding = padding ? high : 0;
-	nLength &= 2*sizeof(__m128i) - 1;
-	const __m128i zero = _mm_setzero_si128();
-	uint32_t expected = 0xAAAA;
-	do {
-		const __m128i chunk1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pt));
-		const __m128i chunk2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pt + sizeof(__m128i)));
-		pt += 2*sizeof(__m128i);
-		uint32_t mask = ~_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(chunk1, chunk2), zero));
-		if ((mask & expected) != 0) {
-			if (pt > end) {
-				mask = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk1, zero));
-				uint32_t last = padding;
-				if (nLength > sizeof(__m128i)) {
-					last = _mm_movemask_epi8(_mm_cmpeq_epi8(chunk2, zero));
-					last &= lower;
-				}
-				mask |= last;
-				mask = ~mask;
-				if ((mask & expected) == 0) {
-					break;
-				}
-			}
-			if ((expected & 1) == 0) {
-				expected >>= 1;
-				if ((mask & expected) == 0) {
-					pt = pTest;
-					continue;
-				}
-			}
-			return CPI_DEFAULT;
-		}
-	} while (pt < end);
-	// end NP2_USE_SSE2
-#elif defined(_WIN64)
-	nLength &= sizeof(uint64_t) - 1;
-	nLength = (sizeof(uint64_t) - nLength)*8;
-	uint64_t expected = UINT64_C(0xFF00FF00FF00FF00);
-	do {
-		uint64_t value = *(reinterpret_cast<const uint64_t *>(pt));
-		pt += sizeof(uint64_t);
-		if ((value & expected) != 0) {
-			if (pt > end) {
-				value <<= nLength;
-				if ((value & expected) == 0) {
-					break;
-				}
-			}
-			if ((expected & 1) == 0) {
-				expected >>= 8;
-				if ((value & expected) == 0) {
-					pt = pTest;
-					continue;
-				}
-			}
-			return CPI_DEFAULT;
-		}
-	} while (pt < end);
-	// end _WIN64
-#else
-	nLength &= sizeof(uint32_t) - 1;
-	nLength = (sizeof(uint32_t) - nLength)*8;
-	uint32_t expected = 0xFF00FF00U;
-	do {
-		uint32_t value = *(reinterpret_cast<const uint32_t *>(pt));
-		pt += sizeof(uint32_t);
-		if ((value & expected) != 0) {
-			if (pt > end) {
-				value <<= nLength;
-				if ((value & expected) == 0) {
-					break;
-				}
-			}
-			if ((expected & 1) == 0) {
-				expected >>= 8;
-				if ((value & expected) == 0) {
-					pt = pTest;
-					continue;
-				}
-			}
-			return CPI_DEFAULT;
-		}
-	} while (pt < end);
-	// end _WIN32
-#endif
-
-	return CPI_UNICODE + (expected & 1);
-}
-#endif
 
 static int DetectUTF16LatinExt(const char *pTest, DWORD nLength) noexcept {
 	const char *pt = pTest;
@@ -1428,69 +1093,6 @@ static int DetectUTF16LatinExt(const char *pTest, DWORD nLength) noexcept {
 	return CPI_UNICODE + (expected & 1);
 }
 
-#if 0
-bool IsUTF8(const char *pTest, DWORD nLength) noexcept {
-	static const uint8_t byte_class_table[256] = {
-		/* 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F */
-		/* 00 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 10 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 20 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 30 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 40 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 50 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 60 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 70 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		/* 80 */ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-		/* 90 */ 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-		/* A0 */ 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-		/* B0 */ 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-		/* C0 */ 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-		/* D0 */ 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-		/* E0 */ 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 7,
-		/* F0 */ 9, 10, 10, 10, 11, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4
-		/* 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F*/
-	};
-
-	/* state table */
-	enum utf8_state{
-		kSTART = 0, kA, kB, kC, kD, kE, kF, kG, kERROR, kNumOfStates
-	};
-
-	static const uint8_t state_table[] = {
-		/*							   kSTART, kA,     kB,     kC,     kD,     kE,     kF,     kG,     kERROR */
-		/* 0x00-0x7F: 0				*/ kSTART, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0x80-0x8F: 1				*/ kERROR, kSTART, kA,     kERROR, kA,     kB,     kERROR, kB,     kERROR,
-		/* 0x90-0x9f: 2				*/ kERROR, kSTART, kA,     kERROR, kA,     kB,     kB,     kERROR, kERROR,
-		/* 0xa0-0xbf: 3				*/ kERROR, kSTART, kA,     kA,     kERROR, kB,     kB,     kERROR, kERROR,
-		/* 0xc0-0xc1, 0xf5-0xff: 4  */ kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xc2-0xdf: 5				*/ kA,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xe0: 6					*/ kC,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xe1-0xec, 0xee-0xef: 7  */ kB,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xed: 8					*/ kD,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xf0: 9					*/ kF,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xf1-0xf3: 10			*/ kE,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR,
-		/* 0xf4: 11					*/ kG,     kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR, kERROR
-	};
-
-#define BYTE_CLASS(b) (byte_class_table[b])
-#define NEXT_STATE(b, cur) (state_table[(BYTE_CLASS(b) * kNumOfStates) + (cur)])
-
-	utf8_state current = kSTART;
-
-	const uint8_t *pt = reinterpret_cast<const uint8_t *>(pTest);
-	const uint8_t * const end = pt + nLength;
-
-	while (pt < end) {
-		current = NEXT_STATE(*pt, current);
-		if (kERROR == current) {
-			break;
-		}
-		++pt;
-	}
-
-	return current == kSTART;
-}
-#endif
 
 // https://github.com/zwegner/faster-utf8-validator
 // faster-utf8-validator
@@ -1752,16 +1354,9 @@ bool IsUTF8(const char *data, DWORD length) noexcept {
 		uint8_t buffer[sizeof(__m256i) + 1];
 		_mm256_storeu_si256(reinterpret_cast<__m256i *>(buffer), _mm256_setzero_si256());
 		buffer[sizeof(__m256i)] = 0;
-#if 0
-		if (offset != 0) {
-			buffer[0] = data[offset - 1];
-		}
-		__movsb(buffer + 1, reinterpret_cast<const uint8_t *>(data + offset), length - offset);
-#else
 		uint8_t *ptr = buffer + (offset == 0);
 		offset -= (offset != 0);
 		__movsb(ptr, reinterpret_cast<const uint8_t *>(data + offset), length - offset);
-#endif
 		const __m256i shifted_bytes = _mm256_loadu_si256(reinterpret_cast<__m256i *>(buffer));
 		const __m256i bytes = _mm256_loadu_si256(reinterpret_cast<__m256i *>(buffer + 1));
 #endif // NP2_USE_AVX2
@@ -1913,16 +1508,9 @@ static inline bool z_validate_utf8_sse4(const char *data, DWORD length) noexcept
 		uint8_t buffer[sizeof(__m128i) + 1];
 		_mm_storeu_ps(reinterpret_cast<float *>(buffer), _mm_setzero_ps());
 		buffer[sizeof(__m128i)] = 0;
-#if 0
-		if (offset != 0) {
-			buffer[0] = data[offset - 1];
-		}
-		__movsb(buffer + 1, reinterpret_cast<const uint8_t *>(data + offset), length - offset);
-#else
 		uint8_t *ptr = buffer + (offset == 0);
 		offset -= (offset != 0);
 		__movsb(ptr, reinterpret_cast<const uint8_t *>(data + offset), length - offset);
-#endif
 		const __m128i shifted_bytes = _mm_loadu_si128(reinterpret_cast<__m128i *>(buffer));
 		const __m128i bytes = _mm_loadu_si128(reinterpret_cast<__m128i *>(buffer + 1));
 		if (!z_validate_vec_sse4(bytes, shifted_bytes, &last_cont)) {
@@ -1983,31 +1571,7 @@ bool IsUTF8(const char *data, DWORD length) noexcept {
 	const uint8_t * const end = pt + length;
 	UINT state = UTF8_ACCEPT;
 
-#if 0 // NP2_USE_AVX2
-	while (pt + sizeof(__m256i) <= end) {
-		const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(pt));
-		const uint32_t mask = _mm256_movemask_epi8(chunk);
-		if (mask) {
-			// skip leading and trailing ASCII
-			const DWORD trailing = (state != UTF8_ACCEPT)? 0 : np2_ctz(mask);
-			DWORD leading;
-			_BitScanReverse(&leading, mask);
-
-			const uint8_t *temp = pt + trailing;
-			const uint8_t * const endPtr = pt + leading + 1;
-			do {
-				state = utf8_dfa[256 + state + utf8_dfa[*temp++]];
-			} while (temp < endPtr);
-			if (state == UTF8_REJECT || (leading != 31 && state != UTF8_ACCEPT)) {
-				return false;
-			}
-		} else if (state != UTF8_ACCEPT) {
-			return false;
-		}
-		pt += sizeof(__m256i);
-	}
-	// end NP2_USE_AVX2
-#elif NP2_USE_SSE2
+#if NP2_USE_SSE2
 	while (pt + 2*sizeof(__m128i) <= end) {
 		const __m128i chunk1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pt));
 		const __m128i chunk2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pt + sizeof(__m128i)));
@@ -2036,16 +1600,6 @@ bool IsUTF8(const char *data, DWORD length) noexcept {
 	while (pt + sizeof(uint64_t) <= end) {
 		const uint64_t val = *(reinterpret_cast<const uint64_t *>(pt));
 		if (val & UINT64_C(0x8080808080808080)) {
-#if 0
-			state = utf8_dfa[256 + state + utf8_dfa[pt[0]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[1]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[2]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[3]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[4]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[5]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[6]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[7]]];
-#else
 			// same as above
 			state = utf8_dfa[256 + state + utf8_dfa[val & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[(val >> 8) & 255]];
@@ -2055,7 +1609,6 @@ bool IsUTF8(const char *data, DWORD length) noexcept {
 			state = utf8_dfa[256 + state + utf8_dfa[(val >> 40) & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[(val >> 48) & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[val >> 56]];
-#endif
 			if (state == UTF8_REJECT) {
 				return false;
 			}
@@ -2069,18 +1622,11 @@ bool IsUTF8(const char *data, DWORD length) noexcept {
 	while (pt + sizeof(uint32_t) <= end) {
 		const uint32_t val = *(reinterpret_cast<const uint32_t *>(pt));
 		if (val & 0x80808080U) {
-#if 0
-			state = utf8_dfa[256 + state + utf8_dfa[pt[0]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[1]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[2]]];
-			state = utf8_dfa[256 + state + utf8_dfa[pt[3]]];
-#else
 			// same as above
 			state = utf8_dfa[256 + state + utf8_dfa[val & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[(val >> 8) & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[(val >> 16) & 255]];
 			state = utf8_dfa[256 + state + utf8_dfa[val >> 24]];
-#endif
 			if (state == UTF8_REJECT) {
 				return false;
 			}
@@ -2233,100 +1779,6 @@ static const char *CheckUTF7(const char *pTest, DWORD nLength) noexcept {
 #endif
 }
 
-#if 0
-/* byte length of UTF-8 sequence based on value of first byte.
-	 for UTF-16 (21-bit space), max. code length is 4, so we only need to look
-	 at 4 upper bits.
- */
-static const INT utf8_lengths[16] = {
-	1, 1, 1, 1, 1, 1, 1, 1, 	/* 0000 to 0111 : 1 byte (plain ASCII) */
-	0, 0, 0, 0, 			/* 1000 to 1011 : not valid */
-	2, 2, 				/* 1100, 1101 : 2 bytes */
-	3, 					/* 1110 : 3 bytes */
-	4					/* 1111 :4 bytes */
-};
-
-/*++
-Function :
-	UTF8_mbslen_bytes [INTERNAL]
-	Calculates the byte size of a NULL-terminated UTF-8 string.
-Parameters :
-	char *utf8_string : string to examine
-Return value :
-	size (in bytes) of a NULL-terminated UTF-8 string.
-	1 if invalid NULL-terminated UTF-8 string
---*/
-INT UTF8_mbslen_bytes(LPCSTR utf8_string) noexcept {
-	INT length = 0;
-	const uint8_t *pt = reinterpret_cast<const uint8_t *>(utf8_string);
-
-	while (*pt) {
-		INT code_size;
-		const BYTE ch = *pt;
-
-		if ((ch <= 0xF7) && (0 != (code_size = utf8_lengths[ ch >> 4 ]))) {
-			length += code_size;
-			pt += code_size;
-		} else {
-			/* we got an invalid byte value but need to count it,
-				 it will be later ignored during the string conversion */
-			//WARN("invalid first byte value 0x%02X in UTF-8 sequence!\n", byte);
-			length++;
-			pt++;
-		}
-	}
-	length++; /* include NULL terminator */
-
-	return length;
-}
-
-/*++
-Function :
-	UTF8_mbslen [INTERNAL]
-	Calculates the character size of a NULL-terminated UTF-8 string.
-Parameters :
-	char *utf8_string : string to examine
-	int byte_length : byte size of string
-Return value :
-	size (in characters) of a UTF-8 string.
-	-1 if invalid UTF-8 string
---*/
-INT UTF8_mbslen(LPCSTR source, INT byte_length) noexcept {
-	INT wchar_length = 0;
-	const uint8_t *pt = reinterpret_cast<const uint8_t *>(utf8_string);
-
-	while (byte_length > 0) {
-		INT code_size;
-		const BYTE ch = *pt;
-		/* UTF-16 can't encode 5-byte and 6-byte sequences, so maximum value
-			 for first byte is 11110111. Use lookup table to determine sequence
-			 length based on upper 4 bits of first byte */
-		if ((ch <= 0xF7) && (0 != (code_size = utf8_lengths[ ch >> 4]))) {
-			/* 1 sequence == 1 character */
-			wchar_length++;
-
-			if (code_size == 4) {
-				wchar_length++;
-			}
-
-			pt += code_size;				/* increment pointer */
-			byte_length -= code_size;		/* decrement counter*/
-		} else {
-			/*
-				 unlike UTF8_mbslen_bytes, we ignore the invalid characters.
-				 we only report the number of valid characters we have encountered
-				 to match the Windows behavior.
-			*/
-			//WARN("invalid byte 0x%02X in UTF-8 sequence, skipping it!\n",
-			//		 byte);
-			pt++;
-			byte_length--;
-		}
-	}
-
-	return wchar_length;
-}
-#endif
 
 
 LPSTR RecodeAsUTF8(LPSTR lpData, DWORD *cbData, UINT codePage, DWORD flags) noexcept {
@@ -2426,13 +1878,6 @@ int EditDetermineEncoding(LPCWSTR pszFile, char *lpData, DWORD cbData, int *enco
 		// odd or even byte is lower C0 control character U+0000 to U+0007
 		&& ((bom & 0xF800) == 0 || (bom & 0x00F8) == 0)
 		&& fvCurFile.mask == 0) {
-#if 0
-		// Basic Latin and Latin-1: U+0000 to U+00FF
-		iEncoding = DetectUTF16Latin1(lpData, cbData);
-		if (iEncoding != CPI_DEFAULT) {
-			return iEncoding;
-		}
-#endif
 		// Latin Extended-A U+0100 to NKo U+07FF
 		iEncoding = DetectUTF16LatinExt(lpData, cbData);
 		if (iEncoding != CPI_DEFAULT) {
