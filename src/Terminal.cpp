@@ -15,6 +15,8 @@
 //      "+" / Ctrl+Shift+` to open a new tab, x to close a tab;
 //      each tab holds a binary split tree (PaneNode) of terminal panes
 //======================================================================
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <shlwapi.h>
@@ -23,6 +25,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <uxtheme.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +43,10 @@
 #include "Workspace.h"
 #include "Remote.h"
 #include "Terminal.h"
+
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib")
+#endif
 
 #define TERM_CLASS_NAME		L"NP4Term"
 #define WM_APP_TERM_OUT		(WM_APP + 0x11)
@@ -300,6 +307,184 @@ static bool TermHasWsl() noexcept {
 		}
 	}
 	return s_has == 1;
+}
+
+//----------------------------------------------------------------------
+// bundled X server for WSL1 / X11 GUI apps
+//
+// If vcxsrv.exe / Xming.exe / XWin.exe is placed next to NotaCode.exe (or in
+// an xserver / vcxsrv / xming subfolder), start it on display :0 the first
+// time a terminal opens and pass DISPLAY=127.0.0.1:0 into WSL through WSLENV.
+//----------------------------------------------------------------------
+
+struct TermBundledXServer {
+	std::wstring path;
+	std::wstring dir;
+	LPCWSTR args;
+};
+
+static bool TermTcpPortListening(unsigned short port) noexcept {
+	WSADATA wsa;
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+	SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s == INVALID_SOCKET) {
+		WSACleanup();
+		return false;
+	}
+	u_long nonBlocking = 1;
+	ioctlsocket(s, FIONBIO, &nonBlocking);
+	sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	bool open = (connect(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+	if (!open) {
+		fd_set wfds;
+		FD_ZERO(&wfds);
+		FD_SET(s, &wfds);
+		timeval tv;
+		tv.tv_sec = 0;
+		tv.tv_usec = 150 * 1000;
+		if (select(0, nullptr, &wfds, nullptr, &tv) > 0) {
+			int err = 0;
+			int len = static_cast<int>(sizeof(err));
+			if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len) == 0) {
+				open = (err == 0);
+			}
+		}
+	}
+	closesocket(s);
+	WSACleanup();
+	return open;
+}
+
+static bool TermFindBundledXServer(TermBundledXServer &out) noexcept {
+	WCHAR exeDir[MAX_PATH];
+	if (GetModuleFileNameW(nullptr, exeDir, COUNTOF(exeDir)) == 0) return false;
+	PathRemoveFileSpecW(exeDir);
+	static const struct {
+		LPCWSTR name;
+		LPCWSTR args;
+	} kCandidates[] = {
+		{ L"vcxsrv.exe", L"-multiwindow -clipboard -wgl -ac" },
+		{ L"xming.exe", L"-multiwindow -clipboard -ac" },
+		{ L"xwin.exe", L"-multiwindow -clipboard -ac" },
+	};
+	static const LPCWSTR kSubdirs[] = { L"", L"xserver", L"vcxsrv", L"xming" };
+	for (const auto &cand : kCandidates) {
+		for (LPCWSTR sub : kSubdirs) {
+			WCHAR path[MAX_PATH];
+			lstrcpynW(path, exeDir, COUNTOF(path));
+			if (*sub != L'\0') PathAppendW(path, sub);
+			PathAppendW(path, cand.name);
+			const DWORD attrs = GetFileAttributesW(path);
+			if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+			out.path = path;
+			WCHAR dir[MAX_PATH];
+			lstrcpynW(dir, path, COUNTOF(dir));
+			PathRemoveFileSpecW(dir);
+			out.dir = dir;
+			out.args = cand.args;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool TermEnsureBundledXServer() noexcept {
+	static int s_state = 0;	// 0 = not probed, 1 = bundled, -1 = none
+	static bool s_launched = false;
+	static TermBundledXServer s_server;
+	if (s_state == 0) {
+		s_state = TermFindBundledXServer(s_server) ? 1 : -1;
+	}
+	if (s_state < 0) return false;
+	if (s_launched || TermTcpPortListening(6000)) {
+		s_launched = true;
+		return true;
+	}
+	int screenW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+	int screenH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+	if (screenW <= 0) screenW = GetSystemMetrics(SM_CXSCREEN);
+	if (screenH <= 0) screenH = GetSystemMetrics(SM_CYSCREEN);
+	if (screenW <= 0) screenW = 1024;
+	if (screenH <= 0) screenH = 768;
+	WCHAR cmd[1024];
+	wsprintfW(cmd, L"\"%s\" :0 -screen 0 %dx%dx24 %s", s_server.path.c_str(), screenW, screenH, s_server.args);
+	STARTUPINFOW si;
+	memset(&si, 0, sizeof(si));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_SHOWNOACTIVATE;
+	PROCESS_INFORMATION pi;
+	memset(&pi, 0, sizeof(pi));
+	if (CreateProcessW(s_server.path.c_str(), cmd, nullptr, nullptr, FALSE, 0, nullptr, s_server.dir.c_str(), &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+		s_launched = true;
+		for (int i = 0; i < 20 && !TermTcpPortListening(6000); i++) {
+			Sleep(50);
+		}
+		return true;
+	}
+	return false;
+}
+
+static bool TermBuildX11EnvBlock(std::vector<WCHAR> &out) noexcept {
+	LPWCH block = GetEnvironmentStringsW();
+	if (block == nullptr) return false;
+	std::vector<std::wstring> entries;
+	std::wstring wslEnv;
+	for (const WCHAR *p = block; *p != L'\0'; p += lstrlenW(p) + 1) {
+		const WCHAR *eq = wcschr(p, L'=');
+		if (eq == nullptr || eq == p) {
+			entries.emplace_back(p);
+			continue;
+		}
+		const size_t n = static_cast<size_t>(eq - p);
+		if (n == 7 && _wcsnicmp(p, L"DISPLAY", 7) == 0) continue;
+		if (n == 6 && _wcsnicmp(p, L"WSLENV", 6) == 0) {
+			wslEnv.assign(eq + 1);
+			continue;
+		}
+		entries.emplace_back(p);
+	}
+	FreeEnvironmentStringsW(block);
+	bool hasDisplay = false;
+	size_t pos = 0;
+	while (pos <= wslEnv.size()) {
+		const size_t colon = wslEnv.find(L':', pos);
+		const size_t end = (colon == std::wstring::npos) ? wslEnv.size() : colon;
+		std::wstring token = wslEnv.substr(pos, end - pos);
+		const size_t slash = token.find(L'/');
+		if (slash != std::wstring::npos) token.resize(slash);
+		if (_wcsicmp(token.c_str(), L"DISPLAY") == 0) {
+			hasDisplay = true;
+			break;
+		}
+		if (colon == std::wstring::npos) break;
+		pos = colon + 1;
+	}
+	if (!hasDisplay) {
+		if (!wslEnv.empty()) wslEnv += L':';
+		wslEnv += L"DISPLAY";
+	}
+	entries.emplace_back(L"DISPLAY=127.0.0.1:0");
+	entries.emplace_back(L"WSLENV=" + wslEnv);
+	std::sort(entries.begin(), entries.end(), [](const std::wstring &a, const std::wstring &b) noexcept {
+		return _wcsicmp(a.c_str(), b.c_str()) < 0;
+	});
+	out.clear();
+	size_t total = 1;
+	for (const std::wstring &e : entries) total += e.size() + 1;
+	out.reserve(total);
+	for (const std::wstring &e : entries) {
+		out.insert(out.end(), e.begin(), e.end());
+		out.push_back(L'\0');
+	}
+	out.push_back(L'\0');
+	return true;
 }
 
 // Installed WSL distribution names (cached; enumerated from the registry)
@@ -1322,10 +1507,18 @@ static bool TermSessionStart(TermSession *s) noexcept {
 				TermBuildCmdLine(lpszShell, startDir, cmdLine, COUNTOF(cmdLine));
 			}
 
+			const bool bX11 = TermEnsureBundledXServer();
+			std::vector<WCHAR> envBlock;
+			LPVOID lpEnvironment = nullptr;
+			if (bX11 && TermBuildX11EnvBlock(envBlock)) {
+				lpEnvironment = envBlock.data();
+			}
+			const DWORD createFlags = EXTENDED_STARTUPINFO_PRESENT
+				| (lpEnvironment != nullptr ? CREATE_UNICODE_ENVIRONMENT : 0);
 			PROCESS_INFORMATION pi;
 			memset(&pi, 0, sizeof(pi));
 			if (CreateProcessW(nullptr, cmdLine, nullptr, nullptr, FALSE,
-					EXTENDED_STARTUPINFO_PRESENT, nullptr, cwd, &siex.StartupInfo, &pi)) {
+					createFlags, lpEnvironment, cwd, &siex.StartupInfo, &pi)) {
 				s->proc = pi.hProcess;
 				CloseHandle(pi.hThread);
 				bStarted = true;
