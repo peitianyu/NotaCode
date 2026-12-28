@@ -25,6 +25,7 @@
 #include "Remote.h"
 
 extern WCHAR g_wchAppUserModelID[64];
+extern HWND hwndMain;
 
 static const WCHAR * const kShellMenuKeys[] = {
 	L"Software\\Classes\\Directory\\shell\\NotaCode",
@@ -112,13 +113,20 @@ static void ShellShortcutWrite(LPCWSTR lpszLinkPath) noexcept {
 	psl->Release();
 }
 
-static void ShellShortcutInstall(bool bInstall) noexcept {
+static bool ShellShortcutPath(WCHAR *pszLink) noexcept {
 	WCHAR szDir[MAX_PATH];
 	if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, szDir))) {
+		return false;
+	}
+	PathCombineW(pszLink, szDir, L"NotaCode.lnk");
+	return true;
+}
+
+static void ShellShortcutInstall(bool bInstall) noexcept {
+	WCHAR szLink[MAX_PATH];
+	if (!ShellShortcutPath(szLink)) {
 		return;
 	}
-	WCHAR szLink[MAX_PATH];
-	PathCombineW(szLink, szDir, L"NotaCode.lnk");
 	if (bInstall) {
 		ShellShortcutWrite(szLink);
 	} else {
@@ -126,22 +134,107 @@ static void ShellShortcutInstall(bool bInstall) noexcept {
 	}
 }
 
+static bool ShellRegValueEquals(LPCWSTR lpszSubKey, LPCWSTR lpszValue, LPCWSTR lpszExpected) noexcept {
+	HKEY hKey = nullptr;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, lpszSubKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+		return false;
+	}
+	DWORD type = 0;
+	DWORD cb = 0;
+	LSTATUS status = RegQueryValueExW(hKey, lpszValue, nullptr, &type, nullptr, &cb);
+	if (status != ERROR_SUCCESS || type != REG_SZ || cb == 0 || (cb % sizeof(WCHAR)) != 0) {
+		RegCloseKey(hKey);
+		return false;
+	}
+	std::wstring value(static_cast<size_t>(cb) / sizeof(WCHAR), L'\0');
+	status = RegQueryValueExW(hKey, lpszValue, nullptr, &type,
+		reinterpret_cast<BYTE *>(&value[0]), &cb);
+	RegCloseKey(hKey);
+	if (status != ERROR_SUCCESS || type != REG_SZ) {
+		return false;
+	}
+	return _wcsicmp(value.c_str(), lpszExpected) == 0;
+}
+
+static bool ShellKeyExists(LPCWSTR lpszSubKey) noexcept {
+	HKEY hKey = nullptr;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, lpszSubKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+		return false;
+	}
+	RegCloseKey(hKey);
+	return true;
+}
+
+static bool ShellShortcutMatches(LPCWSTR lpszLinkPath, LPCWSTR lpszExe) noexcept {
+	if (GetFileAttributesW(lpszLinkPath) == INVALID_FILE_ATTRIBUTES) {
+		return false;
+	}
+	IShellLinkW *psl = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl)))) {
+		return false;
+	}
+	bool matches = false;
+	IPersistFile *ppf = nullptr;
+	if (SUCCEEDED(psl->QueryInterface(IID_PPV_ARGS(&ppf)))) {
+		if (SUCCEEDED(ppf->Load(lpszLinkPath, STGM_READ))) {
+			WCHAR szTarget[MAX_PATH];
+			szTarget[0] = L'\0';
+			if (SUCCEEDED(psl->GetPath(szTarget, COUNTOF(szTarget), nullptr, 0))
+				&& _wcsicmp(szTarget, lpszExe) == 0) {
+				matches = true;
+			}
+		}
+		ppf->Release();
+	}
+	psl->Release();
+	return matches;
+}
+
 bool ShellMenuInstall(bool bInstall) noexcept {
+	WCHAR szExe[MAX_PATH];
+	GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
+	LPCWSTR lpszLabel = UiText(L"Open with NotaCode", L"用 NotaCode 打开");
+	WCHAR cmdFolder[2 * MAX_PATH + 16];
+	wsprintfW(cmdFolder, L"\"%s\" \"%%V\"", szExe);
+	WCHAR cmdFile[2 * MAX_PATH + 16];
+	wsprintfW(cmdFile, L"\"%s\" \"%%1\"", szExe);
+
+	if (bInstall) {
+		bool upToDate = true;
+		for (size_t i = 0; i < COUNTOF(kShellMenuKeys); i++) {
+			const WCHAR *cmd = (i + 1 < COUNTOF(kShellMenuKeys)) ? cmdFolder : cmdFile;
+			std::wstring key(kShellMenuKeys[i]);
+			if (!ShellRegValueEquals(key.c_str(), nullptr, lpszLabel)
+				|| !ShellRegValueEquals(key.c_str(), L"Icon", szExe)
+				|| !ShellRegValueEquals((key + L"\\command").c_str(), nullptr, cmd)) {
+				upToDate = false;
+				break;
+			}
+		}
+		for (size_t i = 0; upToDate && i < COUNTOF(kLegacyShellMenuKeys); i++) {
+			if (ShellKeyExists(kLegacyShellMenuKeys[i])) {
+				upToDate = false;
+			}
+		}
+		WCHAR szLink[MAX_PATH];
+		if (upToDate && (!ShellShortcutPath(szLink) || !ShellShortcutMatches(szLink, szExe))) {
+			upToDate = false;
+		}
+		if (upToDate) {
+			return true;
+		}
+	}
+
 	for (const WCHAR *key : kShellMenuKeys) {
 		SHDeleteKeyW(HKEY_CURRENT_USER, key);
 	}
 	for (const WCHAR *key : kLegacyShellMenuKeys) {
-		SHDeleteKeyW(HKEY_CURRENT_USER, key);
+		if (ShellKeyExists(key)) {
+			SHDeleteKeyW(HKEY_CURRENT_USER, key);
+		}
 	}
 	ShellShortcutInstall(bInstall);
 	if (bInstall) {
-		WCHAR szExe[MAX_PATH];
-		GetModuleFileNameW(nullptr, szExe, COUNTOF(szExe));
-		LPCWSTR lpszLabel = UiText(L"Open with NotaCode", L"用 NotaCode 打开");
-		WCHAR cmdFolder[2 * MAX_PATH + 16];
-		wsprintfW(cmdFolder, L"\"%s\" \"%%V\"", szExe);
-		WCHAR cmdFile[2 * MAX_PATH + 16];
-		wsprintfW(cmdFile, L"\"%s\" \"%%1\"", szExe);
 		for (size_t i = 0; i + 1 < COUNTOF(kShellMenuKeys); i++) {
 			ShellMenuWriteKey(kShellMenuKeys[i], lpszLabel, szExe, cmdFolder);
 		}
@@ -415,4 +508,21 @@ void ShellJumpListUpdate() noexcept {
 		pcdl->CommitList();
 	}
 	pcdl->Release();
+}
+
+static bool s_jumpListPending = false;
+
+void ShellJumpListScheduleUpdate() noexcept {
+	s_jumpListPending = true;
+	if (hwndMain != nullptr && IsWindow(hwndMain)) {
+		SetTimer(hwndMain, IDT_SHELL_JUMPLIST, 300, nullptr);
+	}
+}
+
+void ShellJumpListRunPendingUpdate() noexcept {
+	if (!s_jumpListPending) {
+		return;
+	}
+	s_jumpListPending = false;
+	ShellJumpListUpdate();
 }

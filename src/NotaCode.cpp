@@ -775,6 +775,14 @@ static void HandleMatchText(MatchTextFlag flag, LPCWSTR lpszText, BOOL jumpTo) n
 //
 //
 void InitInstance(HINSTANCE hInstance, int nCmdShow) {
+	const bool bLocalFolderArg = lpFileArg != nullptr && !RemoteIsPath(lpFileArg) && PathIsDirectory(lpFileArg);
+	if (bLocalFolderArg) {
+		// Apply a local folder from the command line / jump list before the
+		// window is created so the tree, terminal and agent start once in it.
+		WorkspaceLoad(lpFileArg);
+		RemoteDisconnect();
+		WorkspaceSetCurrentSshEnv(L"");
+	}
 	const bool defaultPos = (wi.x == CW_USEDEFAULT || wi.y == CW_USEDEFAULT || wi.cx == CW_USEDEFAULT || wi.cy == CW_USEDEFAULT);
 	RECT rc = { wi.x, wi.y, (defaultPos ? CW_USEDEFAULT : (wi.x + wi.cx)), (defaultPos ? CW_USEDEFAULT : (wi.y + wi.cy)) };
 
@@ -907,7 +915,7 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 	UpdateStatusBarCache(StatusItem_OvrMode);
 	UpdateStatusBarCache(StatusItem_Zoom);
 	// taskbar jump list: recent folders + recent files + "New Window"
-	ShellJumpListUpdate();
+	ShellJumpListScheduleUpdate();
 	bool bOpened = false;
 	bool bFileLoadCalled = false;
 	// Pathname parameter
@@ -918,7 +926,12 @@ void InitInstance(HINSTANCE hInstance, int nCmdShow) {
 		// A folder on the command line (Explorer "Open with NotaCode" / dragging a folder)
 		// opens it as the workspace root, like VS Code's "Open with Code"
 		if (PathIsDirectory(lpFileArg) || RemoteIsPath(lpFileArg)) {
-			WorkspaceSetFolder(lpFileArg);
+			if (bLocalFolderArg) {
+				ShellFoldersAdd(WorkspaceGetFolder());
+				RecentItemsRecord(WorkspaceGetFolder(), true);
+			} else {
+				WorkspaceSetFolder(lpFileArg);
+			}
 			if (!PanelIsVisible(PanelSlot_Sidebar)) {
 				PanelToggle(PanelSlot_Sidebar, hwnd);
 			}
@@ -1383,6 +1396,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 	case WM_TIMER:
 		if (wParam == ID_AUTOSAVETIMER) {
 			AutoSave_DoWork(FileSaveFlag_Default);
+		} else if (wParam == IDT_SHELL_JUMPLIST) {
+			KillTimer(hwnd, IDT_SHELL_JUMPLIST);
+			ShellJumpListRunPendingUpdate();
 		} else if (wParam == ID_GITBRANCHTIMER) {
 			const std::wstring oldLabel = cachedStatusItem.pszGitButton != nullptr ? cachedStatusItem.pszGitButton : L"";
 			UpdateStatusBarCache(StatusItem_GitBtn);

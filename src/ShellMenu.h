@@ -25,5 +25,9 @@ void ShellFoldersRemove(LPCWSTR lpszFolder) noexcept;	// remove one entry (user 
 int  ShellFoldersCount() noexcept;
 LPCWSTR ShellFoldersGet(int index) noexcept;
 // Rebuild the taskbar jump list: recent folders category only (no recent files) + "New Window".
-
 void ShellJumpListUpdate() noexcept;
+// Coalesces jump-list rebuilds requested during startup/workspace switches and
+// runs them from a short timer instead of blocking window creation.
+#define IDT_SHELL_JUMPLIST 0x7B53
+void ShellJumpListScheduleUpdate() noexcept;
+void ShellJumpListRunPendingUpdate() noexcept;

@@ -667,7 +667,7 @@ void RecentItemsRecord(LPCWSTR path, bool isDir) noexcept {
 	g_recent.insert(g_recent.begin(), std::move(e));
 	while (g_recent.size() > kMaxRecent) g_recent.pop_back();
 	SaveRecent();
-	ShellJumpListUpdate();	// refresh the taskbar "最近常用" category
+	ShellJumpListScheduleUpdate();	// refresh the taskbar "最近常用" category
 	WelcomeViewRefresh();
 }
 
