@@ -41,6 +41,9 @@
 #define FILETREE_CLASS_NAME		L"NP4FileTree"
 #define WM_APP_FILETREE_CHANGED	(WM_APP + 0x81)
 #define IDT_FILETREE_REFRESH		0x7B51
+#define IDT_FILETREE_POLL		0x7B52
+#define FILETREE_POLL_LOCAL_MS	1500
+#define FILETREE_POLL_REMOTE_MS	5000
 
 static HWND g_hwndMain;
 static HWND hwndTreeHost;		// container window (child of sidebar slot)
@@ -96,12 +99,27 @@ static int TreeGetIconIndex(LPCWSTR pszPath, bool bDir) {
 	return sfi.iIcon;
 }
 
+// Transient files created while the agent or the remote editor writes a file
+// atomically must never show up as random-looking entries in the tree.
+static bool TreeIsInternalTempName(LPCWSTR lpszName) noexcept {
+	if (lpszName == nullptr) return false;
+	if (wcsncmp(lpszName, L".hax-write-", 11) == 0) return true;
+	const size_t len = wcslen(lpszName);
+	return len > 6 && _wcsicmp(lpszName + len - 6, L".nctmp") == 0;
+}
+
+static bool TreeResolvePath(LPCWSTR pszPath, std::wstring &out) noexcept;
+
 static bool TreeHasEntries(LPCWSTR pszDir) {
 	if (RemoteIsPath(pszDir)) {
 		return RemoteHasEntries(pszDir);
 	}
+	// WSL symlinks cannot be enumerated through the link path itself.
+	std::wstring realDir;
+	TreeResolvePath(pszDir, realDir);
+	LPCWSTR pszEnum = realDir.c_str();
 	WCHAR pattern[MAX_PATH + 8];
-	lstrcpynW(pattern, pszDir, MAX_PATH);
+	lstrcpynW(pattern, pszEnum, MAX_PATH);
 	lstrcatW(pattern, L"\\*");
 	WIN32_FIND_DATAW fd;
 	HANDLE hFind = FindFirstFileW(pattern, &fd);
@@ -110,7 +128,8 @@ static bool TreeHasEntries(LPCWSTR pszDir) {
 	}
 	bool bFound = false;
 	do {
-		if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
+		if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0
+			&& !TreeIsInternalTempName(fd.cFileName)) {
 			bFound = true;
 			break;
 		}
@@ -177,12 +196,14 @@ static void TreeEnumerateDir(LPCWSTR pszDir, std::vector<TreeEntry> &dirs, std::
 		std::wstring err;
 		if (RemoteListDir(pszDir, remoteDirs, remoteFiles, err)) {
 			for (const RemoteEntry &e : remoteDirs) {
+				if (TreeIsInternalTempName(e.name.c_str())) continue;
 				TreeEntry t;
 				t.name = e.name;
 				t.bDir = true;
 				dirs.push_back(t);
 			}
 			for (const RemoteEntry &e : remoteFiles) {
+				if (TreeIsInternalTempName(e.name.c_str())) continue;
 				TreeEntry t;
 				t.name = e.name;
 				t.bDir = false;
@@ -202,7 +223,8 @@ static void TreeEnumerateDir(LPCWSTR pszDir, std::vector<TreeEntry> &dirs, std::
 	HANDLE hFind = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
 	if (hFind != INVALID_HANDLE_VALUE) {
 		do {
-			if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+			if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0
+				|| TreeIsInternalTempName(fd.cFileName)) {
 				continue;
 			}
 			bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -298,6 +320,9 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 		return;
 	}
 	TreeStopWatcher();
+	if (hwndTreeHost != nullptr) {
+		KillTimer(hwndTreeHost, IDT_FILETREE_POLL);
+	}
 	TreeView_DeleteAllItems(hwndTree);
 	TreeFreePaths();
 	if (lpszFolder == nullptr || *lpszFolder == L'\0') {
@@ -307,6 +332,19 @@ void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept {
 	// No workspace-root row: its children are inserted at the top level.
 	TreePopulate(TVI_ROOT, lpszFolder);
 	TreeStartWatcher(lpszFolder);
+	if (hwndTreeHost != nullptr) {
+		// FindFirstChangeNotification does not cover remote folders, and WSL or
+		// other non-NTFS writers can modify a local folder without notifying
+		// Win32 directory watchers; poll as a fallback.
+		SetTimer(hwndTreeHost, IDT_FILETREE_POLL,
+			RemoteIsPath(lpszFolder) ? FILETREE_POLL_REMOTE_MS : FILETREE_POLL_LOCAL_MS, nullptr);
+	}
+}
+
+void FileTreeNotifyChanged() noexcept {
+	if (hwndTreeHost != nullptr && IsWindow(hwndTreeHost)) {
+		PostMessageW(hwndTreeHost, WM_APP_FILETREE_CHANGED, 0, 0);
+	}
 }
 
 static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
@@ -329,9 +367,6 @@ static void TreeActivate(HTREEITEM hItem, bool bFromKey) noexcept {
 		// double-click: the tree control has already expanded/collapsed the folder
 		if (!bFromKey) {
 			return;
-		}
-		if (TreeView_GetChild(hwndTree, hItem) == nullptr) {
-			TreePopulate(hItem, pszPath);
 		}
 		const UINT state = TreeView_GetItemState(hwndTree, hItem, TVIS_EXPANDED);
 		TreeView_Expand(hwndTree, hItem, (state & TVIS_EXPANDED) ? TVE_COLLAPSE : TVE_EXPAND);
@@ -619,7 +654,7 @@ static void TreeRestoreExpanded(HTREEITEM hParent, const std::vector<std::wstrin
 		WCHAR path[MAX_PATH];
 		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
 		if (TreePathInList(expanded, path) && TreeIsDir(path)) {
-			TreePopulate(h, path);
+			// Expanding re-populates the folder from disk via TVN_ITEMEXPANDING.
 			TreeView_Expand(hwndTree, h, TVE_EXPAND);
 			TreeRestoreExpanded(h, expanded);
 		}
@@ -679,11 +714,45 @@ static bool TreeVisibleStructureMatchesDisk(HTREEITEM hItem, LPCWSTR pszDir) noe
 	return true;
 }
 
+// Keep the expand arrow of visible, unexpanded folders in sync with the disk.
+// An empty folder that gains a file externally must become expandable; otherwise
+// the user has no way to open its new contents. Remote folders are skipped here
+// because each check would spawn an ssh command.
+static void TreeRefreshFolderMarkers(HTREEITEM hParent) noexcept {
+	for (HTREEITEM h = TreeFirstChild(hParent); h != nullptr; h = TreeView_GetNextSibling(hwndTree, h)) {
+		WCHAR path[MAX_PATH];
+		if (!TreeGetItemPath(h, path, COUNTOF(path))) continue;
+		if (!TreeIsDir(path)) continue;
+		TVITEMW it;
+		memset(&it, 0, sizeof(it));
+		it.mask = TVIF_STATE | TVIF_CHILDREN;
+		it.stateMask = TVIS_EXPANDED;
+		it.hItem = h;
+		if (!TreeView_GetItem(hwndTree, &it)) continue;
+		if ((it.state & TVIS_EXPANDED) != 0) {
+			TreeRefreshFolderMarkers(h);
+		} else if (!RemoteIsPath(path)) {
+			const bool hasEntries = TreeHasEntries(path);
+			if ((it.cChildren != 0) != hasEntries) {
+				TVITEMW setItem;
+				memset(&setItem, 0, sizeof(setItem));
+				setItem.mask = TVIF_CHILDREN;
+				setItem.hItem = h;
+				setItem.cChildren = hasEntries ? 1 : 0;
+				TreeView_SetItem(hwndTree, &setItem);
+			}
+		}
+	}
+}
+
 static void TreeRefreshFromDisk() noexcept {
 	if (hwndTree == nullptr) return;
 	LPCWSTR ws = WorkspaceGetFolder();
 	if (ws == nullptr || *ws == L'\0') return;
 	const std::wstring rootPath = ws;
+	if (!RemoteIsPath(ws)) {
+		TreeRefreshFolderMarkers(TVI_ROOT);
+	}
 	if (TreeVisibleStructureMatchesDisk(TVI_ROOT, rootPath.c_str())) return;
 
 	std::vector<std::wstring> expanded;
@@ -693,6 +762,12 @@ static void TreeRefreshFromDisk() noexcept {
 	if (sel != nullptr) {
 		WCHAR path[MAX_PATH];
 		if (TreeGetItemPath(sel, path, COUNTOF(path))) selected = path;
+	}
+	std::wstring topPath;
+	HTREEITEM top = reinterpret_cast<HTREEITEM>(SendMessageW(hwndTree, TVM_GETNEXTITEM, TVGN_FIRSTVISIBLE, 0));
+	if (top != nullptr) {
+		WCHAR path[MAX_PATH];
+		if (TreeGetItemPath(top, path, COUNTOF(path))) topPath = path;
 	}
 
 	const size_t oldCount = g_treePaths.size();
@@ -708,6 +783,11 @@ static void TreeRefreshFromDisk() noexcept {
 		if (h != nullptr) {
 			TreeView_SelectItem(hwndTree, h);
 			TreeView_EnsureVisible(hwndTree, h);
+		}
+	} else if (!topPath.empty()) {
+		HTREEITEM h = TreeFindItemByPath(TVI_ROOT, topPath.c_str());
+		if (h != nullptr) {
+			SendMessageW(hwndTree, TVM_SELECTITEM, TVGN_FIRSTVISIBLE, reinterpret_cast<LPARAM>(h));
 		}
 	}
 }
@@ -1842,6 +1922,11 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		if (wParam == IDT_FILETREE_REFRESH) {
 			KillTimer(hwnd, IDT_FILETREE_REFRESH);
 			TreeRefreshFromDisk();
+		} else if (wParam == IDT_FILETREE_POLL) {
+			if (IsWindowVisible(hwnd)
+				&& (g_hwndMain == nullptr || !IsIconic(g_hwndMain))) {
+				TreeRefreshFromDisk();
+			}
 		}
 		return 0;
 
@@ -1850,6 +1935,8 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 		return 0;
 
 	case WM_DESTROY:
+		KillTimer(hwnd, IDT_FILETREE_REFRESH);
+		KillTimer(hwnd, IDT_FILETREE_POLL);
 		TreeStopWatcher();
 		if (g_treeBlankImages != nullptr) {
 			ImageList_Destroy(g_treeBlankImages);
@@ -1877,7 +1964,9 @@ static LRESULT CALLBACK FileTreeWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPA
 				return CDRF_DODEFAULT;
 			}			if (code == static_cast<int>(TVN_ITEMEXPANDINGW)) {
 				const NMTREEVIEWW *nmtv = reinterpret_cast<const NMTREEVIEWW *>(lParam);
-				if (nmtv->action == TVE_EXPAND && TreeView_GetChild(hwndTree, nmtv->itemNew.hItem) == nullptr) {
+				if (nmtv->action == TVE_EXPAND) {
+					// Always re-read the folder: it may have been modified while
+					// collapsed, in which case cached children would be stale.
 					TVITEMW item;
 					memset(&item, 0, sizeof(item));
 					item.mask = TVIF_PARAM;

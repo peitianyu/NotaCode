@@ -32,6 +32,7 @@
 #include "Panel.h"
 #include "Terminal.h"
 #include "AgentPanel.h"
+#include "FileTree.h"
 #include "HaxHost/hax_api.h"
 #include "ImageViewer.h"
 #include "MarkdownPreview.h"
@@ -1298,12 +1299,18 @@ static void HandleEvent(hax_event &ev) noexcept {
 			e->dirty = true;
 		}
 		// write/edit modified a workspace file: let the main window reload it if open
-		if (e != nullptr && e->action == 0 && ev.d1 == 0.0 && (e->name == "write" || e->name == "edit")) {
-			std::wstring path;
-			FindPathInArgs(e->args, path);
-			if (!path.empty() && g_hwndMain != nullptr) {
-				// custom main-window message handled in NotaCode.cpp (WM_COPYDATA-free)
-				PostMessageW(g_hwndMain, WM_APP + 0x52, 0, reinterpret_cast<LPARAM>(new std::wstring(path)));
+		if (e != nullptr && e->action == 0 && ev.d1 == 0.0) {
+			if (e->name == "write" || e->name == "edit") {
+				std::wstring path;
+				FindPathInArgs(e->args, path);
+				if (!path.empty() && g_hwndMain != nullptr) {
+					// custom main-window message handled in NotaCode.cpp (WM_COPYDATA-free)
+					PostMessageW(g_hwndMain, WM_APP + 0x52, 0, reinterpret_cast<LPARAM>(new std::wstring(path)));
+				}
+			}
+			// bash or a write/edit tool may have created or renamed workspace files
+			if (e->name == "write" || e->name == "edit" || e->name == "bash" || e->name == "task_wait") {
+				FileTreeNotifyChanged();
 			}
 		}
 		break;
@@ -1378,6 +1385,7 @@ static void HandleEvent(hax_event &ev) noexcept {
 				AppendUtf8(ee.text, ev.text, ev.text_len);
 			}
 		}
+		FileTreeNotifyChanged();
 		g_needLayout = true;
 		break;
 	}

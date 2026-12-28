@@ -1266,6 +1266,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 				FileLoad(static_cast<FileLoadFlag>(FileLoadFlag_DontSave | FileLoadFlag_Reload), szCurFile);
 			}
 		}
+		FileTreeNotifyChanged();
 		GitViewNotifyChanged();
 		return 0;
 	}

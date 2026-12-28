@@ -105,6 +105,10 @@ FILE *hax_win_fopen(const char *path, const char *mode);
 /* ---- 缺失/语义不同的 POSIX 函数 ---- */
 int hax_win_mkdir(const char *path, int mode);
 int hax_win_access(const char *path, int mode);
+int hax_win_stat(const char *path, struct stat *st);
+int hax_win_unlink(const char *path);
+char *hax_win_getcwd(char *buf, size_t size);
+FILE *hax_win_freopen(const char *path, const char *mode, FILE *stream);
 int hax_win_flock(int fd, int operation);
 int hax_win_fchmod(int fd, int mode);
 int hax_win_fsync(int fd);
@@ -129,6 +133,10 @@ int hax_win_rename(const char *from, const char *to);
 #define fopen(path, mode)      hax_win_fopen((path), (mode))
 #define mkdir(path, mode)      hax_win_mkdir((path), (mode))
 #define access(path, mode)     hax_win_access((path), (mode))
+#define stat(path, st)         hax_win_stat((path), (st))
+#define unlink(path)           hax_win_unlink((path))
+#define getcwd(buf, size)      hax_win_getcwd((buf), (size))
+#define freopen(path, mode, stream) hax_win_freopen((path), (mode), (stream))
 #define flock(fd, op)          hax_win_flock((fd), (op))
 #define fchmod(fd, mode)       hax_win_fchmod((fd), (mode))
 #define fsync(fd)              hax_win_fsync(fd)

@@ -64,9 +64,6 @@ Change History Marker=fore:#1A7F37; back:#0550AE
 CallTip=fore:#3B3B3B; back:#F3F3F3
 Link=fore:#0550AE
 
-[Global Styles]
-
-[Global Styles]
 [ABAQUS]
 Keyword=fore:#CF222E; bold
 Command=fore:#8250DF
@@ -1419,6 +1416,40 @@ Format Specifier=fore:#0550AE
 Placeholder=fore:#953800
 Number=fore:#0550AE
 Operator=fore:#3B3B3B
+
+[Config File]
+Section=fore:#0550AE; back:#F6F8FA; bold; eolfilled
+Directive=fore:#CF222E
+Comment=fore:#656D76
+String=fore:#0A3069
+Number=fore:#0550AE
+Operator=fore:#3B3B3B
+[CSV File]
+Column 1=fore:#CF222E
+Column 2=fore:#953800
+Column 3=fore:#8250DF
+Column 4=fore:#267F99
+Column 5=fore:#116329
+Column 6=fore:#0550AE
+Column 7=fore:#6E7781
+Column 8=fore:#8250DF
+Column 9=fore:#116329
+Column 10=fore:#0550AE
+Delimiter=fore:#656D76
+[Diff File]
+Comment=fore:#656D76
+Command=fore:#0550AE; bold
+Source and Destination=fore:#0A3069; back:#DDF4FF; eolfilled
+Position Setting=fore:#8250DF
+Line Addition=fore:#1A7F37; back:#DCF0E0; eolfilled
+Line Removal=fore:#CF222E; back:#F7DCDC; eolfilled
+Line Change=fore:#0550AE; back:#D6E7FF; eolfilled
+[Ini Config File]
+Section=fore:#0550AE; back:#F6F8FA; bold; eolfilled
+Property=fore:#953800
+Comment=fore:#656D76
+Assignment=fore:#3B3B3B
+Default Value=fore:#0A3069
 
 [UiTheme]
 ; UI colors for the light theme; missing keys use the built-in One Light tokens.

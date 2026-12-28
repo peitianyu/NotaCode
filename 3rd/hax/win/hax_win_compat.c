@@ -26,6 +26,10 @@ int hax_win_open(const char *path, int flags, ...);
 FILE *hax_win_fopen(const char *path, const char *mode);
 int hax_win_mkdir(const char *path, int mode);
 int hax_win_access(const char *path, int mode);
+int hax_win_stat(const char *path, struct stat *st);
+int hax_win_unlink(const char *path);
+char *hax_win_getcwd(char *buf, size_t size);
+FILE *hax_win_freopen(const char *path, const char *mode, FILE *stream);
 int hax_win_flock(int fd, int operation);
 int hax_win_fchmod(int fd, int mode);
 int hax_win_fsync(int fd);
@@ -57,6 +61,59 @@ int hax_win_ioctl(int fd, unsigned long request, ...);
 
 /* ------------------------------------------------------------ 文件 */
 
+/* hax 内部一律使用 UTF-8 路径；Windows CRT 的窄字符接口按 ANSI 代码页解释
+ * 路径，会把中文文件名写成乱码或找不到文件。这里统一转成 UTF-16 调宽字符接口。 */
+static wchar_t *hax_win_utf8_to_wide_alloc(const char *s)
+{
+    if (!s) {
+        errno = EINVAL;
+        return NULL;
+    }
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (n <= 0) {
+        n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    }
+    if (n <= 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    wchar_t *w = malloc((size_t)n * sizeof(wchar_t));
+    if (!w) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) {
+        free(w);
+        errno = EINVAL;
+        return NULL;
+    }
+    return w;
+}
+
+static char *hax_win_wide_to_utf8_alloc(const wchar_t *w)
+{
+    if (!w) {
+        errno = EINVAL;
+        return NULL;
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    char *s = malloc((size_t)n);
+    if (!s) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) <= 0) {
+        free(s);
+        errno = EINVAL;
+        return NULL;
+    }
+    return s;
+}
+
 int hax_win_open(const char *path, int flags, ...)
 {
     int mode = 0;
@@ -66,7 +123,13 @@ int hax_win_open(const char *path, int flags, ...)
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    return _open(path, flags | _O_BINARY, mode);
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return -1;
+    int fd = _wopen(wpath, flags | _O_BINARY, mode);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    return fd;
 }
 
 FILE *hax_win_fopen(const char *path, const char *mode)
@@ -78,27 +141,130 @@ FILE *hax_win_fopen(const char *path, const char *mode)
     bool has_b = strchr(mode, 'b') != NULL;
     if (!has_b && i + 1 < sizeof binary_mode) binary_mode[i++] = 'b';
     binary_mode[i] = '\0';
-    return fopen(path, binary_mode);
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return NULL;
+    wchar_t wmode[16];
+    for (size_t k = 0; k <= i && k < sizeof wmode / sizeof wmode[0]; k++) wmode[k] = (wchar_t)binary_mode[k];
+    FILE *fp = _wfopen(wpath, wmode);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    return fp;
+}
+
+FILE *hax_win_freopen(const char *path, const char *mode, FILE *stream)
+{
+    char binary_mode[16];
+    size_t i = 0;
+    for (const char *p = mode; p && *p && i + 2 < sizeof binary_mode; p++) binary_mode[i++] = *p;
+    if (i == 0) return NULL;
+    bool has_b = strchr(mode, 'b') != NULL;
+    if (!has_b && i + 1 < sizeof binary_mode) binary_mode[i++] = 'b';
+    binary_mode[i] = '\0';
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return NULL;
+    wchar_t wmode[16];
+    for (size_t k = 0; k <= i && k < sizeof wmode / sizeof wmode[0]; k++) wmode[k] = (wchar_t)binary_mode[k];
+    FILE *fp = _wfreopen(wpath, wmode, stream);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    return fp;
 }
 
 int hax_win_mkdir(const char *path, int mode)
 {
     (void)mode;
-    if (_mkdir(path) == 0) return 0;
-    if (errno == EEXIST) {
-        struct _stat st;
-        if (_stat(path, &st) == 0)
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return -1;
+    int result = _wmkdir(wpath);
+    int saved_errno = errno;
+    if (result != 0 && saved_errno == EEXIST) {
+        struct _stat64i32 st;
+        if (_wstat64i32(wpath, &st) == 0)
             errno = (st.st_mode & _S_IFDIR) ? EEXIST : ENOTDIR;
         else
             errno = EEXIST;
+        saved_errno = errno;
     }
-    return -1;
+    free(wpath);
+    errno = saved_errno;
+    return result;
 }
 
 int hax_win_access(const char *path, int mode)
 {
     (void)mode;
-    return _access(path, 0) == 0 ? 0 : -1;
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return -1;
+    int result = _waccess(wpath, 0);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    return result;
+}
+
+int hax_win_stat(const char *path, struct stat *st)
+{
+    if (!st) {
+        errno = EINVAL;
+        return -1;
+    }
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return -1;
+    struct _stat64 wst;
+    int result = _wstat64(wpath, &wst);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    if (result != 0) return -1;
+    memset(st, 0, sizeof(*st));
+    st->st_dev = wst.st_dev;
+    st->st_ino = wst.st_ino;
+    st->st_mode = wst.st_mode;
+    st->st_nlink = wst.st_nlink;
+    st->st_uid = wst.st_uid;
+    st->st_gid = wst.st_gid;
+    st->st_rdev = wst.st_rdev;
+    st->st_size = (off_t)wst.st_size;
+    st->st_atime = (time_t)wst.st_atime;
+    st->st_mtime = (time_t)wst.st_mtime;
+    st->st_ctime = (time_t)wst.st_ctime;
+    return 0;
+}
+
+int hax_win_unlink(const char *path)
+{
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return -1;
+    int result = _wunlink(wpath);
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    return result;
+}
+
+char *hax_win_getcwd(char *buf, size_t size)
+{
+    wchar_t *wbuf = _wgetcwd(NULL, 0);
+    if (!wbuf) return NULL;
+    char *utf8 = hax_win_wide_to_utf8_alloc(wbuf);
+    int saved_errno = errno;
+    free(wbuf);
+    if (!utf8) {
+        errno = saved_errno;
+        return NULL;
+    }
+    if (!buf) return utf8;
+    size_t len = strlen(utf8);
+    if (len + 1 > size) {
+        free(utf8);
+        errno = ERANGE;
+        return NULL;
+    }
+    memcpy(buf, utf8, len + 1);
+    free(utf8);
+    return buf;
 }
 
 int hax_win_flock(int fd, int operation)
@@ -161,7 +327,12 @@ int hax_win_mkstemp(char *template_name)
         }
         suffix[6] = '\0';
         memcpy(template_name + len - 6, suffix, 6);
-        int fd = _open(template_name, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+        wchar_t *wpath = hax_win_utf8_to_wide_alloc(template_name);
+        if (!wpath) return -1;
+        int fd = _wopen(wpath, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+        int saved_errno = errno;
+        free(wpath);
+        errno = saved_errno;
         if (fd >= 0) return fd;
         if (errno != EEXIST) return -1;
     }
@@ -183,7 +354,13 @@ char *hax_win_mkdtemp(char *template_name)
         for (int k = 0; k < 6; k++) suffix[k] = alphabet[(r >> (k * 5)) % 36];
         suffix[6] = '\0';
         memcpy(template_name + len - 6, suffix, 6);
-        if (_mkdir(template_name) == 0) return template_name;
+        wchar_t *wpath = hax_win_utf8_to_wide_alloc(template_name);
+        if (!wpath) return NULL;
+        int result = _wmkdir(wpath);
+        int saved_errno = errno;
+        free(wpath);
+        errno = saved_errno;
+        if (result == 0) return template_name;
         if (errno != EEXIST) return NULL;
     }
     errno = EEXIST;
@@ -312,9 +489,20 @@ int hax_win_rename(const char *from, const char *to)
         errno = EINVAL;
         return -1;
     }
-    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 0;
+    wchar_t *wfrom = hax_win_utf8_to_wide_alloc(from);
+    wchar_t *wto = wfrom ? hax_win_utf8_to_wide_alloc(to) : NULL;
+    if (!wfrom || !wto) {
+        free(wfrom);
+        free(wto);
+        errno = EINVAL;
+        return -1;
+    }
+    int ok = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wfrom);
+    free(wto);
+    if (ok) return 0;
     /* 映射常见 Win32 错误到 errno，让上层报错可读 */
-    DWORD err = GetLastError();
     switch (err) {
     case ERROR_FILE_NOT_FOUND:
     case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
@@ -329,16 +517,20 @@ int hax_win_rename(const char *from, const char *to)
 
 char *hax_win_realpath(const char *path, char *resolved)
 {
-    char *out = resolved;
-    if (!out) {
-        out = malloc(_MAX_PATH);
-        if (!out) return NULL;
-    }
-    if (!_fullpath(out, path, _MAX_PATH)) {
-        if (!resolved) free(out);
-        return NULL;
-    }
-    return out;
+    wchar_t *wpath = hax_win_utf8_to_wide_alloc(path);
+    if (!wpath) return NULL;
+    wchar_t wfull[4096];
+    int ok = _wfullpath(wfull, wpath, sizeof wfull / sizeof wfull[0]) != NULL;
+    int saved_errno = errno;
+    free(wpath);
+    errno = saved_errno;
+    if (!ok) return NULL;
+    char *utf8 = hax_win_wide_to_utf8_alloc(wfull);
+    if (!utf8) return NULL;
+    if (!resolved) return utf8;
+    strcpy(resolved, utf8);
+    free(utf8);
+    return resolved;
 }
 
 /* ------------------------------------------------------------ 字符宽度 */

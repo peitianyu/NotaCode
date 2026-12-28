@@ -310,11 +310,13 @@ static bool TermHasWsl() noexcept {
 }
 
 //----------------------------------------------------------------------
-// bundled X server for WSL1 / X11 GUI apps
+// bundled X server for WSL1 / remote SSH X11 GUI apps
 //
 // WSL1 has no built-in display server. If vcxsrv.exe is placed next to
 // NotaCode.exe or in a vcxsrv subfolder, start it on display :0 and pass
 // DISPLAY=127.0.0.1:0 into WSL1 through WSLENV.
+// Remote SSH terminals also start VcXsrv and add an ssh -R tunnel so the
+// remote login shell can export DISPLAY=127.0.0.1:10.
 // WSL2 uses its built-in WSLg display server (DISPLAY=:0) and must not be
 // overridden with a Windows X server address.
 //----------------------------------------------------------------------
@@ -1533,9 +1535,12 @@ static bool TermSessionStart(TermSession *s) noexcept {
 
 			WCHAR cwd[MAX_PATH];
 			lstrcpynW(cwd, startDir, COUNTOF(cwd));
+			// Start the bundled X server for any terminal: besides WSL1, a user
+			// may run `ssh` manually from cmd/pwsh/remote shells and rely on it.
+			const bool bXServer = TermEnsureBundledXServer();
 			if (RemoteIsPath(startDir)) {
 				// remote folder: the shell runs on the server over ssh, in that folder
-				if (!RemoteBuildSshCommand(startDir, true, true, cmdLine, COUNTOF(cmdLine))) {
+				if (!RemoteBuildSshCommand(startDir, true, true, cmdLine, COUNTOF(cmdLine), bXServer)) {
 					lstrcpynW(cmdLine, lpszShell, COUNTOF(cmdLine));
 				}
 				GetModuleFileNameW(nullptr, cwd, COUNTOF(cwd));
@@ -1552,10 +1557,11 @@ static bool TermSessionStart(TermSession *s) noexcept {
 			}
 
 			// WSL2 uses WSLg (DISPLAY=:0); never override it with the Windows X server.
-			const bool bX11 = TermWslShellIsV1(lpszShell) && TermEnsureBundledXServer();
+			// Remote SSH sessions use their own reverse tunnel (DISPLAY=127.0.0.1:10).
+			const bool bWslX11 = !RemoteIsPath(startDir) && TermWslShellIsV1(lpszShell) && bXServer;
 			std::vector<WCHAR> envBlock;
 			LPVOID lpEnvironment = nullptr;
-			if (bX11 && TermBuildX11EnvBlock(envBlock)) {
+			if (bWslX11 && TermBuildX11EnvBlock(envBlock)) {
 				lpEnvironment = envBlock.data();
 			}
 			const DWORD createFlags = EXTENDED_STARTUPINFO_PRESENT
@@ -3064,11 +3070,9 @@ static void TermSendUtf8Char(TermSession *s, uint32_t cp) noexcept {
 // ------------------------------------------------------------------ window proc
 static LRESULT CALLBACK TermWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	if (umsg == WM_SETFOCUS || umsg == WM_LBUTTONDOWN) {
-		TermSession *s = TermActiveSession();
-		LPCWSTR lpszShell = (s != nullptr && s->shell[0] != L'\0') ? s->shell : TerminalGetShell();
-		if (TermWslShellIsV1(lpszShell)) {
-			TermEnsureBundledXServer();
-		}
+		// Keep VcXsrv available even when the user runs ssh manually in a local
+		// cmd/pwsh/WSL terminal instead of opening a remote workspace.
+		TermEnsureBundledXServer();
 	}
 	if (umsg == UiTheme_Message()) {
 		TermApplyThemeColors();

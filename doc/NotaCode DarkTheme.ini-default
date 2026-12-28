@@ -25,9 +25,6 @@ Change History Marker=fore:#3FB950; back:#569CD6
 CallTip=fore:#C9D1D9; back:#202122
 Link=fore:#569CD6
 
-[Global Styles]
-
-[Global Styles]
 [ABAQUS]
 Keyword=fore:#FF7B72; bold
 Command=fore:#569CD6
@@ -1380,6 +1377,40 @@ Format Specifier=fore:#79C0FF
 Placeholder=fore:#9CDCFE
 Number=fore:#79C0FF
 Operator=fore:#C9D1D9
+
+[Config File]
+Section=fore:#569CD6; back:#202122; bold; eolfilled
+Directive=fore:#FF7B72
+Comment=fore:#8B949E
+String=fore:#A5D6FF
+Number=fore:#79C0FF
+Operator=fore:#C9D1D9
+[CSV File]
+Column 1=fore:#FF7B72
+Column 2=fore:#FFA657
+Column 3=fore:#D2A8FF
+Column 4=fore:#4EC9B0
+Column 5=fore:#7EE787
+Column 6=fore:#79C0FF
+Column 7=fore:#8B949E
+Column 8=fore:#D2A8FF
+Column 9=fore:#7EE787
+Column 10=fore:#79C0FF
+Delimiter=fore:#8B949E
+[Diff File]
+Comment=fore:#8B949E
+Command=fore:#569CD6; bold
+Source and Destination=fore:#A5D6FF; back:#1C2B3A; eolfilled
+Position Setting=fore:#D2A8FF
+Line Addition=fore:#3FB950; back:#12261E; eolfilled
+Line Removal=fore:#FF7B72; back:#3D1A1A; eolfilled
+Line Change=fore:#79C0FF; back:#1C2B3A; eolfilled
+[Ini Config File]
+Section=fore:#569CD6; back:#202122; bold; eolfilled
+Property=fore:#9CDCFE
+Comment=fore:#8B949E
+Assignment=fore:#C9D1D9
+Default Value=fore:#A5D6FF
 
 [UiTheme]
 window=#191A1B

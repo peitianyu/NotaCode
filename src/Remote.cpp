@@ -1125,7 +1125,7 @@ bool RemoteRunCommand(LPCWSTR lpszUri, LPCWSTR lpszCommand, std::string &out, DW
 //=============================================================================
 // terminal / askpass
 //=============================================================================
-bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszCmd, int cchCmd) noexcept {
+bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszCmd, int cchCmd, bool bX11) noexcept {
 	if (pszCmd == nullptr || cchCmd <= 0) {
 		return false;
 	}
@@ -1136,6 +1136,10 @@ bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszC
 	}
 	std::wstring cmd = L"\"" + SshProgram() + L"\"";
 	cmd += bTty ? L" -tt" : L" -T";
+	if (bX11) {
+		// reverse-tunnel remote DISPLAY=127.0.0.1:10 to the local VcXsrv on 127.0.0.1:6000
+		cmd += L" -R 6010:127.0.0.1:6000";
+	}
 	cmd += L" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30";
 	if (t.port > 0) {
 		cmd += L" -p " + std::to_wstring(t.port);
@@ -1148,7 +1152,11 @@ bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszC
 		// start a login shell inside the remote folder
 		cmd += L" \"cd ";
 		cmd += FromUtf8(ShQuote(t.path));
-		cmd += L" 2>/dev/null; exec \\\"${SHELL:-/bin/sh}\\\" -l\"";
+		cmd += L" 2>/dev/null; ";
+		if (bX11) {
+			cmd += L"export DISPLAY=127.0.0.1:10; ";
+		}
+		cmd += L"exec \\\"${SHELL:-/bin/sh}\\\" -l\"";
 	}
 	lstrcpynW(pszCmd, cmd.c_str(), cchCmd);
 	return true;

@@ -8,5 +8,7 @@
 void FileTreeCreate(HWND hwndMain) noexcept;	// creates the tree inside PanelSlot_Sidebar
 void FileTreeSetRoot(LPCWSTR lpszFolder) noexcept;
 void FileTreeFocus() noexcept;
+// Schedules a debounced refresh of the folder tree after external changes.
+void FileTreeNotifyChanged() noexcept;
 // Prompts for a file name and creates/opens it in the current workspace root.
 void FileTreeNewFileInWorkspace() noexcept;

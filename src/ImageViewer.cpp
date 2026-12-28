@@ -18,6 +18,7 @@
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -27,6 +28,7 @@
 #include "NotaUtil.h"
 #include "DarkMode.h"
 #include "UiTheme.h"
+#include "Remote.h"
 #include "ImageViewer.h"
 
 namespace {
@@ -130,6 +132,7 @@ struct GdiplusApi {
 		getImageEncoders = reinterpret_cast<decltype(getImageEncoders)>(GetProcAddress(mod, "GdipGetImageEncoders"));
 		saveImageToFile = reinterpret_cast<decltype(saveImageToFile)>(GetProcAddress(mod, "GdipSaveImageToFile"));
 		if (startup == nullptr || shutdown == nullptr || createBitmapFromFile == nullptr
+			|| createBitmapFromStream == nullptr
 			|| createBitmapFromScan0 == nullptr || createBitmapFromHBITMAP == nullptr
 			|| disposeImage == nullptr
 			|| getImageWidth == nullptr || getImageHeight == nullptr
@@ -665,6 +668,53 @@ LRESULT CALLBACK ViewerWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPara
 // public helpers
 //----------------------------------------------------------------------
 
+// Fills dimensions and animation metadata for a freshly decoded bitmap.
+static void FillCachedImage(CachedImage &entry, void *bitmap) noexcept {
+	UINT w = 0, h = 0;
+	g_gdip.getImageWidth(bitmap, &w);
+	g_gdip.getImageHeight(bitmap, &h);
+	entry.bitmap = bitmap;
+	entry.width = static_cast<int>(w);
+	entry.height = static_cast<int>(h);
+	// animated GIF: time frame dimension + per-frame delay property
+	if (g_gdip.getFrameDimensionsCount && g_gdip.getFrameDimensionsList
+		&& g_gdip.getFrameCount && g_gdip.selectActiveFrame) {
+		UINT dimCount = 0;
+		if (g_gdip.getFrameDimensionsCount(bitmap, &dimCount) == 0 && dimCount > 0) {
+			std::vector<GUID> dims(dimCount);
+			if (g_gdip.getFrameDimensionsList(bitmap, dims.data(), dimCount) == 0) {
+				for (UINT i = 0; i < dimCount; ++i) {
+					if (memcmp(&dims[i], &kFrameDimensionTime, sizeof(GUID)) != 0) continue;
+					UINT frames = 0;
+					if (g_gdip.getFrameCount(bitmap, &dims[i], &frames) == 0 && frames > 1) {
+						entry.animated = true;
+						entry.frameCount = static_cast<int>(frames);
+						entry.frameDelays.assign(frames, 10);
+						if (g_gdip.getPropertyItemSize && g_gdip.getPropertyItem) {
+							UINT propSize = 0;
+							if (g_gdip.getPropertyItemSize(bitmap, 0x5100, &propSize) == 0 && propSize > 0) {
+								std::vector<BYTE> buf(propSize);
+								if (g_gdip.getPropertyItem(bitmap, 0x5100, propSize, buf.data()) == 0) {
+									const GdiplusPropertyItemCompat *item = reinterpret_cast<const GdiplusPropertyItemCompat *>(buf.data());
+									if (item->value != nullptr && item->length >= sizeof(ULONG)) {
+										const ULONG *vals = static_cast<const ULONG *>(item->value);
+										const size_t n = item->length / sizeof(ULONG);
+										for (size_t k = 0; k < frames && k < n; ++k) {
+											entry.frameDelays[k] = vals[k];
+										}
+									}
+								}
+							}
+						}
+						g_gdip.selectActiveFrame(bitmap, &kFrameDimensionTime, 0);
+					}
+					break;
+				}
+			}
+		}
+	}
+}
+
 void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcept {
 	if (path.empty()) return nullptr;
 	for (CachedImage &c : g_cache) {
@@ -679,50 +729,27 @@ void *ImageLoadCached(const std::wstring &path, int *width, int *height) noexcep
 	entry.path = path;
 	if (g_gdip.Ensure()) {
 		void *bitmap = nullptr;
-		if (g_gdip.createBitmapFromFile(path.c_str(), &bitmap) == 0 && bitmap != nullptr) {
-			UINT w = 0, h = 0;
-			g_gdip.getImageWidth(bitmap, &w);
-			g_gdip.getImageHeight(bitmap, &h);
-			entry.bitmap = bitmap;
-			entry.width = static_cast<int>(w);
-			entry.height = static_cast<int>(h);
-			// animated GIF: time frame dimension + per-frame delay property
-			if (g_gdip.getFrameDimensionsCount && g_gdip.getFrameDimensionsList
-				&& g_gdip.getFrameCount && g_gdip.selectActiveFrame) {
-				UINT dimCount = 0;
-				if (g_gdip.getFrameDimensionsCount(bitmap, &dimCount) == 0 && dimCount > 0) {
-					std::vector<GUID> dims(dimCount);
-					if (g_gdip.getFrameDimensionsList(bitmap, dims.data(), dimCount) == 0) {
-						for (UINT i = 0; i < dimCount; ++i) {
-							if (memcmp(&dims[i], &kFrameDimensionTime, sizeof(GUID)) != 0) continue;
-							UINT frames = 0;
-							if (g_gdip.getFrameCount(bitmap, &dims[i], &frames) == 0 && frames > 1) {
-								entry.animated = true;
-								entry.frameCount = static_cast<int>(frames);
-								entry.frameDelays.assign(frames, 10);
-								if (g_gdip.getPropertyItemSize && g_gdip.getPropertyItem) {
-									UINT propSize = 0;
-									if (g_gdip.getPropertyItemSize(bitmap, 0x5100, &propSize) == 0 && propSize > 0) {
-										std::vector<BYTE> buf(propSize);
-										if (g_gdip.getPropertyItem(bitmap, 0x5100, propSize, buf.data()) == 0) {
-											const GdiplusPropertyItemCompat *item = reinterpret_cast<const GdiplusPropertyItemCompat *>(buf.data());
-											if (item->value != nullptr && item->length >= sizeof(ULONG)) {
-												const ULONG *vals = static_cast<const ULONG *>(item->value);
-												const size_t n = item->length / sizeof(ULONG);
-												for (size_t k = 0; k < frames && k < n; ++k) {
-													entry.frameDelays[k] = vals[k];
-												}
-											}
-										}
-									}
-								}
-								g_gdip.selectActiveFrame(bitmap, &kFrameDimensionTime, 0);
-							}
-							break;
-						}
+		if (RemoteIsPath(path.c_str())) {
+			// Remote files are not visible to GDI+ as local files: pull the bytes
+			// over the ssh session and decode from an in-memory stream.
+			std::string data;
+			std::wstring err;
+			if (RemoteReadFile(path.c_str(), data, err) && !data.empty()
+				&& data.size() <= static_cast<size_t>(UINT_MAX)) {
+				IStream *stream = SHCreateMemStream(reinterpret_cast<const BYTE *>(data.data()),
+					static_cast<UINT>(data.size()));
+				if (stream != nullptr) {
+					if (g_gdip.createBitmapFromStream(stream, &bitmap) != 0) {
+						bitmap = nullptr;
 					}
+					stream->Release();
 				}
 			}
+		} else if (g_gdip.createBitmapFromFile(path.c_str(), &bitmap) != 0) {
+			bitmap = nullptr;
+		}
+		if (bitmap != nullptr) {
+			FillCachedImage(entry, bitmap);
 		}
 	}
 	entry.bytes = CachedImageBytes(entry);

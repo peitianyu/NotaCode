@@ -86,8 +86,9 @@ std::wstring RemoteQuoteWord(LPCWSTR lpszText) noexcept;
 bool RemoteRunCommand(LPCWSTR lpszUri, LPCWSTR lpszCommand, std::string &out, DWORD &rc, DWORD timeoutMs, std::wstring &err) noexcept;
 
 //---------------------------------------------------------------- terminal / askpass
-// "ssh.exe [-tt] -p PORT [-l USER] HOST [remote command]" (empty when not remote)
-bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszCmd, int cchCmd) noexcept;
+// "ssh.exe [-tt] [-R 6010:127.0.0.1:6000] -p PORT [-l USER] HOST [remote command]"
+// (empty when not remote); bX11 tunnels remote DISPLAY=127.0.0.1:10 to the local X server.
+bool RemoteBuildSshCommand(LPCWSTR lpszUri, bool bTty, bool bCdPath, LPWSTR pszCmd, int cchCmd, bool bX11 = false) noexcept;
 // ssh askpass helper entry point: returns the exit code when this process was
 // started by ssh.exe as the askpass program, -1 otherwise.
 int RemoteAskpassMain() noexcept;
