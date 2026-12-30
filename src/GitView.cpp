@@ -247,6 +247,14 @@ std::wstring GitFilePath(const std::wstring &rel) noexcept {
 	return full;
 }
 
+// History scope: when g_filterPath is non-empty the graph only lists commits
+// touching that repository-relative path (file history). g_repoDir replaces
+// the workspace folder as the repository to inspect, and g_requiredHash is a
+// commit the loaded graph must contain (line history).
+std::wstring g_filterPath;
+std::wstring g_repoDir;
+std::wstring g_requiredHash;
+
 std::wstring g_branch;
 std::wstring g_error;		// non-empty: show centered message
 std::vector<GitCommit> g_commits;
@@ -262,6 +270,7 @@ std::vector<RLine> g_headLines;		// wrapped details lines (UI font)
 std::vector<DiffLine> g_diffLines;	// diff lines of the selected file (mono font)
 std::vector<GitFile> g_files;		// changed files of the selection
 int g_selFile = -1;					// selected file index (-1 = none, diff hidden)
+int g_lineFocus = 0;				// new-side line to jump to in the diff (0 = none)
 
 int g_leftScroll = 0;
 int g_headScroll = 0;
@@ -276,6 +285,7 @@ int g_dragOffset = 0;
 
 // layout rects (client coords)
 RECT g_rcRefresh = { 0, 0, 0, 0 };
+RECT g_rcClearFilter = { 0, 0, 0, 0 };
 RECT g_rcLeftList = { 0, 0, 0, 0 };
 RECT g_rcRightHead = { 0, 0, 0, 0 };
 RECT g_rcRightDiff = { 0, 0, 0, 0 };
@@ -674,6 +684,48 @@ std::wstring QuoteGitPath(const std::wstring &path) noexcept {
 	return q;
 }
 
+// Repository-relative path of `file` given the repository root reported by git.
+// WSL repositories report a POSIX root while the file is a \\wsl.localhost UNC
+// path; elsewhere both sides are normalized to forward slashes before the root
+// prefix is stripped. Falls back to the normalized absolute path, which git
+// accepts as long as the file lies inside the repository.
+std::wstring RepoRelativePath(const std::wstring &file, const std::wstring &root) noexcept {
+	if (!root.empty() && root[0] == L'/') {
+		WCHAR fd[128] = L"", fl[1024] = L"";
+		if (WslUncSplitPath(file.c_str(), fd, COUNTOF(fd), fl, COUNTOF(fl))) {
+			std::wstring prefix = root;
+			while (prefix.size() > 1 && prefix.back() == L'/') prefix.pop_back();
+			const size_t flLen = wcslen(fl);
+			if (flLen > prefix.size() && wcsncmp(fl, prefix.c_str(), prefix.size()) == 0 && fl[prefix.size()] == L'/') {
+				return fl + prefix.size() + 1;
+			}
+			return fl;
+		}
+	}
+	const std::wstring f = NormalizeGitPath(file);
+	std::wstring r = NormalizeGitPath(root);
+	while (r.size() > 1 && r.back() == L'/') r.pop_back();
+	if (f.size() > r.size() + 1 && _wcsnicmp(f.c_str(), r.c_str(), r.size()) == 0 && f[r.size()] == L'/') {
+		return f.substr(r.size() + 1);
+	}
+	return f;
+}
+
+// Resolves the repository containing `file` and the file's path inside it.
+bool ResolveFileRepo(const std::wstring &file, std::wstring &root, std::wstring &rel) noexcept {
+	const std::wstring fileDir = DirNameOf(file);
+	bool ok = false;
+	if (!fileDir.empty() && GetFileAttributesW(fileDir.c_str()) != INVALID_FILE_ATTRIBUTES) {
+		root = Trim(RunGitW(L"rev-parse --show-toplevel", fileDir, &ok));
+	}
+	if (!ok || root.empty()) {
+		root = Trim(RunGitW(L"rev-parse --show-toplevel", FindStartDir(), &ok));
+	}
+	if (!ok || root.empty()) return false;
+	rel = RepoRelativePath(file, root);
+	return !rel.empty();
+}
+
 int FileIndexByPath(const std::wstring &path) noexcept {
 	for (size_t i = 0; i < g_files.size(); ++i) {
 		if (g_files[i].path == path) return static_cast<int>(i);
@@ -776,7 +828,13 @@ void BuildWorktreeFiles() noexcept {
 
 void BuildCommitFiles(const GitCommit &c) noexcept {
 	g_files.clear();
-	const std::wstring ns = RunGitW(L"show --name-status --format= -M " + c.hash, g_repoRoot);
+	// file history: let git follow the file across renames so only its own change is listed
+	const bool bFileHistory = !g_filterPath.empty();
+	const std::wstring scope = L" " + c.hash
+		+ (bFileHistory ? (L" -- " + QuoteGitPath(g_filterPath)) : std::wstring());
+	const std::wstring ns = RunGitW(
+		(bFileHistory ? L"log -1 --follow --name-status --format= -M" : L"show --name-status --format= -M")
+		+ scope, g_repoRoot);
 	for (const std::wstring &raw : Split(ns, L'\n')) {
 		std::wstring line = raw;
 		if (!line.empty() && line.back() == L'\r') line.pop_back();
@@ -789,7 +847,9 @@ void BuildCommitFiles(const GitCommit &c) noexcept {
 		g_files.push_back(std::move(file));
 		if (g_files.size() >= 500) break;
 	}
-	FillNumstat(RunGitW(L"show --numstat --format= -M " + c.hash, g_repoRoot));
+	FillNumstat(RunGitW(
+		(bFileHistory ? L"log -1 --follow --numstat --format= -M" : L"show --numstat --format= -M")
+		+ scope, g_repoRoot));
 }
 
 // Loads the diff of the selected file (g_selFile); nothing when no file is selected.
@@ -825,6 +885,42 @@ void LoadFileDiff() noexcept {
 	}
 }
 
+// Index in g_diffLines of the diff line whose new-side line number is
+// `newLine` (-1 when the diff does not show that line).
+int DiffIndexForNewLine(int newLine) noexcept {
+	if (newLine <= 0) return -1;
+	int cur = 0;
+	bool inHunk = false;
+	for (size_t i = 0; i < g_diffLines.size(); ++i) {
+		const DiffLine &dl = g_diffLines[i];
+		if (dl.style == DL_HUNK) {
+			// "@@ -old,count +new,count @@": only the new-side start matters
+			const size_t plus = dl.text.find(L'+');
+			if (plus == std::wstring::npos) continue;
+			cur = _wtoi(dl.text.c_str() + plus + 1);
+			inHunk = true;
+			continue;
+		}
+		if (!inHunk) continue;
+		if (dl.style == DL_ADD || dl.style == DL_CTX) {
+			if (cur == newLine) return static_cast<int>(i);
+			++cur;
+		}
+		// DL_DEL and file headers do not advance the new-side line number
+	}
+	return -1;
+}
+
+// Scrolls the diff so the line `newLine` sits about a third from the top.
+void FocusDiffLine(int newLine) noexcept {
+	g_rightScroll = 0;
+	const int idx = DiffIndexForNewLine(newLine);
+	if (idx < 0) return;
+	const int lineH = std::max(1, g_fonts.hMono);
+	const int visible = std::max(1, g_diffH / lineH);
+	g_rightScroll = std::max(0, idx * lineH - (visible / 3) * lineH);
+}
+
 void LoadDetailsForSelection() noexcept {
 	g_headRaw.clear();
 	g_files.clear();
@@ -840,6 +936,15 @@ void LoadDetailsForSelection() noexcept {
 		// working tree
 		LoadHeadRawForWorktree();
 		BuildWorktreeFiles();
+		if (!g_filterPath.empty()) {
+			// file history: keep only the tracked file's working-tree change
+			const std::wstring target = NormalizeGitPath(g_filterPath);
+			std::vector<GitFile> keep;
+			for (GitFile &f : g_files) {
+				if (f.path == target) keep.push_back(std::move(f));
+			}
+			g_files = std::move(keep);
+		}
 		if (g_files.empty()) {
 			DiffLine none;
 			none.text = U(L"(no uncommitted changes)", L"（没有未提交的改动）");
@@ -918,7 +1023,7 @@ void RefreshRepo(bool keepSelection) noexcept {
 	g_repoRoot.clear();
 	g_error.clear();
 
-	const std::wstring startDir = FindStartDir();
+	const std::wstring startDir = g_repoDir.empty() ? FindStartDir() : g_repoDir;
 	std::wstring wslDistro, wslCwd;
 	const bool bWsl = GitWslContext(startDir, wslDistro, wslCwd);
 	if (bWsl ? FindWslExe().empty() : FindGitExe().empty()) {
@@ -945,13 +1050,15 @@ void RefreshRepo(bool keepSelection) noexcept {
 	g_branch = branch;
 
 	// commits
-	std::wstring log = RunGitW(
-		L"log --all --date-order --max-count=400 --pretty=format:%x1e%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%cn",
-		g_repoRoot, &ok);
-	if (ok && !log.empty()) {
+	auto loadLog = [&](const std::wstring &revArgs) {
+		bool logOk = false;
+		const std::wstring log = RunGitW(
+			L"log --date-order --max-count=400 --pretty=format:%x1e%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%cn "
+			+ revArgs, g_repoRoot, &logOk);
+		if (!logOk || log.empty()) return;
 		// records are separated by 0x1e; fields by 0x1f
-		std::vector<std::wstring> records = Split(log, L'\x1e');
-		for (const std::wstring &rec : records) {
+		std::vector<GitCommit> parsed;
+		for (const std::wstring &rec : Split(log, L'\x1e')) {
 			std::wstring r = rec;
 			while (!r.empty() && (r.front() == L'\n' || r.front() == L'\r')) r.erase(0, 1);
 			if (r.empty()) continue;
@@ -966,9 +1073,27 @@ void RefreshRepo(bool keepSelection) noexcept {
 			c.time = _wtoi64(f[3].c_str());
 			c.refs = f[4];
 			c.subject = f[5];
-			if (f.size() >= 8) c.committer = f[7];
+			if (f.size() >= 7) c.committer = f[6];
 			while (!c.subject.empty() && (c.subject.back() == L'\n' || c.subject.back() == L'\r')) c.subject.pop_back();
-			g_commits.push_back(std::move(c));
+			parsed.push_back(std::move(c));
+		}
+		if (!parsed.empty()) g_commits = std::move(parsed);
+	};
+	// file history follows renames and lists only the commits touching the path
+	loadLog(g_filterPath.empty() ? L"--all" : L"--follow -- " + QuoteGitPath(g_filterPath));
+	if (!g_requiredHash.empty()) {
+		bool present = false;
+		for (const GitCommit &c : g_commits) {
+			if (c.hash == g_requiredHash) {
+				present = true;
+				break;
+			}
+		}
+		if (!present) {
+			// the commit predates the 400-commit window: show the history ending at it
+			std::wstring rev = g_requiredHash;
+			if (!g_filterPath.empty()) rev += L" --follow -- " + QuoteGitPath(g_filterPath);
+			loadLog(rev);
 		}
 	}
 	BuildGraph();
@@ -1080,6 +1205,12 @@ void Layout() noexcept {
 	g_listTop = top;
 	g_rcLeftList = { 0, top, g_splitX - sbW, h };
 	g_rcRefresh = { w - NcScale(84), (top - NcScale(26)) / 2, w - NcScale(10), (top - NcScale(26)) / 2 + NcScale(26) };
+	if (g_filterPath.empty() && g_requiredHash.empty()) {
+		g_rcClearFilter = { 0, 0, 0, 0 };
+	} else {
+		g_rcClearFilter = { g_rcRefresh.left - NcScale(6) - NcScale(104), g_rcRefresh.top,
+			g_rcRefresh.left - NcScale(6), g_rcRefresh.bottom };
+	}
 
 	const int rightX = g_splitX;
 	const int rightH = std::max(0, h - top);
@@ -1297,34 +1428,44 @@ void Paint(HDC hdc) noexcept {
 	RECT bar = { 0, 0, w, topH };
 	UiDraw::FillRect(mem, bar, pal.head);
 	{
-		std::wstring title = U(L"Git Graph", L"Git 图谱");
+		const bool filtered = !g_filterPath.empty();
+		std::wstring title = filtered ? U(L"Git History", L"Git 历史") : U(L"Git Graph", L"Git 图谱");
 		RECT tr = { NcScale(10), 0, w - NcScale(100), topH };
 		DrawTextAt(mem, g_fonts.bold, pal.text, tr, tr.left, (topH - g_fonts.hUI) / 2, title);
 		if (!g_repoRoot.empty()) {
 			std::wstring branch = g_branch.empty() ? U(L"(detached)", L"（游离）") : g_branch;
-			WCHAR info[256];
-			swprintf_s(info, COUNTOF(info),
-				U(L"  ·  %s  ·  %s  ·  %d commits  ·  %d changes",
-				  L"  ·  %s  ·  %s  ·  %d 个提交  ·  %d 处改动").c_str(),
-				PathFindFileNameW(g_repoRoot.c_str()), branch.c_str(),
-				static_cast<int>(g_commits.size()), static_cast<int>(g_status.size()));
+			WCHAR info[512];
+			if (filtered) {
+				swprintf_s(info, COUNTOF(info),
+					U(L"  ·  %.300s  ·  %d commits", L"  ·  %.300s  ·  %d 个提交").c_str(),
+					g_filterPath.c_str(), static_cast<int>(g_commits.size()));
+			} else {
+				swprintf_s(info, COUNTOF(info),
+					U(L"  ·  %s  ·  %s  ·  %d commits  ·  %d changes",
+					  L"  ·  %s  ·  %s  ·  %d 个提交  ·  %d 处改动").c_str(),
+					PathFindFileNameW(g_repoRoot.c_str()), branch.c_str(),
+					static_cast<int>(g_commits.size()), static_cast<int>(g_status.size()));
+			}
 			RECT ir = { NcScale(100), 0, w - NcScale(100), topH };
 			DrawTextAt(mem, g_fonts.smallFont, pal.muted, ir, ir.left, (topH - g_fonts.hSmall) / 2, info,
 				DT_END_ELLIPSIS);
 		}
-		// refresh button
-		const HBRUSH brBtn = CreateSolidBrush(pal.panel);
-		const HPEN penBtn = CreatePen(PS_SOLID, 1, pal.border);
-		const HGDIOBJ oldBr = SelectObject(mem, brBtn);
-		const HGDIOBJ oldPen = SelectObject(mem, penBtn);
-		RoundRect(mem, g_rcRefresh.left, g_rcRefresh.top, g_rcRefresh.right, g_rcRefresh.bottom, NcScale(6), NcScale(6));
-		SelectObject(mem, oldBr);
-		SelectObject(mem, oldPen);
-		DeleteObject(brBtn);
-		DeleteObject(penBtn);
-		RECT rr = g_rcRefresh;
-		DrawTextAt(mem, g_fonts.smallFont, pal.text, rr, rr.left + NcScale(8), rr.top + (rr.bottom - rr.top - g_fonts.hSmall) / 2,
-			U(L"Refresh", L"刷新"), DT_CENTER);
+		auto drawButton = [&](const RECT &r, const std::wstring &label) {
+			const HBRUSH brBtn = CreateSolidBrush(pal.panel);
+			const HPEN penBtn = CreatePen(PS_SOLID, 1, pal.border);
+			const HGDIOBJ oldBr = SelectObject(mem, brBtn);
+			const HGDIOBJ oldPen = SelectObject(mem, penBtn);
+			RoundRect(mem, r.left, r.top, r.right, r.bottom, NcScale(6), NcScale(6));
+			SelectObject(mem, oldBr);
+			SelectObject(mem, oldPen);
+			DeleteObject(brBtn);
+			DeleteObject(penBtn);
+			RECT rr = r;
+			DrawTextAt(mem, g_fonts.smallFont, pal.text, rr, rr.left,
+				rr.top + (rr.bottom - rr.top - g_fonts.hSmall) / 2, label, DT_CENTER);
+		};
+		if (filtered || !g_requiredHash.empty()) drawButton(g_rcClearFilter, U(L"All commits", L"全部提交"));
+		drawButton(g_rcRefresh, U(L"Refresh", L"刷新"));
 	}
 	{
 		RECT line = { 0, topH - 1, w, topH };
@@ -1357,9 +1498,18 @@ void Paint(HDC hdc) noexcept {
 			if (row == g_selRow) UiDraw::FillRect(mem, rowRect, pal.selection);
 			if (row == 0) {
 				// working tree entry
+				int wtCount = static_cast<int>(g_status.size());
+				if (!g_filterPath.empty()) {
+					// file history: count only the tracked file's changes
+					const std::wstring target = NormalizeGitPath(g_filterPath);
+					wtCount = 0;
+					for (const StatusEntry &s : g_status) {
+						if (NormalizeGitPath(s.path) == target) ++wtCount;
+					}
+				}
 				const int yc = rowTop + rowH / 2;
 				const int r = NcScale(5);
-				const COLORREF dotCol = g_status.empty() ? pal.muted : pal.add;
+				const COLORREF dotCol = wtCount == 0 ? pal.muted : pal.add;
 				const HBRUSH br = CreateSolidBrush(dotCol);
 				const HPEN pen = CreatePen(PS_NULL, 0, dotCol);
 				const HGDIOBJ ob = SelectObject(mem, br);
@@ -1370,14 +1520,14 @@ void Paint(HDC hdc) noexcept {
 				DeleteObject(br);
 				DeleteObject(pen);
 				WCHAR label[128];
-				if (g_status.empty()) {
+				if (wtCount == 0) {
 					swprintf_s(label, COUNTOF(label), U(L"Working tree (clean)", L"工作区改动（无）").c_str());
 				} else {
 					swprintf_s(label, COUNTOF(label), U(L"Working tree (%d files)", L"工作区改动（%d 个文件）").c_str(),
-						static_cast<int>(g_status.size()));
+						wtCount);
 				}
 				RECT tr = { textX, rowTop, listRight - NcScale(8), rowTop + rowH };
-				DrawTextAt(mem, g_fonts.bold, g_status.empty() ? pal.muted : pal.text, tr, tr.left,
+				DrawTextAt(mem, g_fonts.bold, wtCount == 0 ? pal.muted : pal.text, tr, tr.left,
 					rowTop + (rowH - g_fonts.hUI) / 2, label, DT_END_ELLIPSIS);
 			} else {
 				const GitCommit &c = g_commits[static_cast<size_t>(row - 1)];
@@ -1685,6 +1835,16 @@ LRESULT CALLBACK GitWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) 
 			RefreshKeepSelection();
 			return 0;
 		}
+		if ((!g_filterPath.empty() || !g_requiredHash.empty()) && PtInRect(&g_rcClearFilter, pt)) {
+			// back to the full repository graph
+			g_filterPath.clear();
+			g_requiredHash.clear();
+			g_repoDir.clear();
+			RefreshRepo(false);
+			Layout();
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
 		// splitter drag
 		if (std::abs(pt.x - g_splitX) <= NcScale(5)) {
 			g_draggingSplit = true;
@@ -1831,7 +1991,8 @@ bool EnsureWindow(HWND owner) noexcept {
 // public interface
 //----------------------------------------------------------------------
 
-void GitViewShow(HWND ownerMain) noexcept {
+// Shows the window with the current scope (g_filterPath / g_repoDir / g_requiredHash).
+static void ShowGitWindow(HWND ownerMain) noexcept {
 	if (!EnsureWindow(ownerMain != nullptr ? ownerMain : hwndMain)) return;
 	RefreshRepo(false);
 	g_selRow = 0;
@@ -1840,10 +2001,20 @@ void GitViewShow(HWND ownerMain) noexcept {
 	g_rightScroll = 0;
 	Layout();
 	g_visible = true;
+	SetWindowTextW(g_hwnd, g_filterPath.empty()
+		? U(L"Git Graph - NotaCode", L"Git 图谱 - NotaCode").c_str()
+		: U(L"Git History - NotaCode", L"Git 历史 - NotaCode").c_str());
 	ShowWindow(g_hwnd, SW_SHOWNORMAL);
 	SetForegroundWindow(g_hwnd);
 	SetFocus(g_hwnd);
 	InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void GitViewShow(HWND ownerMain) noexcept {
+	g_filterPath.clear();
+	g_repoDir.clear();
+	g_requiredHash.clear();
+	ShowGitWindow(ownerMain);
 }
 
 void GitViewHide() noexcept {
@@ -1869,54 +2040,38 @@ void GitViewToggle(HWND ownerMain) noexcept {
 
 void GitViewShowLineHistory(HWND ownerMain, LPCWSTR filePath, int line) noexcept {
 	if (filePath == nullptr || *filePath == L'\0' || line <= 0) return;
-	const std::wstring file = filePath;
-	const std::wstring fileDir = DirNameOf(file);
-	bool ok = false;
-	std::wstring root;
-	if (!fileDir.empty() && GetFileAttributesW(fileDir.c_str()) != INVALID_FILE_ATTRIBUTES) {
-		root = Trim(RunGitW(L"rev-parse --show-toplevel", fileDir, &ok));
-	}
-	if (!ok || root.empty()) {
-		root = Trim(RunGitW(L"rev-parse --show-toplevel", FindStartDir(), &ok));
-	}
-	if (!ok || root.empty()) return;
+	std::wstring root, rel;
+	if (!ResolveFileRepo(filePath, root, rel)) return;
 
-	std::wstring rel;
-	if (!root.empty() && root[0] == L'/') {
-		WCHAR fd[128] = L"", fl[1024] = L"";
-		if (WslUncSplitPath(file.c_str(), fd, COUNTOF(fd), fl, COUNTOF(fl))) {
-			std::wstring prefix = root;
-			while (prefix.size() > 1 && prefix.back() == L'/') prefix.pop_back();
-			const size_t flLen = wcslen(fl);
-			if (flLen > prefix.size() && wcsncmp(fl, prefix.c_str(), prefix.size()) == 0 && fl[prefix.size()] == L'/') {
-				rel = fl + prefix.size() + 1;
-			} else {
-				rel = fl;
-			}
-		}
-	}
-	if (rel.empty()) {
-		rel = file;
-		if (_wcsnicmp(file.c_str(), root.c_str(), root.size()) == 0
-				&& file.size() > root.size() && (file[root.size()] == L'\\' || file[root.size()] == L'/')) {
-			rel = file.substr(root.size() + 1);
-		}
-	}
-	rel = NormalizeGitPath(rel);
 	const std::wstring lineText = std::to_wstring(line);
+	bool ok = false;
 	const std::wstring blame = RunGitW(
 		L"blame --porcelain -L " + lineText + L"," + lineText + L" -- " + QuoteGitPath(rel),
 		root, &ok);
 	std::wstring hash;
+	int origLine = 0;
 	if (ok && !blame.empty()) {
 		const size_t nl = blame.find(L'\n');
 		const std::wstring first = (nl == std::wstring::npos) ? blame : blame.substr(0, nl);
-		const size_t sp = first.find(L' ');
-		hash = Trim(sp == std::wstring::npos ? first : first.substr(0, sp));
+		// "<hash> <line in the commit> <line in the working file> <line count>"
+		const std::vector<std::wstring> f = Split(first, L' ');
+		if (!f.empty()) hash = Trim(f[0]);
+		if (f.size() >= 2) origLine = _wtoi(f[1].c_str());
 	}
+	// lines not committed yet are blamed on the all-zero hash
+	if (hash.find_first_not_of(L'0') == std::wstring::npos) hash.clear();
 
-	GitViewShow(ownerMain != nullptr ? ownerMain : hwndMain);
-	if (g_hwnd == nullptr) return;
+	g_repoDir = root;
+	g_filterPath = rel;		// the file's own history list
+	g_requiredHash = hash;
+	// line number to jump to in the diff: inside the blamed commit, or in the
+	// working file for lines that are not committed yet
+	g_lineFocus = hash.empty() ? line : (origLine > 0 ? origLine : line);
+	ShowGitWindow(ownerMain);
+	if (g_hwnd == nullptr) {
+		g_lineFocus = 0;
+		return;
+	}
 	bool found = false;
 	if (!hash.empty()) {
 		for (size_t i = 0; i < g_commits.size(); ++i) {
@@ -1927,7 +2082,28 @@ void GitViewShowLineHistory(HWND ownerMain, LPCWSTR filePath, int line) noexcept
 			}
 		}
 	}
-	if (!found) SelectRow(0);
+	if (!found && g_selRow != 0) SelectRow(0);
+	// the file list holds this file only: open its diff and jump to the line
+	if (!g_files.empty()) {
+		g_selFile = 0;
+		LoadFileDiff();
+		FocusDiffLine(g_lineFocus);
+		UpdateScrollbars();
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
+	g_lineFocus = 0;
+}
+
+void GitViewShowFileHistory(HWND ownerMain, LPCWSTR filePath) noexcept {
+	if (filePath == nullptr || *filePath == L'\0') return;
+	std::wstring root, rel;
+	if (!ResolveFileRepo(filePath, root, rel)) return;
+	g_repoDir = root;
+	g_filterPath = rel;
+	g_requiredHash.clear();
+	ShowGitWindow(ownerMain);
+	// start at the most recent commit that touched the file
+	if (g_hwnd != nullptr && !g_commits.empty()) SelectRow(1);
 }
 std::wstring GitViewGetBranchLabel() noexcept {
 	std::wstring dir = FindStartDir();

@@ -389,6 +389,7 @@ enum {
 	TreeCmd_Delete,
 	TreeCmd_Refresh,
 	TreeCmd_GitGraph,
+	TreeCmd_GitHistory,
 	TreeCmd_AddToChat,
 	TreeCmd_SearchInFolder,
 };
@@ -1369,12 +1370,15 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 	AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_Refresh, UiText(L"Refresh", L"刷新"));
 	AppendMenuW(hMenu, MF_STRING, TreeCmd_GitGraph, UiText(L"Git Graph", L"Git 图谱"));
+	AppendMenuW(hMenu, MF_STRING | (bIsDir ? MF_GRAYED : 0), TreeCmd_GitHistory,
+		UiText(L"Git History", L"Git 历史"));
 
 	if (RemoteIsPath(path)) {
 		// these commands only make sense on the local disk
 		EnableMenuItem(hMenu, TreeCmd_Reveal, MF_BYCOMMAND | MF_GRAYED);
 		EnableMenuItem(hMenu, TreeCmd_AddToChat, MF_BYCOMMAND | MF_GRAYED);
 		EnableMenuItem(hMenu, TreeCmd_GitGraph, MF_BYCOMMAND | MF_GRAYED);
+		EnableMenuItem(hMenu, TreeCmd_GitHistory, MF_BYCOMMAND | MF_GRAYED);
 	}
 	const UINT cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
 		screenX, screenY, 0, hwndTree, nullptr);
@@ -1417,6 +1421,9 @@ static void TreeShowContextMenu(int screenX, int screenY, HTREEITEM hItem) noexc
 		break;
 	case TreeCmd_GitGraph:
 		GitViewToggle(g_hwndMain);
+		break;
+	case TreeCmd_GitHistory:
+		if (!bIsDir) GitViewShowFileHistory(g_hwndMain, bIsLink ? resolvedPath.c_str() : path);
 		break;
 	case TreeCmd_AddToChat:
 		AgentPanelAddContextPath(bIsLink ? resolvedPath.c_str() : path);
