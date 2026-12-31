@@ -10,6 +10,7 @@
 
 #include <curl/curl.h>
 #include <direct.h>
+#include <jansson.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,18 +23,33 @@
 #include "agent_core.h"
 #include "agent_loop.h"
 #include "agent_stats.h"
+#include "buf.h"
+#include "busy.h"
 #include "catalog.h"
 #include "config.h"
 #include "diag.h"
 #include "item.h"
 #include "provider.h"
+#include "providers/http_provider.h"
+#include "providers/openai_models.h"
 #include "providers/registry.h"
 #include "session.h"
 #include "system/clock.h"
 #include "system/locale.h"
+#include "transport/api_error.h"
 #include "transport/ca.h"
+#include "transport/http.h"
 #include "wsl_win.h"
 #include "ssh_win.h"
+#include "xalloc.h"
+
+/* 从 /models 的 supported_endpoint_types 学到的协议规则：模型不支持 Chat Completions
+ * 时，切换模型写入 providers.<id>.model_apis，让该模型的请求改走 responses / messages。 */
+struct model_rule {
+    char *provider_id;
+    char *pattern;
+    char *wire;
+};
 
 struct hax_host {
     hax_queue queue;
@@ -52,6 +68,11 @@ struct hax_host {
     struct session_log *slog; /* 会话记录：每轮自动追加写盘（NULL = 未启用）*/
 
     HANDLE worker;
+    HANDLE models_worker;        /* 列出模型的后台线程（按需创建）*/
+    volatile LONG models_busy; /* 1 = 正在拉取模型列表 */
+
+    struct model_rule *pending_rules; /* 最近一次 /models 学到的协议规则 */
+    size_t n_pending_rules;
 
     char *cwd;
     char *prompt; /* 待 worker 取走的用户输入 */
@@ -427,6 +448,264 @@ static void host_setup_env(void)
     }
 }
 
+/* ------------------------------------------------------------ 模型列表（多模型选择） */
+
+/* "supported_endpoint_types" 条目 → 协议标签。返回 1 表示认出了这个条目。 */
+static int endpoint_flag(const char *name, int *chat, int *responses, int *anthropic)
+{
+    if (!name || !*name) return 0;
+    if (strcmp(name, "openai") == 0 || strcmp(name, "chat") == 0 ||
+        strcmp(name, "openai-chat") == 0 || strcmp(name, "openai-completions") == 0 ||
+        strcmp(name, "chat-completions") == 0) {
+        *chat = 1;
+        return 1;
+    }
+    if (strcmp(name, "openai-response") == 0 || strcmp(name, "openai-responses") == 0 ||
+        strcmp(name, "responses") == 0) {
+        *responses = 1;
+        return 1;
+    }
+    if (strcmp(name, "anthropic") == 0 || strcmp(name, "anthropic-messages") == 0 ||
+        strcmp(name, "messages") == 0) {
+        *anthropic = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* 配置键以 '.' 分层，模型 id 里的 '.' 换成 fnmatch 的单字符通配 '?'。 */
+static char *model_pattern(const char *id)
+{
+    char *pattern = dup_str(id);
+    if (pattern) {
+        for (char *c = pattern; *c; c++)
+            if (*c == '.') *c = '?';
+    }
+    return pattern;
+}
+
+static void free_model_rules(struct model_rule *rules, size_t n_rules)
+{
+    for (size_t i = 0; i < n_rules; i++) {
+        free(rules[i].provider_id);
+        free(rules[i].pattern);
+        free(rules[i].wire);
+    }
+    free(rules);
+}
+
+/* 自己拉 GET <base_url>/models：既收集模型 id，也读每个模型的 supported_endpoint_types，
+ * 供不支持 Chat Completions 的模型自动改走 responses / messages。仅标准 OpenAI 形状的
+ * provider（list_models == openai_list_models）走这条路；解析失败回退 provider->list_models。 */
+static int fetch_models_raw(struct provider *provider, char **out_text, size_t *out_count,
+                            struct model_rule **out_rules, size_t *out_n_rules, char **error)
+{
+    *out_text = NULL;
+    *out_count = 0;
+    *out_rules = NULL;
+    *out_n_rules = 0;
+    const char *base_url = http_provider_base_url(provider);
+    if (!base_url || !*base_url) {
+        *error = dup_str("provider has no base_url");
+        return -1;
+    }
+    char *url = xasprintf("%s/models", base_url);
+    char **headers = http_provider_metadata_headers(provider);
+    char *body = NULL;
+    long status = 0;
+    int rc = http_get(url, (const char *const *)headers, 10, 0, busy_tick, NULL, &body, &status);
+    string_array_free(headers);
+    free(url);
+    if (rc != 0) {
+        *error = format_model_list_error(provider->name, base_url,
+                                         http_provider_has_api_key(provider), status);
+        free(body);
+        return -1;
+    }
+
+    json_error_t jerr;
+    json_t *root = body ? json_loads(body, 0, &jerr) : NULL;
+    free(body);
+    const json_t *data = json_is_object(root) ? json_object_get(root, "data") : NULL;
+    if (!json_is_array(data)) {
+        json_decref(root);
+        *error = dup_str("模型列表不是有效的 OpenAI /models 响应");
+        return -1;
+    }
+
+    const char *provider_id = provider_stable_id(provider);
+    struct buf out;
+    buf_init(&out);
+    struct model_rule *rules = NULL;
+    size_t n_rules = 0, cap_rules = 0, count = 0;
+    size_t index;
+    json_t *entry;
+    json_array_foreach((json_t *)data, index, entry)
+    {
+        if (!json_is_object(entry)) continue;
+        const char *id = json_string_value(json_object_get(entry, "id"));
+        if (!id || !*id) continue;
+        if (count > 0) buf_append_str(&out, "\n");
+        buf_append_str(&out, id);
+        count++;
+
+        const json_t *types = json_object_get(entry, "supported_endpoint_types");
+        if (!json_is_array(types)) continue;
+        int chat = 0, responses = 0, anthropic = 0, recognized = 0;
+        size_t type_index;
+        json_t *type;
+        json_array_foreach((json_t *)types, type_index, type)
+        {
+            if (endpoint_flag(json_string_value(type), &chat, &responses, &anthropic))
+                recognized = 1;
+        }
+        if (!recognized || chat) continue; /* Chat Completions 可用 → 保持 provider 默认 wire */
+        const char *wire = responses ? "openai-responses"
+                           : anthropic ? "anthropic-messages"
+                                       : NULL;
+        if (!wire) continue;
+        if (n_rules == cap_rules) {
+            cap_rules = cap_rules ? cap_rules * 2 : 8;
+            rules = realloc(rules, cap_rules * sizeof(*rules));
+            if (!rules) {
+                buf_free(&out);
+                json_decref(root);
+                *error = dup_str("out of memory");
+                return -1;
+            }
+        }
+        struct model_rule *rule = &rules[n_rules++];
+        rule->provider_id = dup_str(provider_id);
+        rule->pattern = model_pattern(id);
+        rule->wire = dup_str(wire);
+    }
+    json_decref(root);
+
+    if (count == 0) {
+        free_model_rules(rules, n_rules);
+        buf_free(&out);
+        *error = dup_str("模型列表为空");
+        return -1;
+    }
+    *out_text = buf_steal(&out);
+    *out_count = count;
+    *out_rules = rules;
+    *out_n_rules = n_rules;
+    return 0;
+}
+
+/* 把从 /models 学到的规则落到 providers.<id>.model_apis（config.json，失败退 state.json），
+ * 必须在 provider_construct 之前调用：model_apis 在构造 provider 时解析成 wire 规则。 */
+static void apply_pending_model_rules(const char *provider_id)
+{
+    if (!provider_id || !g.pending_rules || g.n_pending_rules == 0) return;
+    char *block_key = xasprintf("providers.%s.model_apis", provider_id);
+    const json_t *configured = config_json_node(block_key);
+    /* 数组格式是用户明确维护的有序规则；不要用旧的标量持久化接口破坏它。 */
+    if (json_is_array(configured)) {
+        free(block_key);
+        return;
+    }
+    for (size_t i = 0; i < g.n_pending_rules; i++) {
+        const struct model_rule *rule = &g.pending_rules[i];
+        if (strcmp(rule->provider_id, provider_id) != 0) continue;
+        const json_t *existing = config_json_node(block_key);
+        if (json_is_object(existing) && json_object_get(existing, rule->pattern)) continue;
+        char *key = xasprintf("%s.%s", block_key, rule->pattern);
+        if (config_persist(key, rule->wire) != 0)
+            config_persist_state(key, rule->wire);
+        free(key);
+    }
+    free(block_key);
+}
+
+static DWORD WINAPI models_worker_main(LPVOID arg)
+{
+    (void)arg;
+    struct provider *provider = g.provider;
+    char *text = NULL;
+    size_t count = 0;
+    struct model_rule *rules = NULL;
+    size_t n_rules = 0;
+    char *error = NULL;
+    int rc = -1;
+
+    if (provider && provider->list_models == openai_list_models)
+        rc = fetch_models_raw(provider, &text, &count, &rules, &n_rules, &error);
+
+    if (rc != 0) {
+        free(error);
+        error = NULL;
+        free(text);
+        text = NULL;
+        free_model_rules(rules, n_rules);
+        rules = NULL;
+        n_rules = 0;
+        count = 0;
+        if (provider && provider->list_models) {
+            struct model_info *models = NULL;
+            rc = provider->list_models(provider, &models, &count, &error, busy_tick, NULL);
+            if (rc == 0) {
+                struct buf out;
+                buf_init(&out);
+                for (size_t i = 0; i < count; i++) {
+                    if (i > 0) buf_append_str(&out, "\n");
+                    buf_append_str(&out, models[i].id ? models[i].id : "");
+                }
+                text = buf_steal(&out);
+            }
+            model_info_free(models, count);
+        } else {
+            error = dup_str("当前 provider 不支持列出模型");
+        }
+    }
+
+    if (rc == 0) {
+        free_model_rules(g.pending_rules, g.n_pending_rules);
+        g.pending_rules = rules;
+        g.n_pending_rules = n_rules;
+        rules = NULL;
+        n_rules = 0;
+        hax__emit(HAX_EV_MODELS, 0, (long long)count, 0, 0, text ? text : "", -1, NULL, 0);
+    } else {
+        free_model_rules(rules, n_rules);
+        const char *msg = (error && *error) ? error : "无法获取模型列表";
+        hax__emit(HAX_EV_MODELS, 1, 0, 0, 0, msg, -1, NULL, 0);
+    }
+    free(text);
+    free(error);
+    InterlockedExchange(&g.models_busy, 0);
+    return 0;
+}
+
+int hax__request_models(void)
+{
+    if (!g.inited) {
+        snprintf(g.last_error, sizeof g.last_error, "hax 尚未初始化");
+        return -1;
+    }
+    if (InterlockedCompareExchange(&g.busy, 0, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "Agent 正在运行：请等这一轮结束后再切换模型");
+        return -1;
+    }
+    if (InterlockedCompareExchange(&g.models_busy, 1, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "正在获取模型列表，请稍候");
+        return -1;
+    }
+    if (g.models_worker) {
+        CloseHandle(g.models_worker);
+        g.models_worker = NULL;
+    }
+    InterlockedExchange(&g.cancel, 0);
+    g.models_worker = CreateThread(NULL, 0, models_worker_main, NULL, 0, NULL);
+    if (!g.models_worker) {
+        InterlockedExchange(&g.models_busy, 0);
+        snprintf(g.last_error, sizeof g.last_error, "CreateThread failed");
+        return -1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------ 对外生命周期 */
 
 int hax_init(const char *cwd)
@@ -463,18 +742,64 @@ int hax_init(const char *cwd)
 int hax_set_selection(const char *provider, const char *model)
 {
     if (g.busy) return -1;
+    if (InterlockedCompareExchange(&g.models_busy, 0, 0) != 0) {
+        snprintf(g.last_error, sizeof g.last_error, "正在获取模型列表：请稍后再试");
+        return -1;
+    }
     free(g.override_provider);
     free(g.override_model);
     g.override_provider = dup_str(provider);
     g.override_model = dup_str(model);
     if (!g.inited) return 0;
-    session_stop();
-    if (provider_select() != 0 || session_start() != 0) {
-        session_stop();
+
+    const char *wanted = (provider && *provider) ? provider
+                                                  : (g.provider_name[0] ? g.provider_name : NULL);
+    const struct provider_def *def = wanted ? provider_find(wanted) : provider_default();
+    if (!def) {
+        snprintf(g.last_error, sizeof g.last_error, "未知的 provider: %s",
+                 wanted ? wanted : "(未配置)");
         return -1;
     }
+
+    /* 切换模型不丢当前对话：重建 provider 后就地重配置会话（agent_session_reconfigure
+     * 只刷新模型/系统提示，保留 items 历史）。 */
+    apply_pending_model_rules(def->id); /* 不支持 Chat Completions 的模型改走对应协议 */
+    struct config_snapshot *snap = config_snapshot_take();
+    struct provider *old_provider = g.provider;
+    config_set_override("provider", def->id);
+    config_set_override("model", (model && *model) ? model : CONFIG_VALUE_DEFAULT);
+    config_set_override("effort", CONFIG_VALUE_DEFAULT);
+
+    struct provider *np = provider_construct(def);
+    if (!np) {
+        config_snapshot_restore(snap);
+        snprintf(g.last_error, sizeof g.last_error,
+                 "无法初始化 provider '%s'（检查 API Key / base_url / 登录状态）", def->id);
+        return -1;
+    }
+    if (g.session_inited) {
+        agent_session_reconfigure(&g.session, np);
+        if (!g.session.model || !*g.session.model) {
+            np->destroy(np);
+            config_snapshot_restore(snap);
+            snprintf(g.last_error, sizeof g.last_error, "provider '%s' 需要先指定模型", def->id);
+            return -1;
+        }
+    }
+
+    g.provider = np;
+    if (old_provider && old_provider != np && old_provider->destroy)
+        old_provider->destroy(old_provider);
+    snprintf(g.provider_name, sizeof g.provider_name, "%s", provider_stable_id(np));
+    snprintf(g.model_name, sizeof g.model_name, "%s", g.session.model ? g.session.model : "");
+    if (g.slog)
+        session_log_set_meta(g.slog, agent_provider_log_name(np), g.session.model,
+                             g.session.model_label, g.session.effort, config_str("preset"));
+    config_snapshot_free(snap);
+
     /* 记住这次选择（写 state.json，层级高于 config.json）：下次启动沿用。 */
-    config_persist_selection(g.provider_name, g.model_name, NULL);
+    config_persist_selection(g.provider_name, (model && *model) ? model : CONFIG_VALUE_DEFAULT,
+                             CONFIG_VALUE_DEFAULT);
     return 0;
 }
 
@@ -502,7 +827,16 @@ void hax_shutdown(void)
         CloseHandle(g.worker);
         g.worker = NULL;
     }
+    /* 模型列表线程仍可能引用 g.provider：必须在 session_stop 之前等它退出。 */
+    if (g.models_worker) {
+        WaitForSingleObject(g.models_worker, INFINITE);
+        CloseHandle(g.models_worker);
+        g.models_worker = NULL;
+    }
     session_stop();
+    free_model_rules(g.pending_rules, g.n_pending_rules);
+    g.pending_rules = NULL;
+    g.n_pending_rules = 0;
     if (g.inited) {
         catalog_shutdown();
         curl_global_cleanup();

@@ -789,41 +789,62 @@ void http_provider_availability(const struct provider_def *def, struct provider_
 }
 
 /* A declared <prefix>.model_apis block, valid members or not: routing intent makes the provider
- * a mixed-protocol gateway even when every member is invalid. */
+ * a mixed-protocol gateway even when every member is invalid. Supports the legacy object form and
+ * the clearer ordered array form: [{"match":"gpt-*","api":"openai-responses"}]. */
 static int wire_rules_declared(const char *prefix)
 {
     char *key = xasprintf("%s.model_apis", prefix);
     const json_t *node = config_json_node(key);
+    int declared = (json_is_object(node) && json_object_size((json_t *)node) > 0) ||
+                   (json_is_array(node) && json_array_size((json_t *)node) > 0);
     free(key);
-    return json_is_object(node) && json_object_size((json_t *)node) > 0;
+    return declared;
 }
 
-/* Parse <prefix>.model_apis — glob patterns mapped to dialect names, first match winning in
- * written order — into owned rules, dropping invalid members with a warning. */
+static void add_wire_rule(struct http_provider *provider, const char *key, const char *pattern,
+                          const char *api)
+{
+    const struct wire *wire = wire_find(api);
+    if (!pattern || !*pattern || !wire) {
+        hax_warn("%s: each rule needs non-empty 'match' and supported 'api' "
+                 "(openai-completions, openai-responses, anthropic-messages) — ignoring it",
+                 key);
+        return;
+    }
+    provider->wire_rules[provider->n_wire_rules].pattern = xstrdup(pattern);
+    provider->wire_rules[provider->n_wire_rules].wire = wire;
+    provider->n_wire_rules++;
+}
+
+/* Parse <prefix>.model_apis. Array order is explicit and first match wins; the object form remains
+ * accepted for existing configurations. */
 static void resolve_wire_rules(struct http_provider *provider, const char *prefix)
 {
     char *key = xasprintf("%s.model_apis", prefix);
     const json_t *node = config_json_node(key);
-    if (node && !json_is_object(node))
-        hax_warn("%s must be a JSON object of pattern/dialect members — ignoring it", key);
     if (json_is_object(node)) {
-        provider->wire_rules =
-            xcalloc(json_object_size((json_t *)node), sizeof(*provider->wire_rules));
+        provider->wire_rules = xcalloc(json_object_size((json_t *)node), sizeof(*provider->wire_rules));
         const char *pattern;
         json_t *value;
         json_object_foreach((json_t *)node, pattern, value)
+            add_wire_rule(provider, key, pattern, json_string_value(value));
+    } else if (json_is_array(node)) {
+        provider->wire_rules = xcalloc(json_array_size((json_t *)node), sizeof(*provider->wire_rules));
+        size_t i;
+        json_t *rule;
+        json_array_foreach((json_t *)node, i, rule)
         {
-            const struct wire *wire = wire_find(json_string_value(value));
-            if (!wire) {
-                hax_warn("%s: '%s' needs a dialect value (openai-completions, openai-responses, "
-                         "anthropic-messages) — ignoring it",
-                         key, pattern);
-                continue;
-            }
-            provider->wire_rules[provider->n_wire_rules].pattern = xstrdup(pattern);
-            provider->wire_rules[provider->n_wire_rules].wire = wire;
-            provider->n_wire_rules++;
+            const char *pattern = json_is_object(rule)
+                                      ? json_string_value(json_object_get(rule, "match"))
+                                      : NULL;
+            const char *api = json_is_object(rule)
+                                  ? json_string_value(json_object_get(rule, "api"))
+                                  : NULL;
+            add_wire_rule(provider, key, pattern, api);
         }
+    } else if (node) {
+        hax_warn("%s must be an array of {match, api} rules (legacy object also accepted) — ignoring it",
+                 key);
     }
     free(key);
 }

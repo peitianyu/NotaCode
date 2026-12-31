@@ -43,6 +43,7 @@
 #define IDT_AGENT_POLL		1
 #define IDT_AGENT_RESIZE	2
 #define WM_AGENT_WAKE		(WM_APP + 0x51)
+#define WM_AGENT_MODELS		(WM_APP + 0x54)
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -63,6 +64,7 @@ struct HaxApi {
 	HMODULE hMod = nullptr;
 	int (*init)(const char *) = nullptr;
 	int (*set_selection)(const char *, const char *) = nullptr;
+	int (*request_models)() = nullptr;
 	void (*set_wsl_env)(const char *, const char *) = nullptr;
 	void (*set_ssh_env)(const char *, const char *, int, const char *, const char *, const hax_ssh_io *) = nullptr;
 	int (*send)(const char *) = nullptr;
@@ -107,6 +109,7 @@ struct HaxApi {
 		if (hMod == nullptr) return false;
 		init = reinterpret_cast<decltype(init)>(GetProcAddress(hMod, "hax_init"));
 		set_selection = reinterpret_cast<decltype(set_selection)>(GetProcAddress(hMod, "hax_set_selection"));
+		request_models = reinterpret_cast<decltype(request_models)>(GetProcAddress(hMod, "hax_request_models"));
 		set_wsl_env = reinterpret_cast<decltype(set_wsl_env)>(GetProcAddress(hMod, "hax_set_wsl_env"));
 		set_ssh_env = reinterpret_cast<decltype(set_ssh_env)>(GetProcAddress(hMod, "hax_set_ssh_env"));
 		send = reinterpret_cast<decltype(send)>(GetProcAddress(hMod, "hax_send"));
@@ -292,6 +295,8 @@ struct Conversation {
 	std::wstring draft;
 	std::vector<std::wstring> attachments;	// pasted images attached to the next message
 	std::string sessionPath;
+	std::vector<std::string> models;	// current provider's model ids (HAX_EV_MODELS result)
+	std::string modelsFor;				// provider id the cached model list belongs to
 	AgentNotifyCtx notify;
 };
 static Conversation g_convs[AGENT_MAX_CONVERSATIONS];
@@ -314,6 +319,8 @@ static volatile LONG g_wakePending[AGENT_MAX_CONVERSATIONS] = {};
 #define g_scrollY		(g_convs[g_activeConv].scrollY)
 #define g_contentH		(g_convs[g_activeConv].contentH)
 #define g_attachments	(g_convs[g_activeConv].attachments)
+#define g_models		(g_convs[g_activeConv].models)
+#define g_modelsFor		(g_convs[g_activeConv].modelsFor)
 
 static Fonts g_fonts;
 static HDC g_layoutDC = nullptr;
@@ -352,6 +359,9 @@ static RECT g_rcMore = { 0, 0, 0, 0 };
 static RECT g_rcSend = { 0, 0, 0, 0 };
 static RECT g_rcHeader = { 0, 0, 0, 0 };
 static RECT g_rcComposer = { 0, 0, 0, 0 };
+static RECT g_rcModel = { 0, 0, 0, 0 };
+// Model list requested by a user click: open the picker when HAX_EV_MODELS lands.
+static bool g_waitingModelMenu = false;
 
 // Pasted images are folded into thumbnail chips between the edit and the
 // footer; this computes their rectangles for painting and hit testing.
@@ -983,6 +993,8 @@ static void ShutdownConversationBackend(int slot) noexcept {
 	c.draft.clear();
 	c.attachments.clear();
 	c.sessionPath.clear();
+	c.models.clear();
+	c.modelsFor.clear();
 	c.used = false;
 }
 
@@ -1312,6 +1324,32 @@ static void HandleEvent(hax_event &ev) noexcept {
 			if (e->name == "write" || e->name == "edit" || e->name == "bash" || e->name == "task_wait") {
 				FileTreeNotifyChanged();
 			}
+		}
+		break;
+	}
+	case HAX_EV_MODELS: {
+		const char *text = ev.text != nullptr ? ev.text : "";
+		const int len = ev.text_len > 0 ? ev.text_len : static_cast<int>(strlen(text));
+		if (ev.sub == 0) {
+			g_models.clear();
+			int start = 0;
+			for (int i = 0; i <= len; ++i) {
+				if (i == len || text[i] == '\n') {
+					if (i > start) g_models.emplace_back(text + start, static_cast<size_t>(i - start));
+					start = i + 1;
+				}
+			}
+			const char *pn = (g_hax.provider_name != nullptr) ? g_hax.provider_name() : "";
+			g_modelsFor = (pn != nullptr) ? pn : "";
+			g_status = U(L"ready", L"就绪");
+			if (g_waitingModelMenu && g_hwnd != nullptr) {
+				g_waitingModelMenu = false;
+				PostMessageW(g_hwnd, WM_AGENT_MODELS, 0, 0);
+			}
+		} else {
+			g_waitingModelMenu = false;
+			AddNoteText(U(L"Could not list models: ", L"获取模型列表失败：") + Utf8ToWide(text, len), true);
+			g_status = U(L"ready", L"就绪");
 		}
 		break;
 	}
@@ -2104,19 +2142,24 @@ static void OpenHaxConfig() noexcept {
 }
 
 static void ReloadAgentConnection() noexcept;
+static void OpenModelMenu() noexcept;
 
 static void ShowMoreMenu() noexcept {
 	HMENU menu = CreatePopupMenu();
 	if (menu == nullptr) return;
+	const std::wstring modelLabel = U(L"Select model…", L"选择模型…");
 	const std::wstring openLabel = U(L"Open hax config (config.json)", L"打开 hax 配置文件 (config.json)");
 	const std::wstring reloadLabel = U(L"Reload agent config", L"重新加载 Agent 配置");
+	AppendMenuW(menu, MF_STRING, 3, modelLabel.c_str());
+	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(menu, MF_STRING, 1, openLabel.c_str());
 	AppendMenuW(menu, MF_STRING, 2, reloadLabel.c_str());
 	POINT pt;
 	GetCursorPos(&pt);
 	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
 	DestroyMenu(menu);
-	if (cmd == 1) OpenHaxConfig();
+	if (cmd == 3) OpenModelMenu();
+	else if (cmd == 1) OpenHaxConfig();
 	else if (cmd == 2) ReloadAgentConnection();
 }
 
@@ -2205,6 +2248,128 @@ static std::wstring EscapeMenuText(const std::wstring &s, size_t maxLen = 64) no
 		if (maxLen > 1) out += L"…";
 	}
 	return out;
+}
+
+//----------------------------------------------------------------------
+// model selection (multi-model: pick any model of the current provider)
+//   hax_request_models() -> HAX_EV_MODELS event -> picker; picking calls
+//   hax_set_selection(provider, model), which keeps the conversation history
+//   and remembers the choice in state.json.
+//----------------------------------------------------------------------
+
+static std::string CurrentProviderId() noexcept {
+	return (g_inited && g_hax.provider_name != nullptr) ? std::string(g_hax.provider_name()) : std::string();
+}
+
+static std::string CurrentModelId() noexcept {
+	return (g_inited && g_hax.model_name != nullptr) ? std::string(g_hax.model_name()) : std::string();
+}
+
+static void RequestModelList() noexcept {
+	if (!g_inited) EnsureInit();
+	if (!g_inited) {
+		const std::wstring err = (g_hax.last_error != nullptr) ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		if (!err.empty()) AddNoteText(err, true);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	if (g_hax.request_models == nullptr) {
+		AddNoteText(U(L"hax_core.dll is too old for model switching — rebuild it with build\\hax\\build_hax_core.ps1.",
+			L"hax_core.dll 版本过旧，无法切换模型：请用 build\\hax\\build_hax_core.ps1 重新构建。"), true);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	if (g_hax.request_models() != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(U(L"Could not list models: ", L"获取模型列表失败：") + err, true);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	g_waitingModelMenu = true;
+	g_status = U(L"fetching models…", L"正在获取模型列表…");
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void SwitchModel(const std::string &model) noexcept {
+	if (!g_inited || model.empty()) return;
+	if (g_busy) {
+		AddNoteText(U(L"Agent is running: wait for it to finish (or stop it) before switching models.",
+			L"Agent 正在运行：请等它结束或先停止，再切换模型。"), false);
+		if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+		return;
+	}
+	if (g_hax.set_selection == nullptr) {
+		AddNoteText(U(L"hax_core.dll is too old for model switching — rebuild it with build\\hax\\build_hax_core.ps1.",
+			L"hax_core.dll 版本过旧，无法切换模型：请用 build\\hax\\build_hax_core.ps1 重新构建。"), true);
+		return;
+	}
+	const std::string provider = CurrentProviderId();
+	const int rc = g_hax.set_selection(provider.empty() ? nullptr : provider.c_str(), model.c_str());
+	if (rc != 0) {
+		const std::wstring err = g_hax.last_error ? Utf8ToWide(g_hax.last_error()) : std::wstring();
+		AddNoteText(U(L"Could not switch model: ", L"切换模型失败：") + err, true);
+		g_status = U(L"error", L"出错");
+	} else {
+		RefreshModelLabel();
+		g_status = U(L"model switched", L"已切换模型");
+		AddNoteText(U(L"Model switched to ", L"已切换模型为 ") + Utf8ToWide(model), false);
+	}
+	g_needLayout = true;
+	if (g_hwnd != nullptr) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void ShowModelMenu() noexcept {
+	if (g_hwnd == nullptr) return;
+	if (!g_inited) EnsureInit();
+	if (!g_inited) return;
+	g_waitingModelMenu = false;
+	const std::string provider = CurrentProviderId();
+	const std::string model = CurrentModelId();
+	const bool haveModels = !g_models.empty() && g_modelsFor == provider;
+
+	HMENU menu = CreatePopupMenu();
+	if (menu == nullptr) return;
+	std::vector<std::string> shown;
+	if (haveModels) {
+		for (const std::string &id : g_models) {
+			std::wstring label = EscapeMenuText(Utf8ToWide(id), 96);
+			UINT flags = MF_STRING;
+			if (id == model) flags |= MF_CHECKED;
+			AppendMenuW(menu, flags, static_cast<UINT>(1 + shown.size()), label.c_str());
+			shown.push_back(id);
+		}
+	} else {
+		AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, U(L"(no model list yet)", L"（尚未获取模型列表）").c_str());
+	}
+	AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+	AppendMenuW(menu, MF_STRING, 900, U(L"Fetch / refresh model list", L"获取 / 刷新模型列表").c_str());
+	AppendMenuW(menu, MF_STRING, 901, U(L"Open hax config (config.json)", L"打开 hax 配置文件 (config.json)").c_str());
+	AppendMenuW(menu, MF_STRING, 902, U(L"Reload agent config", L"重新加载 Agent 配置").c_str());
+
+	POINT pt;
+	GetCursorPos(&pt);
+	const int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
+	DestroyMenu(menu);
+	if (cmd >= 1 && static_cast<size_t>(cmd - 1) < shown.size()) {
+		SwitchModel(shown[static_cast<size_t>(cmd - 1)]);
+	} else if (cmd == 900) {
+		RequestModelList();
+	} else if (cmd == 901) {
+		OpenHaxConfig();
+	} else if (cmd == 902) {
+		ReloadAgentConnection();
+	}
+}
+
+static void OpenModelMenu() noexcept {
+	if (!g_inited) EnsureInit();
+	if (!g_inited) return;
+	const std::string provider = CurrentProviderId();
+	if (!g_models.empty() && g_modelsFor == provider) {
+		ShowModelMenu();
+	} else {
+		RequestModelList();
+	}
 }
 
 static int FindLiveConversationByPath(const char *path) noexcept {
@@ -2431,6 +2596,7 @@ static void ActivateConversation(int slot, bool saveDraft) noexcept {
 	}
 	if (g_hwnd != nullptr) KillTimer(g_hwnd, IDT_AGENT_POLL);
 	g_activeConv = slot;
+	g_waitingModelMenu = false;
 	g_hasSelection = false;
 	g_mouseSelecting = false;
 	g_needLayout = true;
@@ -3876,13 +4042,22 @@ static void PaintAgent(HDC hdc) noexcept {
 			DrawTextW(mem, convLabel.c_str(), -1, &cr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SelectObject(mem, oldFont);
 		}
-		// model / status line
+		// model / status line (click to pick another model of the provider)
 		{
 			const HGDIOBJ oldFont = SelectObject(mem, g_fonts.smallFont);
 			SetBkMode(mem, TRANSPARENT);
 			SetTextColor(mem, pal.muted);
 			RECT mr = { pad, NcScale(26), g_rcMore.left - NcScale(6), headerH - NcScale(4) };
-			DrawTextW(mem, g_model.c_str(), -1, &mr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+			g_rcModel = g_inited ? mr : RECT{ 0, 0, 0, 0 };
+			const bool arrow = g_inited && (mr.right - mr.left) > NcScale(40);
+			RECT tr = mr;
+			if (arrow) tr.right -= NcScale(16);
+			DrawTextW(mem, g_model.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+			if (arrow) {
+				RECT cr = mr;
+				cr.left = cr.right - NcScale(14);
+				DrawTextW(mem, L"▾", -1, &cr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			}
 			SelectObject(mem, oldFont);
 		}
 		// buttons
@@ -4284,6 +4459,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 			POINT pt;
 			GetCursorPos(&pt);
 			ScreenToClient(hwnd, &pt);
+			if (g_rcModel.left < g_rcModel.right && PtInRect(&g_rcModel, pt)) {
+				SetCursor(LoadCursorW(nullptr, IDC_HAND));
+				return TRUE;
+			}
 			std::wstring imgPath;
 			if (HitTestImage(pt.x, pt.y, imgPath)) {
 				SetCursor(LoadCursorW(nullptr, IDC_HAND));
@@ -4391,6 +4570,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		return 1;
 	}
 
+	case WM_AGENT_MODELS:
+		ShowModelMenu();
+		return 0;
+
 	case WM_AGENT_WAKE:
 	{
 		const int wakeSlot = static_cast<int>(wParam);
@@ -4451,6 +4634,10 @@ static LRESULT CALLBACK AgentWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM
 		}
 		if (PtInRect(&g_rcHistory, pt)) {
 			ShowHistoryMenu();
+			return 0;
+		}
+		if (g_rcModel.left < g_rcModel.right && PtInRect(&g_rcModel, pt)) {
+			OpenModelMenu();
 			return 0;
 		}
 		if (PtInRect(&g_rcMore, pt)) {

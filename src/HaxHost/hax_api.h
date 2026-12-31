@@ -39,7 +39,9 @@ enum hax_event_kind {
     HAX_EV_STATE = 12,      /* v1 = 1 忙 / 0 空闲 */
     HAX_EV_DONE = 13,       /* 一轮结束: sub = outcome, v1 = turns, v2 = context_tokens, d1 = spend */
     HAX_EV_USER = 14,       /* 用户消息（恢复历史会话时回放）: text */
-    HAX_EV_TOOL_IMAGE = 15  /* 工具结果附带的图片: text = base64, text2 = MIME, v1 = 宽, v2 = 高 */
+    HAX_EV_TOOL_IMAGE = 15, /* 工具结果附带的图片: text = base64, text2 = MIME, v1 = 宽, v2 = 高 */
+    HAX_EV_MODELS = 16      /* hax_request_models 的结果: sub 0 = 成功（text = '\n' 分隔的模型
+                             * id，v1 = 个数），1 = 失败（text = 错误信息）*/
 };
 
 /* hax_event.sub for HAX_EV_DONE */
@@ -70,8 +72,14 @@ typedef struct hax_queue hax_queue; /* event_queue.h */
 /* 启动：记录工作目录、初始化 locale/config/libcurl/CA、选择 provider 并建立会话。
  * 返回 0 成功，-1 失败（详情见 hax_last_error）。 */
 HAX_API int hax_init(const char *cwd);
-/* 可选：指定 provider / model（NULL 表示按配置自动）。返回 0 成功，-1 失败。 */
+/* 可选：指定 provider / model（NULL 表示按配置自动）。返回 0 成功，-1 失败。
+ * 切换时保留当前会话历史（同一会话内换模型不会丢上下文），选择结果写入 state.json，
+ * 下次启动沿用。 */
 HAX_API int hax_set_selection(const char *provider, const char *model);
+/* 多模型选择（UI 用）：异步列出当前 provider 的模型（GET <base_url>/models）。
+ * 结果以 HAX_EV_MODELS 事件回传。0 = 已受理，-1 = 未初始化/正忙/已在拉取。
+ * 进度可通过 hax_cancel() 取消。 */
+HAX_API int hax_request_models(void);
 /* 可选：告知当前终端环境（Windows 本机 / WSL）。须在建会话提示之前调用（hax_init 之前
  * 或 hax_session_new 之前）。distro 非空 = WSL 环境：bash 工具通过 wsl.exe 执行，
  * read / write / edit 接受 /mnt/<drive>/...、/home/...、~/... 等 POSIX 路径并映射到

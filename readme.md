@@ -226,10 +226,24 @@ Agent 使用内置 hax 核心，支持任意 OpenAI 兼容接口。配置文件�
 
 也支持环境变量 `HAX_PROVIDER`、`HAX_MODEL`、`HAX_API_KEY`。Chat 面板右上角 `⋯` 菜单可快速打开配置并重新加载。
 
+配置好 provider 后，点击 Chat 面板标题栏的模型行（或 `⋯` 菜单里的「选择模型…」）会向 `<base_url>/models` 拉取该接口的模型列表并弹窗选择，**随时切换模型且不丢当前对话上下文**；选择结果写入 `%LOCALAPPDATA%\hax\state.json`，下次启动沿用。
+
+`/models` 里带 `supported_endpoint_types` 的网关（比如同一接口同时提供 chat / responses 协议）会被自动适配：不支持 Chat Completions、只支持 Responses 的模型（如 `gpt-6*`、`codex-*`）在列表拉取后会自动改走 `/responses`。混合协议也可以用更清晰的数组语法配置：
+
+```json
+"model_apis": [
+  { "match": "codex-*", "api": "openai-responses" },
+  { "match": "gpt-6*", "api": "openai-responses" }
+]
+```
+
+规则按数组顺序匹配，第一条匹配的规则生效。旧版对象语法 `{ "codex-*": "openai-responses" }` 仍然兼容。
+
 <details>
 <summary><b>AI 配置与数据位置</b></summary>
 
 - `%APPDATA%\hax\config.json`：provider / model / base_url / api_key
+- `%LOCALAPPDATA%\hax\state.json`：交互中选择的 provider / model（优先级高于 config.json）
 - `%LOCALAPPDATA%\hax\sessions\`：按工作区保存的会话记录
 - `%LOCALAPPDATA%\NotaCode\recent.ini`：最近常用文件夹
 - `%LOCALAPPDATA%\NotaCode\remote.ini`：远程控制端口与密钥

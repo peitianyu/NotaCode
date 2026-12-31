@@ -175,10 +175,24 @@ The Agent uses the bundled `hax` core and supports any OpenAI-compatible endpoin
 
 Environment variables `HAX_PROVIDER`, `HAX_MODEL`, `HAX_API_KEY` are also supported. The `⋯` menu in the Chat panel header opens the config and reloads it.
 
+Click the model line in the Chat panel header (or "Select model…" in the `⋯` menu) to list the models of the configured provider (`GET <base_url>/models`) and switch at any time — the conversation context is kept. The choice is saved to `%LOCALAPPDATA%\hax\state.json` and reused on the next start.
+
+Gateways whose `/models` reports `supported_endpoint_types` are handled automatically: models that don't speak Chat Completions but do speak OpenAI Responses (e.g. `gpt-6*`, `codex-*`) are routed to `/responses`. Mixed protocols can also be configured with the clearer ordered-array syntax:
+
+```json
+"model_apis": [
+  { "match": "codex-*", "api": "openai-responses" },
+  { "match": "gpt-6*", "api": "openai-responses" }
+]
+```
+
+Rules are tried in array order and the first match wins. The legacy object syntax `{ "codex-*": "openai-responses" }` remains supported.
+
 <details>
 <summary><b>Local data locations</b></summary>
 
 - `%APPDATA%\hax\config.json`: provider / model / base_url / api_key
+- `%LOCALAPPDATA%\hax\state.json`: provider / model picked interactively (outranks config.json)
 - `%LOCALAPPDATA%\hax\sessions\`: per-workspace chat history
 - `%LOCALAPPDATA%\NotaCode\recent.ini`: recent workspaces
 - `%LOCALAPPDATA%\NotaCode\remote.ini`: remote-control port and key

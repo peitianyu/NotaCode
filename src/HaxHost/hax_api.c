@@ -17,6 +17,11 @@ int hax_send(const char *prompt)
     return hax__start_worker(hax__dup_prompt(prompt));
 }
 
+int hax_request_models(void)
+{
+    return hax__request_models();
+}
+
 void hax_cancel(void)
 {
     hax__set_cancel();
